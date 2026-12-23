@@ -9,11 +9,13 @@ path = "src/main.rs"
 
 [dependencies]
 iced = { version = "0.14.0", default-features = false, features = ["tiny-skia", "canvas", "image", "web-colors", "thread-pool"] }
+iced-cube = { version = "=0.0.28", default-features = false, features = ["toggle-group", "context-menu"] }
 
 [build-dependencies]
 winresource = { version = "0.1.34", default-features = false }
 
 [dev-dependencies]
+iced_runtime = "=0.14.0"
 
 [profile.release]
 opt-level = 2

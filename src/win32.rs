@@ -60,12 +60,34 @@ impl Screen {
 #[derive(Clone, Debug, PartialEq)]
 pub struct WindowInfo {
     pub hwnd: HWND,
+    pub pid: u32,
     pub title: String,
     pub program: String,
     pub screen: usize,
     pub rect: Rect,
     pub state: WindowState,
     pub topmost: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowTarget {
+    pub hwnd: HWND,
+    pub pid: u32,
+}
+
+impl WindowInfo {
+    pub fn target(&self) -> WindowTarget {
+        WindowTarget {
+            hwnd: self.hwnd,
+            pid: self.pid,
+        }
+    }
+}
+
+impl WindowTarget {
+    pub fn is_current(self) -> bool {
+        unsafe { IsWindowVisible(self.hwnd) != 0 && window_pid(self.hwnd) == Some(self.pid) }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,8 +178,9 @@ extern "system" {
     fn PostMessageW(hwnd: HWND, message: u32, wparam: usize, lparam: isize) -> i32;
     fn GetWindowLongPtrW(hwnd: HWND, index: i32) -> isize;
     fn SetForegroundWindow(hwnd: HWND) -> i32;
-    fn AllowSetForegroundWindow(pid: u32) -> i32;
-    fn keybd_event(vk: u8, scan: u8, flags: u32, extra: usize);
+    fn GetForegroundWindow() -> HWND;
+    fn GetActiveWindow() -> HWND;
+    fn GetFocus() -> HWND;
     fn PrintWindow(hwnd: HWND, hdc: *mut c_void, flags: u32) -> i32;
     fn GetDpiForWindow(hwnd: HWND) -> u32;
     fn GetSystemMetricsForDpi(index: i32, dpi: u32) -> i32;
@@ -324,6 +347,8 @@ const SW_MAXIMIZE: i32 = 3;
 const WM_CLOSE: u32 = 0x0010;
 const GWL_EXSTYLE: i32 = -20;
 const WS_EX_TOPMOST: isize = 0x00000008;
+const HWND_TOPMOST: HWND = -1isize as HWND;
+const HWND_NOTOPMOST: HWND = -2isize as HWND;
 const PW_RENDERFULLCONTENT: u32 = 0x00000002;
 const DIB_RGB_COLORS: u32 = 0;
 
@@ -349,11 +374,13 @@ unsafe fn window_title(hwnd: HWND) -> String {
     }
 }
 
-unsafe fn process_path(hwnd: HWND) -> Option<Vec<u16>> {
+fn window_pid(hwnd: HWND) -> Option<u32> {
     let mut pid = 0;
-    if GetWindowThreadProcessId(hwnd, &mut pid) == 0 {
-        return None;
-    }
+    let thread = unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+    (thread != 0 && pid != 0).then_some(pid)
+}
+
+unsafe fn process_path(pid: u32) -> Option<Vec<u16>> {
     let process = OpenProcess(0x1000, 0, pid);
     if process.is_null() {
         return None;
@@ -438,6 +465,9 @@ unsafe extern "system" fn window_cb(hwnd: HWND, data: isize) -> i32 {
     if hwnd == ctx.1 || GetWindowTextLengthW(hwnd) <= 0 {
         return 1;
     }
+    let Some(pid) = window_pid(hwnd) else {
+        return 1;
+    };
     let Some(placement) = window_placement(hwnd) else {
         return 1;
     };
@@ -445,7 +475,7 @@ unsafe extern "system" fn window_cb(hwnd: HWND, data: isize) -> i32 {
     if title.is_empty() || placement.rect.width() <= 1 || placement.rect.height() <= 1 {
         return 1;
     }
-    let program = if let Some(path) = process_path(hwnd) {
+    let program = if let Some(path) = process_path(pid) {
         PathBuf::from(OsString::from_wide(&path))
             .file_name()
             .unwrap_or_default()
@@ -473,6 +503,7 @@ unsafe extern "system" fn window_cb(hwnd: HWND, data: isize) -> i32 {
     }
     ctx.2.push(WindowInfo {
         hwnd,
+        pid,
         title,
         program,
         screen: placement.screen_index(&ctx.0),
@@ -512,33 +543,24 @@ fn restore_and_get_rect(hwnd: HWND) -> std::io::Result<Rect> {
 }
 
 /// Move a window to an absolute virtual-screen position, preserving size.
-pub fn move_window(hwnd: HWND, x: i32, y: i32) -> std::io::Result<Rect> {
+pub fn move_window(hwnd: HWND, x: i32, y: i32) -> std::io::Result<WindowPlacement> {
+    move_window_with(hwnd, &|_| (x, y))
+}
+
+/// Resolve the target against the actual restored size before positioning the window.
+pub fn move_window_with(
+    hwnd: HWND,
+    position: &dyn Fn(Rect) -> (i32, i32),
+) -> std::io::Result<WindowPlacement> {
+    let rect = restore_and_get_rect(hwnd)?;
+    let (x, y) = position(rect);
+    let (width, height) = (rect.width(), rect.height());
     unsafe {
-        if IsWindow(hwnd) == 0 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "stale window handle",
-            ));
-        }
-        if IsIconic(hwnd) != 0 || IsZoomed(hwnd) != 0 {
-            ShowWindow(hwnd, SW_RESTORE);
-        }
-        let mut rect: RawRect = mem::zeroed();
-        if GetWindowRect(hwnd, &mut rect) == 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        let rect = raw_to_rect(rect);
-        let (width, height) = (rect.width(), rect.height());
         if SetWindowPos(hwnd, 0, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE) == 0 {
             return Err(std::io::Error::last_os_error());
         }
-        Ok(Rect {
-            left: x,
-            top: y,
-            right: x + width,
-            bottom: y + height,
-        })
     }
+    window_placement(hwnd).ok_or_else(|| std::io::Error::other("cannot read window after move"))
 }
 
 /// Move a window to the center of a physical screen.
@@ -585,6 +607,11 @@ pub fn move_window_to_screen(
     })
 }
 
+// Called on the single manager UI thread. Recheck when processing queued input.
+pub fn manager_focused() -> bool {
+    unsafe { GetFocus() != 0 && GetActiveWindow() == GetForegroundWindow() }
+}
+
 /// Apply a window action. Manager self-actions are rejected.
 pub fn apply_window_action(hwnd: HWND, action: WindowAction) -> std::io::Result<()> {
     const SWP_NOSIZE: u32 = 0x0001;
@@ -618,7 +645,11 @@ pub fn apply_window_action(hwnd: HWND, action: WindowAction) -> std::io::Result<
             }
             WindowAction::ToggleTopmost => {
                 let topmost = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST != 0;
-                let after = if topmost { 2usize } else { 1usize }; // HWND_NOTOPMOST / HWND_TOPMOST
+                let after = if topmost {
+                    HWND_NOTOPMOST
+                } else {
+                    HWND_TOPMOST
+                };
                 if SetWindowPos(
                     hwnd,
                     after,
@@ -631,6 +662,10 @@ pub fn apply_window_action(hwnd: HWND, action: WindowAction) -> std::io::Result<
                 {
                     return Err(std::io::Error::last_os_error());
                 }
+                let current = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST != 0;
+                if current == topmost || IsWindow(hwnd) == 0 {
+                    return Err(std::io::Error::other("could not verify topmost change"));
+                }
             }
             WindowAction::Close => {
                 if PostMessageW(hwnd, WM_CLOSE, 0, 0) == 0 {
@@ -641,13 +676,11 @@ pub fn apply_window_action(hwnd: HWND, action: WindowAction) -> std::io::Result<
                 if IsIconic(hwnd) != 0 {
                     ShowWindow(hwnd, SW_RESTORE);
                 }
-                // AllowSetForegroundWindow(-1) lets the foreground process hand focus over.
-                AllowSetForegroundWindow(u32::MAX);
-                if SetForegroundWindow(hwnd) == 0 {
-                    // Fallback: brief Alt key trick to satisfy foreground lock.
-                    keybd_event(0x12, 0, 0, 0);
-                    SetForegroundWindow(hwnd);
-                    keybd_event(0x12, 0, 2, 0);
+                if SetForegroundWindow(hwnd) == 0 && GetForegroundWindow() != hwnd {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "Windows 拒绝激活目标窗口",
+                    ));
                 }
             }
         }
@@ -673,7 +706,6 @@ pub enum LayoutAxis {
 #[derive(Clone)]
 pub struct LayoutGeometry {
     pub axis: LayoutAxis,
-    pub bounds: Rect,
     pub screen_real_rects: Vec<Rect>,
     pub screen_rects: Vec<Rect>,
     pub scales: Vec<f32>,
@@ -724,7 +756,6 @@ pub fn layout_geometry(
             .collect();
         Some(LayoutGeometry {
             axis,
-            bounds,
             screen_real_rects: screens.iter().map(|s| s.rect).collect(),
             screen_rects,
             scales: vec![scale; screens.len()],
@@ -748,7 +779,6 @@ pub fn layout_geometry(
         }
         Some(LayoutGeometry {
             axis,
-            bounds,
             screen_real_rects: screens.iter().map(|s| s.rect).collect(),
             screen_rects,
             scales,
@@ -774,35 +804,31 @@ fn virtual_to_canvas(win: Rect, geo: &LayoutGeometry, index: usize) -> Rect {
     }
 }
 
+impl LayoutGeometry {
+    /// Project relative to the card's screen even if its frame overhangs the edge.
+    pub fn screen_point(&self, index: usize, x: f32, y: f32) -> (i32, i32) {
+        let canvas = self.screen_rects[index];
+        let screen = self.screen_real_rects[index];
+        let scale = self.scales[index];
+        (
+            screen.left + ((x - canvas.left as f32) / scale).round() as i32,
+            screen.top + ((y - canvas.top as f32) / scale).round() as i32,
+        )
+    }
+}
+
 /// Map a layout canvas coordinate back to a virtual-screen coordinate.
 pub fn canvas_to_screen_with_origin(
-    screens: &[Screen],
     geo: &LayoutGeometry,
-    x: i32,
-    y: i32,
+    x: f32,
+    y: f32,
 ) -> Option<(usize, i32, i32)> {
-    if geo.axis == LayoutAxis::Portrait {
-        for (i, canvas) in geo.screen_rects.iter().enumerate() {
-            if canvas.contains(x, y) {
-                let s = &screens[i];
-                let scale = geo.scales[i];
-                return Some((
-                    i,
-                    s.rect.left + ((x - canvas.left) as f32 / scale).round() as i32,
-                    s.rect.top + ((y - canvas.top) as f32 / scale).round() as i32,
-                ));
-            }
-        }
-        None
-    } else {
-        let vx = geo.bounds.left + ((x - 20) as f32 / geo.scales[0]).round() as i32;
-        let vy =
-            geo.bounds.top + ((y - geo.screen_rects[0].top) as f32 / geo.scales[0]).round() as i32;
-        screens
-            .iter()
-            .position(|s| s.rect.contains(vx, vy))
-            .map(|i| (i, vx, vy))
-    }
+    let index = geo
+        .screen_rects
+        .iter()
+        .position(|canvas| canvas.contains(x.floor() as i32, y.floor() as i32))?;
+    let (vx, vy) = geo.screen_point(index, x, y);
+    Some((index, vx, vy))
 }
 
 /// Whether a window matches a keyword query (program/title/handle/screen).
@@ -992,7 +1018,7 @@ pub fn window_icon(hwnd: HWND) -> Option<Vec<u8>> {
                 return Some(pixels);
             }
         }
-        let mut path = process_path(hwnd)?;
+        let mut path = process_path(window_pid(hwnd)?)?;
         path.push(0);
         let mut owned_icon = 0;
         if ExtractIconExW(path.as_ptr(), 0, &mut owned_icon, std::ptr::null_mut(), 1) != 1 {
@@ -1064,6 +1090,7 @@ mod tests {
     ) -> WindowInfo {
         WindowInfo {
             hwnd,
+            pid: 1,
             title: title.into(),
             program: "app.exe".into(),
             screen,
@@ -1105,7 +1132,7 @@ mod tests {
         assert!((geo.scales[0] - 0.36).abs() < 1e-5);
         assert!((geo.scales[1] - 0.72).abs() < 1e-5);
         assert_eq!(
-            canvas_to_screen_with_origin(&screens, &geo, 200, 640),
+            canvas_to_screen_with_origin(&geo, 200.0, 640.0),
             Some((1, 250, 300))
         );
     }
