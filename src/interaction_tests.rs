@@ -143,6 +143,69 @@ fn press_on_overhanging_frame_keeps_the_drag_origin() {
 }
 
 #[test]
+fn overlap_follows_front_card_for_both_buttons_and_drag_start() {
+    use iced::mouse::{Button, Cursor, Event};
+    use iced::widget::canvas::Program;
+
+    let mut app = layout();
+    app.windows.push(WindowInfo {
+        hwnd: 1,
+        title: "large".into(),
+        rect: Rect {
+            left: -900,
+            top: -200,
+            right: -500,
+            bottom: 200,
+        },
+        ..app.windows[0].clone()
+    });
+    for (selected, query, scroll, expected) in [
+        (None, "", 0, 1),
+        (Some(0), "", 0, 0),
+        (None, "small", 0, 0),
+        (None, "", 80, 1),
+        (Some(1), "small", 80, 1),
+        (Some(0), "large", 80, 0),
+        (None, "large", 80, 1),
+    ] {
+        app.selected = selected;
+        let _ = app.update(Message::Query(query.into()));
+        app.layout_scroll = scroll;
+        let canvas = app.layout_canvas();
+        assert_eq!(canvas.draw_order().last().unwrap().hwnd, expected);
+        let bounds = Rectangle::new(Point::new(40.0, 60.0), app.layout_viewport);
+        if scroll == 0 {
+            assert_eq!(canvas.hit(135.0, 115.0, bounds), None);
+        } else {
+            assert_eq!(canvas.hit(135.0, 195.0, bounds), Some(1));
+        }
+        let cursor = Cursor::Available(Point::new(
+            bounds.x + 135.0,
+            bounds.y + 195.0 - scroll as f32,
+        ));
+        for button in [Button::Right, Button::Left] {
+            let event = iced::Event::Mouse(Event::ButtonPressed(button));
+            let action = canvas
+                .update(&mut LayoutCanvasState::default(), &event, bounds, cursor)
+                .unwrap();
+            let message = action.into_inner().0.unwrap();
+            match message {
+                Message::RightClick(hwnd) if button == Button::Right => assert_eq!(hwnd, expected),
+                Message::DragStart(hwnd, ..) if button == Button::Left => {
+                    assert_eq!(hwnd, expected)
+                }
+                _ => panic!("unexpected press: {message:?}"),
+            }
+            let _ = app.update(message);
+            assert_eq!(app.selected, Some(expected));
+            if button == Button::Left {
+                assert_eq!(app.drag.take().unwrap().hwnd, expected);
+            }
+        }
+    }
+}
+
+#[test]
 #[ignore = "requires an interactive Windows desktop"]
 fn desktop_drag_fixture() {
     #[link(name = "user32")]

@@ -1007,26 +1007,25 @@ impl App {
     }
 
     fn layout_view(&self) -> Element<'_, Message> {
-        let screens = self.screens.clone();
-        let windows: Vec<WindowInfo> = self.windows.clone();
-        let selected = self.selected;
-        let query = self.query.clone();
-        let direction = self.direction;
-        canvas(LayoutCanvas {
-            screens,
-            windows,
-            selected,
-            query,
-            direction,
+        canvas(self.layout_canvas())
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    }
+
+    fn layout_canvas(&self) -> LayoutCanvas {
+        LayoutCanvas {
+            screens: self.screens.clone(),
+            windows: self.windows.clone(),
+            selected: self.selected,
+            query: self.query.clone(),
+            direction: self.direction,
             previews: self.previews.clone(),
             preview_revision: self.preview_revision,
             scroll: self.layout_scroll,
             viewport: self.layout_viewport,
             drag: self.drag.clone(),
-        })
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+        }
     }
 }
 
@@ -1124,7 +1123,7 @@ impl canvas::Program<Message> for LayoutCanvas {
         let version = (
             bounds.width as u32,
             bounds.height as u32,
-            self.direction,
+            geo.axis,
             self.screens.len(),
             self.windows.len(),
             self.selected,
@@ -1185,11 +1184,7 @@ impl canvas::Program<Message> for LayoutCanvas {
                     ..Default::default()
                 });
             }
-            let mut ordered = layout_draw_order(&self.windows, &self.query);
-            if let Some(sel) = self.selected {
-                ordered.sort_by_key(|w| (w.hwnd == sel) as u8);
-            }
-            for win in ordered {
+            for win in self.draw_order() {
                 let card = layout_card_rect(win, &geo);
                 if card.width() <= 0 || card.height() <= 0 {
                     continue;
@@ -1274,7 +1269,7 @@ struct LayoutCanvasState {
         Option<(
             u32,
             u32,
-            Direction,
+            win32::LayoutAxis,
             usize,
             usize,
             Option<usize>,
@@ -1288,30 +1283,31 @@ struct LayoutCanvasState {
 }
 
 impl LayoutCanvas {
+    fn draw_order(&self) -> Vec<&WindowInfo> {
+        let mut ordered = layout_draw_order(&self.windows, &self.query);
+        if let Some(selected) = self.selected {
+            ordered.sort_by_key(|w| w.hwnd == selected);
+        }
+        ordered
+    }
+
     fn geo_for(&self, bounds: Rectangle) -> LayoutGeometry {
         scrolled_layout(&self.screens, self.direction, self.scroll, bounds.size()).0
     }
 
     fn hit(&self, x: f32, y: f32, bounds: Rectangle) -> Option<usize> {
         let geo = self.geo_for(bounds);
-        let mut best: Option<(usize, i64)> = None;
-        let ordered = layout_draw_order(&self.windows, &self.query);
-        for win in ordered.into_iter().rev() {
+        for win in self.draw_order().into_iter().rev() {
             let card = layout_card_rect(win, &geo);
             if x >= card.left as f32
                 && x < card.right as f32
                 && y >= card.top as f32
                 && y < card.bottom as f32
             {
-                let area = card.width() as i64 * card.height() as i64;
-                // Prefer the smallest card under the pointer so fullscreen
-                // overlay windows (e.g. Magpie) do not swallow every click.
-                if best.is_none_or(|(_, a)| area <= a) {
-                    best = Some((win.hwnd, area));
-                }
+                return Some(win.hwnd);
             }
         }
-        best.map(|(hwnd, _)| hwnd)
+        None
     }
 
     fn screen_label(&self, s: &Screen) -> String {
