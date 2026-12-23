@@ -60,12 +60,34 @@ impl Screen {
 #[derive(Clone, Debug, PartialEq)]
 pub struct WindowInfo {
     pub hwnd: HWND,
+    pub pid: u32,
     pub title: String,
     pub program: String,
     pub screen: usize,
     pub rect: Rect,
     pub state: WindowState,
     pub topmost: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowTarget {
+    pub hwnd: HWND,
+    pub pid: u32,
+}
+
+impl WindowInfo {
+    pub fn target(&self) -> WindowTarget {
+        WindowTarget {
+            hwnd: self.hwnd,
+            pid: self.pid,
+        }
+    }
+}
+
+impl WindowTarget {
+    pub fn is_current(self) -> bool {
+        unsafe { IsWindowVisible(self.hwnd) != 0 && window_pid(self.hwnd) == Some(self.pid) }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -312,11 +334,13 @@ unsafe fn window_title(hwnd: HWND) -> String {
     }
 }
 
-unsafe fn process_path(hwnd: HWND) -> Option<Vec<u16>> {
+fn window_pid(hwnd: HWND) -> Option<u32> {
     let mut pid = 0;
-    if GetWindowThreadProcessId(hwnd, &mut pid) == 0 {
-        return None;
-    }
+    let thread = unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+    (thread != 0 && pid != 0).then_some(pid)
+}
+
+unsafe fn process_path(pid: u32) -> Option<Vec<u16>> {
     let process = OpenProcess(0x1000, 0, pid);
     if process.is_null() {
         return None;
@@ -401,6 +425,9 @@ unsafe extern "system" fn window_cb(hwnd: HWND, data: isize) -> i32 {
     if hwnd == ctx.1 || GetWindowTextLengthW(hwnd) <= 0 {
         return 1;
     }
+    let Some(pid) = window_pid(hwnd) else {
+        return 1;
+    };
     let Some(placement) = window_placement(hwnd) else {
         return 1;
     };
@@ -408,7 +435,7 @@ unsafe extern "system" fn window_cb(hwnd: HWND, data: isize) -> i32 {
     if title.is_empty() || placement.rect.width() <= 1 || placement.rect.height() <= 1 {
         return 1;
     }
-    let program = if let Some(path) = process_path(hwnd) {
+    let program = if let Some(path) = process_path(pid) {
         PathBuf::from(OsString::from_wide(&path))
             .file_name()
             .unwrap_or_default()
@@ -436,6 +463,7 @@ unsafe extern "system" fn window_cb(hwnd: HWND, data: isize) -> i32 {
     }
     ctx.2.push(WindowInfo {
         hwnd,
+        pid,
         title,
         program,
         screen: placement.screen_index(&ctx.0),
@@ -955,7 +983,7 @@ pub fn window_icon(hwnd: HWND) -> Option<Vec<u8>> {
                 return Some(pixels);
             }
         }
-        let mut path = process_path(hwnd)?;
+        let mut path = process_path(window_pid(hwnd)?)?;
         path.push(0);
         let mut owned_icon = 0;
         if ExtractIconExW(path.as_ptr(), 0, &mut owned_icon, std::ptr::null_mut(), 1) != 1 {
@@ -1027,6 +1055,7 @@ mod tests {
     ) -> WindowInfo {
         WindowInfo {
             hwnd,
+            pid: 1,
             title: title.into(),
             program: "app.exe".into(),
             screen,
