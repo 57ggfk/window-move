@@ -15,6 +15,21 @@ if ($FixtureTitle) {
 }
 
 $exe = Join-Path $PSScriptRoot '../target/release/window-move.exe'
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class SmokeWindowStyle {
+  [DllImport("user32.dll", SetLastError = true)]
+  public static extern int GetWindowLongW(IntPtr hwnd, int index);
+}
+'@
+function Test-Topmost([IntPtr]$Handle) {
+  $style = [SmokeWindowStyle]::GetWindowLongW($Handle, -20) # GWL_EXSTYLE
+  $errorCode = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+  if ($style -eq 0 -and $errorCode -ne 0) { throw "Cannot read window style ($errorCode)" }
+  return ($style -band 0x0008) -ne 0 # WS_EX_TOPMOST
+}
+
 function Invoke-Manager {
   $output = & $exe @args 2>&1 | Out-String -Stream
   if ($LASTEXITCODE -ne 0) { throw "CLI failed ($LASTEXITCODE): $output" }
@@ -52,6 +67,34 @@ try {
   }
 
   $initial = Get-FixtureRow
+  $manager = Start-Process -FilePath $exe -PassThru
+  try {
+    $deadline = [DateTime]::UtcNow.AddSeconds(10)
+    do {
+      Start-Sleep -Milliseconds 100
+      $manager.Refresh()
+      if ($manager.HasExited) { throw 'Manager exited before topmost check' }
+    } until ($manager.MainWindowTitle -like '*Window Move*' -or [DateTime]::UtcNow -ge $deadline)
+    if ($manager.MainWindowTitle -notlike '*Window Move*') { throw 'Manager not ready' }
+    $managerHandle = $manager.MainWindowHandle
+    if (!(Test-Topmost $managerHandle)) { throw 'Expected manager to start topmost' }
+    if (Test-Topmost $fixture.MainWindowHandle) { throw 'Expected a non-topmost fixture' }
+    foreach ($expected in $true, $false) {
+      $null = Get-FixtureRow
+      Invoke-Manager --window-action $hwnd toggle-topmost
+      $null = Get-FixtureRow
+      $actual = Test-Topmost $fixture.MainWindowHandle
+      if ($actual -ne $expected) { throw "Fixture WS_EX_TOPMOST expected $expected, got $actual" }
+      if ($manager.HasExited -or !(Test-Topmost $managerHandle)) { throw 'Manager lost topmost' }
+      Write-Host "PASS: fixture WS_EX_TOPMOST=$actual, manager WS_EX_TOPMOST=True"
+    }
+  } finally {
+    if (!$manager.HasExited) {
+      $manager.CloseMainWindow() | Out-Null
+      if (!$manager.WaitForExit(4000)) { $manager.Kill() }
+    }
+    $manager.Dispose()
+  }
   $target = if ($screenCount -gt 1 -and $initial.Contains("`t屏幕 1`t")) { 1 } else { 0 }
   Invoke-Manager --move-to-screen $hwnd $target
   if (!(Get-FixtureRow).Contains("`t屏幕 $($target + 1)`t")) { throw 'Wrong destination screen' }

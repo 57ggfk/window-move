@@ -287,6 +287,8 @@ const SW_MAXIMIZE: i32 = 3;
 const WM_CLOSE: u32 = 0x0010;
 const GWL_EXSTYLE: i32 = -20;
 const WS_EX_TOPMOST: isize = 0x00000008;
+const HWND_TOPMOST: HWND = -1isize as HWND;
+const HWND_NOTOPMOST: HWND = -2isize as HWND;
 const PW_RENDERFULLCONTENT: u32 = 0x00000002;
 const DIB_RGB_COLORS: u32 = 0;
 
@@ -563,7 +565,11 @@ pub fn apply_window_action(hwnd: HWND, action: WindowAction) -> std::io::Result<
             }
             WindowAction::ToggleTopmost => {
                 let topmost = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST != 0;
-                let after = if topmost { 2usize } else { 1usize }; // HWND_NOTOPMOST / HWND_TOPMOST
+                let after = if topmost {
+                    HWND_NOTOPMOST
+                } else {
+                    HWND_TOPMOST
+                };
                 if SetWindowPos(
                     hwnd,
                     after,
@@ -575,6 +581,10 @@ pub fn apply_window_action(hwnd: HWND, action: WindowAction) -> std::io::Result<
                 ) == 0
                 {
                     return Err(std::io::Error::last_os_error());
+                }
+                let current = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST != 0;
+                if current == topmost || IsWindow(hwnd) == 0 {
+                    return Err(std::io::Error::other("could not verify topmost change"));
                 }
             }
             WindowAction::Close => {
