@@ -1,5 +1,6 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+mod list_menu;
 mod win32;
 
 #[cfg(test)]
@@ -9,19 +10,50 @@ use iced::widget::{
     button, canvas, column, container, image, row, scrollable, text, text_input, Column,
 };
 use iced::{Alignment, Element, Length, Point, Rectangle, Size, Task};
+use iced_cube::toggle_group::{self, toggle_group};
+use iced_cube::{context_menu, dropdown_menu};
+use list_menu::{Command, ListMenu, MenuItem, ACTIONS};
 use std::collections::HashMap;
 use win32::{
     apply_window_action, enumerate_screens, enumerate_windows, layout_card_rect, layout_dim_alpha,
     layout_draw_order, layout_geometry, move_window, move_window_to_screen, window_matches_query,
     LayoutDirection, LayoutGeometry, Rect, Screen, WindowAction, WindowInfo, WindowPlacement,
+    WindowTarget,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ViewMode {
-    #[default]
     List,
     Layout,
 }
+
+struct ViewSelector {
+    group: toggle_group::State<ViewMode>,
+}
+
+impl Default for ViewSelector {
+    fn default() -> Self {
+        Self {
+            group: toggle_group::State::single([
+                toggle_group::item(ViewMode::List, "列表视图"),
+                toggle_group::item(ViewMode::Layout, "布局视图"),
+            ])
+            .required(true),
+        }
+    }
+}
+
+impl ViewSelector {
+    fn mode(&self) -> ViewMode {
+        self.group.selected_one().expect("a view is required")
+    }
+}
+
+#[cfg(test)]
+mod view_tests;
+
+#[cfg(test)]
+mod menu_tests;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum ThumbnailMode {
@@ -224,24 +256,22 @@ fn truncate_title(title: &str, max_chars: usize) -> String {
 #[derive(Debug, Clone)]
 enum Message {
     Refresh,
-    ViewMode(ViewMode),
+    ViewChanged(toggle_group::Event<ViewMode>),
     Direction(Direction),
     ThumbnailMode(ThumbnailMode),
     Query(String),
     Select(usize),
     RightClick(usize),
+    ListScrolled(f32),
     LayoutScroll(i32),
     LayoutResized(iced::Size),
     DisplayScale(f32),
     DragStart(usize, f32, f32, f32, f32),
     DragMove(f32, f32, f32, f32),
     DragEnd,
-    MoveToScreen(usize, usize),
-    Action(usize, WindowAction),
-    ToggleTopmost(usize),
-    Close(usize),
+    Menu(u64, context_menu::Event<MenuItem, WindowTarget>),
+    Run(WindowTarget, Command),
     ToggleManagerTopmost,
-    ActivateWindow(usize),
     WindowId(Option<iced::window::Id>),
     WindowSettled(usize, Option<WindowPlacement>),
     PreviewReady(usize, u64, Preview),
@@ -325,6 +355,7 @@ mod preview_tests {
         for hwnd in [1, 2] {
             app.windows.push(WindowInfo {
                 hwnd,
+                pid: 1,
                 title: String::new(),
                 program: String::new(),
                 screen: 0,
@@ -448,7 +479,8 @@ fn scrolled_layout(
 struct App {
     screens: Vec<Screen>,
     windows: Vec<WindowInfo>,
-    view: ViewMode,
+    view: ViewSelector,
+    menu: ListMenu,
     selected: Option<usize>,
     drag: Option<Drag>,
     thumb: ThumbnailMode,
@@ -457,6 +489,7 @@ struct App {
     status: String,
     layout_viewport: Size,
     display_scale: f32,
+    list_scroll_y: f32,
     layout_scroll: i32,
     manager_topmost: bool,
     manager_window_id: Option<iced::window::Id>,
@@ -467,18 +500,23 @@ struct App {
 }
 
 impl App {
-    fn new(start_view: Option<ViewMode>) -> Self {
-        let mut app = App::default();
-        app.display_scale = 1.0;
-        app.manager_topmost = true;
-        if let Some(view) = start_view {
-            app.view = view;
+    fn new(args: &[String]) -> Self {
+        let mut app = Self {
+            display_scale: 1.0,
+            manager_topmost: true,
+            ..Self::default()
+        };
+        if args.iter().any(|arg| arg == "layout") {
+            app.view
+                .group
+                .update(toggle_group::Event::Toggle(ViewMode::Layout));
         }
-        app.refresh();
         app
     }
 
     fn refresh(&mut self) {
+        self.menu.cancel();
+        let selected = self.selected_window().map(WindowInfo::target);
         match enumerate_screens() {
             Ok(screens) => {
                 self.screens = screens;
@@ -491,12 +529,9 @@ impl App {
                 self.windows.clear();
             }
         }
-        if self
-            .selected
-            .is_some_and(|sel| !self.windows.iter().any(|w| w.hwnd == sel))
-        {
-            self.selected = None;
-        }
+        self.selected = selected
+            .filter(|target| self.windows.iter().any(|win| win.target() == *target))
+            .map(|target| target.hwnd);
         self.drag = None;
     }
 
@@ -512,10 +547,10 @@ impl App {
     }
 
     fn request_previews(&mut self, target: Option<usize>) -> Task<Message> {
-        if self.view == ViewMode::Layout && self.layout_viewport.width <= 0.0 {
+        if self.view.mode() == ViewMode::Layout && self.layout_viewport.width <= 0.0 {
             return Task::none();
         }
-        let geometry = (self.view == ViewMode::Layout).then(|| self.layout_geo().0);
+        let geometry = (self.view.mode() == ViewMode::Layout).then(|| self.layout_geo().0);
         self.preview_generation += 1;
         let generation = self.preview_generation;
         let mut tasks = Vec::new();
@@ -564,16 +599,24 @@ impl App {
             return Task::none();
         };
         let Some(placement) = placement else {
+            let lost_target = self.menu.state.is_open_on(&self.windows[index].target());
+            self.menu.cancel();
             self.windows.remove(index);
             self.previews.remove(&hwnd);
             self.preview_requests.remove(&hwnd);
             if self.selected == Some(hwnd) {
                 self.selected = None;
             }
+            if lost_target {
+                self.status = "目标窗口已失效，请重新选择".into();
+            }
             return Task::none();
         };
         let screen = placement.screen_index(&self.screens);
         let win = &mut self.windows[index];
+        if win.screen != screen {
+            self.menu.cancel();
+        }
         let changed =
             win.rect != placement.rect || win.state != placement.state || win.screen != screen;
         win.rect = placement.rect;
@@ -623,9 +666,11 @@ impl App {
                 self.preview_revision += 1;
                 return self.capture_previews();
             }
-            Message::ViewMode(mode) => {
-                self.view = mode;
-                if mode == ViewMode::Layout {
+            Message::ViewChanged(event) => {
+                self.menu.cancel();
+                if self.view.group.update(event).is_some() && self.view.mode() == ViewMode::Layout {
+                    // Switching away drops the list's scrollable widget state.
+                    self.list_scroll_y = 0.0;
                     return self.capture_previews();
                 }
             }
@@ -633,7 +678,17 @@ impl App {
                 self.direction = dir;
                 return self.capture_previews();
             }
-            Message::ThumbnailMode(mode) => self.thumb = mode,
+            Message::ThumbnailMode(mode) => {
+                self.menu.cancel();
+                self.thumb = mode;
+            }
+            Message::ListScrolled(y) => {
+                // iced also reports the initial viewport and changes in its size.
+                if self.list_scroll_y != y {
+                    self.list_scroll_y = y;
+                    self.menu.cancel();
+                }
+            }
             Message::LayoutScroll(delta) => {
                 self.layout_scroll =
                     (self.layout_scroll + delta).clamp(0, self.layout_max_scroll());
@@ -645,15 +700,21 @@ impl App {
             }
             Message::DisplayScale(scale) => {
                 self.display_scale = scale;
-                if self.view == ViewMode::Layout {
+                if self.view.mode() == ViewMode::Layout {
                     return self.capture_previews();
                 }
             }
-            Message::Query(q) => self.query = q,
+            Message::Query(q) => {
+                self.menu.cancel();
+                self.query = q;
+            }
             Message::Select(hwnd) | Message::RightClick(hwnd) => {
+                self.menu.cancel();
                 self.status.clear();
                 self.selected = Some(hwnd);
             }
+            Message::Menu(generation, event) => return self.menu_event(generation, event),
+            Message::Run(target, command) => return self.run_command(target, command),
             Message::WindowId(id) => {
                 self.manager_window_id = id;
                 if let Some(id) = id {
@@ -701,9 +762,6 @@ impl App {
                     return iced::window::set_level(id, level);
                 }
             }
-            Message::ActivateWindow(hwnd) => {
-                return self.perform_action(hwnd, WindowAction::Activate);
-            }
             Message::DragStart(hwnd, cx, cy, vw, vh) => {
                 let Some(win) = self.windows.iter().find(|w| w.hwnd == hwnd) else {
                     return Task::none();
@@ -734,17 +792,6 @@ impl App {
                     }
                 }
             }
-            Message::MoveToScreen(hwnd, screen) => {
-                self.status = match move_window_to_screen(hwnd, screen, &self.screens) {
-                    Ok(_) => format!("已移动到屏幕 {}", screen + 1),
-                    Err(error) => format!("移动失败: {error}"),
-                };
-            }
-            Message::Action(hwnd, action) => return self.perform_action(hwnd, action),
-            Message::ToggleTopmost(hwnd) => {
-                return self.perform_action(hwnd, WindowAction::ToggleTopmost)
-            }
-            Message::Close(hwnd) => return self.perform_action(hwnd, WindowAction::Close),
         }
         Task::none()
     }
@@ -808,7 +855,7 @@ impl App {
 
     fn view(&self) -> Element<'_, Message> {
         let toolbar = self.toolbar();
-        let main: Element<'_, Message> = match self.view {
+        let main: Element<'_, Message> = match self.view.mode() {
             ViewMode::List => self.list_view().into(),
             ViewMode::Layout => self.layout_view().into(),
         };
@@ -854,22 +901,18 @@ impl App {
             text(&win.program).size(12),
         ]
         .spacing(4);
-        for (i, _s) in self.screens.iter().enumerate() {
+        let target = win.target();
+        for i in 0..self.screens.len() {
             menu = menu.push(
                 button(text(format!("移动到屏幕 {}", i + 1)))
-                    .on_press(Message::MoveToScreen(win.hwnd, i))
+                    .on_press(Message::Run(target, Command::MoveToScreen(i)))
                     .width(Length::Fill),
             );
         }
-        menu = menu
-            .push(button("居中到当前屏幕").on_press(Message::MoveToScreen(win.hwnd, win.screen)))
-            .push(button("激活到前台").on_press(Message::ActivateWindow(win.hwnd)))
-            .push(button("最大化").on_press(Message::Action(win.hwnd, WindowAction::Maximize)))
-            .push(button("最小化").on_press(Message::Action(win.hwnd, WindowAction::Minimize)))
-            .push(button("还原").on_press(Message::Action(win.hwnd, WindowAction::Restore)))
-            .push(button("置顶/取消置顶").on_press(Message::ToggleTopmost(win.hwnd)))
-            .push(button("关闭").on_press(Message::Close(win.hwnd)));
-        container(menu)
+        for (label, command) in ACTIONS {
+            menu = menu.push(button(label).on_press(Message::Run(target, command)));
+        }
+        container(scrollable(menu))
             .padding(10)
             .width(220)
             .height(Length::Fill)
@@ -878,41 +921,33 @@ impl App {
     }
 
     fn toolbar(&self) -> Element<'_, Message> {
-        let view_switch = iced::widget::toggler(self.view == ViewMode::Layout)
-            .label("列表视图 / 布局视图")
-            .on_toggle(|layout| {
-                Message::ViewMode(if layout {
-                    ViewMode::Layout
-                } else {
-                    ViewMode::List
-                })
-            });
-        let thumb = button(match self.thumb {
-            ThumbnailMode::Large => "大缩略图",
-            ThumbnailMode::Small => "小缩略图",
-            ThumbnailMode::Compact => "紧凑",
-        })
-        .on_press(Message::ThumbnailMode(match self.thumb {
-            ThumbnailMode::Large => ThumbnailMode::Small,
-            ThumbnailMode::Small => ThumbnailMode::Compact,
-            ThumbnailMode::Compact => ThumbnailMode::Large,
-        }));
-        let direction = button(match self.direction {
-            Direction::Auto => "自动",
-            Direction::Portrait => "竖屏",
-        })
-        .on_press(Message::Direction(match self.direction {
-            Direction::Auto => Direction::Portrait,
-            Direction::Portrait => Direction::Auto,
-        }));
+        let view_switch = toggle_group(&self.view.group)
+            .variant(toggle_group::Variant::Outline)
+            .on_event(Message::ViewChanged);
+        let tool = match self.view.mode() {
+            ViewMode::List => {
+                let (label, next) = match self.thumb {
+                    ThumbnailMode::Large => ("大缩略图", ThumbnailMode::Small),
+                    ThumbnailMode::Small => ("小缩略图", ThumbnailMode::Compact),
+                    ThumbnailMode::Compact => ("紧凑", ThumbnailMode::Large),
+                };
+                button(label).on_press(Message::ThumbnailMode(next))
+            }
+            ViewMode::Layout => {
+                let (label, next) = match self.direction {
+                    Direction::Auto => ("自动", Direction::Portrait),
+                    Direction::Portrait => ("竖向", Direction::Auto),
+                };
+                button(label).on_press(Message::Direction(next))
+            }
+        };
         let search = text_input("检索窗口...", &self.query)
             .on_input(Message::Query)
             .padding(4)
             .width(180);
         row![
             view_switch,
-            thumb,
-            direction,
+            tool,
             search,
             iced::widget::toggler(self.manager_topmost)
                 .label("本工具置顶")
@@ -920,13 +955,19 @@ impl App {
             button("刷新").on_press(Message::Refresh),
         ]
         .spacing(6)
+        .align_y(Alignment::Center)
+        .wrap()
         .into()
     }
 
     fn list_view(&self) -> Element<'_, Message> {
         let filtered = self.filtered();
         let content: Element<_> = self.grouped_list(&filtered).into();
-        scrollable(content).height(Length::Fill).into()
+        scrollable(content)
+            .on_scroll(|viewport| Message::ListScrolled(viewport.absolute_offset().y))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
     }
 
     fn grouped_list<'a>(&'a self, windows: &[&'a WindowInfo]) -> Column<'a, Message> {
@@ -995,10 +1036,8 @@ impl App {
                     }
                     style
                 });
-        iced::widget::mouse_area(card)
-            .on_press(Message::Select(win.hwnd))
-            .on_right_press(Message::RightClick(win.hwnd))
-            .into()
+        let area = iced::widget::mouse_area(card).on_press(Message::Select(win.hwnd));
+        self.menu.wrap(win.target(), area.into())
     }
 
     fn window_meta(&self, win: &WindowInfo) -> String {
@@ -1529,11 +1568,8 @@ fn main() -> iced::Result {
 
     iced::application(
         move || {
-            let mut app = App::new(if args.iter().any(|a| a == "layout") {
-                Some(ViewMode::Layout)
-            } else {
-                None
-            });
+            let mut app = App::new(&args);
+            app.refresh();
             let task = iced::Task::batch([
                 iced::window::latest().map(Message::WindowId),
                 app.capture_previews(),
@@ -1543,6 +1579,10 @@ fn main() -> iced::Result {
         App::update,
         App::view,
     )
+    .window(iced::window::Settings {
+        min_size: Some(Size::new(480.0, 320.0)),
+        ..Default::default()
+    })
     .centered()
     .subscription(|app| {
         let handles: Vec<_> = app.windows.iter().map(|win| win.hwnd).collect();

@@ -9,6 +9,7 @@ path = "src/main.rs"
 
 [dependencies]
 iced = { version = "0.14.0", default-features = false, features = ["tiny-skia", "canvas", "image", "web-colors", "thread-pool"] }
+iced-cube = { version = "=0.0.28", default-features = false, features = ["toggle-group", "context-menu"] }
 
 [dev-dependencies]
 

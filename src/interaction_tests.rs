@@ -3,7 +3,7 @@ use win32::WindowState;
 
 fn layout() -> App {
     App {
-        view: ViewMode::Layout,
+        view: App::new(&["layout".into()]).view,
         layout_viewport: Size::new(540.0, 300.0),
         layout_scroll: 80,
         screens: vec![Screen {
@@ -19,6 +19,7 @@ fn layout() -> App {
         }],
         windows: vec![WindowInfo {
             hwnd: 0,
+            pid: 1,
             title: "small".into(),
             program: String::new(),
             screen: 0,
@@ -319,7 +320,7 @@ fn desktop_drag_fixture() {
     assert_ne!(hwnd, 0);
     let mut app = App {
         screens: enumerate_screens().unwrap(),
-        view: ViewMode::Layout,
+        view: App::new(&["layout".into()]).view,
         ..App::default()
     };
     let window = enumerate_windows(0, &app.screens)
