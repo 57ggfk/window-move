@@ -11,35 +11,30 @@
 
 | 框架 | 模型 | Windows 依赖 | 适合场景 | 对本项目的取舍 |
 |---|---|---|---|---|
-| **Tauri 2** | Rust 后端 + 系统 WebView2 + HTML/CSS/JS | WebView2 Runtime（本机已装 159.x） | 复杂数据 UI、表格/卡片、复用 Web 前端 | **首选**：可直接复用现成的 `web/index.html` 交互原型，Rust 负责 Win32 枚举/移动/操作，IPC 通信 |
+| **Tauri 2** | Rust 后端 + 系统 WebView2 + HTML/CSS/JS | WebView2 Runtime（本机已装 159.x） | 复杂数据 UI、表格/卡片、复用 Web 前端 | 可复用 `web/index.html` 原型，但最终改为纯 Rust 方案 |
 | egui / eframe | 立即模式，纯 Rust 自绘 | 无 | 内部工具、调试面板、快速原型 | 需重写全部 UI；中文/IME、复杂文本排版和滚动容器弱于 Web |
-| iced | Elm MVU，纯 Rust retained | 无 | 纯 Rust 桌面应用、长期演进 | 架构清晰但需重写 UI；复杂列表/缩略图/卡片生态较薄 |
+| iced | Elm MVU，纯 Rust retained | 无 | 纯 Rust 桌面应用、长期演进 | **最终采用**：`tiny-skia` 渲染器解决缩放卡顿，原生滚动/输入/卡片/画布齐全 |
 | Slint | 声明式 `.slint` DSL | 无（Skia/FemtoVG） | 嵌入式、轻量原生应用 | 许可需确认（GPLv3/商业），且仍需重写 UI |
 | Dioxus | RSX + 信号，Web/桌面/移动 | 桌面端用 WebView | React 心智全 Rust | 与 Tauri 同为 WebView，但适合从零写 RSX，不能直接复用现成 HTML |
 | GPUI | GPU 自绘（Zed） | 无 | 高密度编辑器类界面 | API 变动快、组件库少，改造成本过高 |
 
-## 选型结论：Tauri 2
+## 选型结论：iced 0.14（tiny-skia）
 
 理由：
-1. **复用现有 Web 原型**：`web/index.html` 已实现分组/不分组、大/小/紧凑缩略图、关键字检索、布局视图横竖响应式、右键菜单、搜索弱化+匹配置顶，直接作为生产 UI 基础。
-2. **Rust 负责原生能力**：`EnumDisplayMonitors`、`EnumWindows`、`SetWindowPos`、`ShowWindow`、`PrintWindow` 缩略图等继续在 Rust 端，WebView 只做展示与交互。
-3. **本机依赖齐全**：WebView2 Runtime 159.x + VS C++ Build Tools 17.14 + cargo 1.100.1。
-4. **打包体积小**：Tauri 2 不走 Electron，安装包小、内存占用低。
+1. **纯 Rust 无 WebView2 依赖**：Win32 核心与 UI 同进程，避免 IPC 与运行时依赖。
+2. **缩放重绘性能**：`wgpu` 下窗口缩放约 1.7–1.8s，切到 `tiny-skia` + canvas 缓存后 1–8ms。
+3. **控件齐备**：原生 scrollable、text_input、toggler、image、canvas 覆盖滚动条、检索、二元切换与布局视图。
+4. **真实缩略图**：`PrintWindow(PW_RENDERFULLCONTENT)` 抓图转 RGBA 交给 `image` 控件，失败窗口保留占位。
 
-## 改造方案
+## 当前实现
 
-- 保留 Win32 核心模块（`src/win32.rs` 或抽离 M0-M5 的枚举/移动/操作逻辑），作为 Rust 后端库。
-- 新增 Tauri 命令：
-  - `list_screens()` → 屏幕列表（id、名称、主屏、矩形、分辨率、DPI/缩放）
-  - `list_windows()` → 窗口列表（hwnd、程序名、标题、屏幕、矩形、状态、置顶）
-  - `move_to_screen(hwnd, screen_id)`、`move_window(hwnd, x, y)`
-  - `window_action(hwnd, action)`（minimize/restore/maximize/topmost/close）
-  - `window_thumbnail(hwnd)` → 用 `PrintWindow` 抓 PNG/JPEG 缩略图（base64 或 data URL）
-- 前端直接加载 `web/index.html`，把模拟数据替换为 `invoke(...)` 真实数据；保留响应式、检索、分组、右键菜单。
-- 保留现有 CLI `list`/`move` 与烟测脚本作为回归保障。
+- `src/win32.rs`：屏幕/窗口枚举、移动、窗口操作、布局几何、检索、`PrintWindow` 抓图。
+- `src/main.rs`：iced 列表视图（按屏幕分组、缩略图/选中高亮/检索）+ 布局视图 + 固定右侧操作面板。
+- 工具栏：列表/布局二元切换、缩略图尺寸、自动/竖屏方向、检索、本工具置顶、刷新。
+- CLI 与烟测脚本继续作为回归保障。
 
 ## 风险与限制
 
-- 首次构建需下载 Tauri 依赖（crates.io / node 工具链），耗时较长。
 - 管理员权限窗口仍需以管理员身份运行才能控制。
-- WebView2 是 Windows 10/11 自带/可再分发组件；本机已安装。
+- 抓图失败、全黑或最小化的窗口使用记事本风格占位图，优先显示应用图标。
+- 负坐标和混合 DPI 多屏仍需真机验证。结构和测试范围见[项目复盘](PROJECT-REVIEW.md)。

@@ -8,21 +8,27 @@ Windows 10/11 屏幕布局管理器：把任意窗口快速移动到任意屏幕
 
 - 枚举所有可见窗口及其所在屏幕
 - 把指定窗口移动到任意 `(x, y)` 坐标（跨屏），保留大小、不抢焦点
-- 屏幕画布：按虚拟桌面坐标保留屏幕相对位置
+- 屏幕画布：按物理屏幕的相对坐标排列，窄窗口可纵向堆叠
 - 拖拽窗口卡片到目标屏幕即可移动真实窗口
-- 列表视图：分组/不分组、大/小/紧凑缩略图、关键字检索
-- 布局视图：真实尺寸比例、响应式横/竖排列、检索弱化+匹配置顶
-- 右键菜单：移动到屏幕、最大化/还原/最小化、居中
-- CLI：`list` / `move`
+- 列表视图：按屏幕分组、大/小/紧凑缩略图、选中高亮、关键字检索
+- 布局视图：真实尺寸比例、自动/竖屏排列、检索弱化+匹配置顶
+- 右侧操作面板固定占位：移动到屏幕、居中、激活到前台、最大化/最小化/还原、置顶/取消置顶、关闭
+- 本工具置顶开关（默认置顶），视图切换使用二元开关
+- 缩略图：`PrintWindow(PW_RENDERFULLCONTENT)` 真实抓图，失败窗口回退占位
+- 已列出的窗口移动、缩放、最大化或还原后，列表和布局会自动更新该窗口的缩略图。最小化后显示占位图。仅窗口内容改变时，可点击“刷新”重新抓图。
+- CLI：`list` / `move` / `--move-to-screen` / `--window-action`
 
 ## 快速开始
 
 ```bash
 cargo build --release
 target/release/window-move.exe            # 打开屏幕布局管理器
-target/release/window-move.exe gui       # 同上
+target/release/window-move.exe layout    # 直接打开布局视图
 target/release/window-move.exe list      # 列出可见窗口
 target/release/window-move.exe move 0xd0a46 1920 0   # 移动到第二屏左上角
+target/release/window-move.exe --move-to-screen 0xd0a46 1   # 居中到第二屏
+target/release/window-move.exe --window-action 0xd0a46 maximize
+target/release/window-move.exe --window-action 0xd0a46 activate
 ```
 
 Windows 下也可用：
@@ -31,20 +37,39 @@ Windows 下也可用：
 ./scripts/build.ps1 -Release
 ```
 
-## 规划与规约
+双击 `target/release/window-move.exe` 直接打开管理界面。PowerShell 脚本读取命令输出时，用管道等待图形程序退出并获取结果。
 
+```powershell
+$list = & ./target/release/window-move.exe list | Out-String -Stream
+```
+
+## 验证与设计
+
+在有交互桌面的 Windows 上运行以下命令。完整冒烟测试创建专用临时窗口，验证移动、最大化、还原和关闭，再检查两种 GUI 启动方式。单屏环境只验证同屏移动。
+
+```powershell
+cargo fmt --check
+cargo test --locked
+cargo build --release --locked
+pwsh -NoProfile -File ./scripts/smoke-full.ps1
+```
+
+- [项目结构复盘与后续任务](docs/PROJECT-REVIEW.md)
+- [界面框架选型](docs/UI-FRAMEWORK-CHOICE.md)
 - 规约与任务拆解：[`docs/SPEC-screen-manager.md`](docs/SPEC-screen-manager.md)
-- 迭代：M0 空壳 → M1 枚举 → M2 移动 → M3 操作 → M4 列表视图 → M5 布局视图 → M6 数据服务 → M7 收尾
 
 ## 工作原理
 
+- 界面：`iced 0.14`，使用 `tiny-skia` 渲染和画布缓存
 - `EnumWindows` 枚举顶层窗口，过滤不可见/无标题/零尺寸
 - `EnumDisplayMonitors` + `GetMonitorInfoW` 获取屏幕矩形/主屏/DPI
-- `SetWindowPos`（`SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE`）移动窗口
-- Web 原型（`web/`）做交互演示，纯前端、不接真实 Win32
+- `SetWindowPos` 以还原后的窗口尺寸移动窗口
+- `src/win32.rs`：枚举/移动/操作核心，GUI 与 CLI 共用
+- `src/main.rs`：iced 应用（列表视图 + 布局视图）
 
 ## 说明
 
 - 仅支持 Windows 10/11
 - 管理员窗口、系统保护窗口可能无法控制
-- Web 页面是原型展示，不作为最终产品
+- 右键选中卡片后可通过右侧面板操作。独立右键菜单仍待实现。
+- 缩略图通过 `PrintWindow` 抓取，GPU/UWP/管理员窗口可能返回空白并回退占位
