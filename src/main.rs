@@ -369,6 +369,7 @@ struct Drag {
     hwnd: usize,
     // Keep the offset in real pixels so rounding the drawn card cannot shift the window.
     grab: (i32, i32),
+    maximized_size: Option<(i32, i32)>,
     // Cursor position where the press started (canvas px).
     start: (f32, f32),
     moved: bool,
@@ -379,6 +380,25 @@ struct Drag {
 impl Drag {
     fn should_move(&self, x: f32, y: f32) -> bool {
         self.moved || (x - self.start.0).abs() + (y - self.start.1).abs() >= 4.0
+    }
+
+    fn grab_in(&self, rect: Rect) -> (i32, i32) {
+        let Some((width, height)) = self.maximized_size else {
+            return self.grab;
+        };
+        let (x, y) = self.grab;
+        if (0..rect.width()).contains(&x) && (0..rect.height()).contains(&y) {
+            return self.grab;
+        }
+        // Scale from the press each time, so subsequent moves cannot compound rounding.
+        let project = |offset: i32, from: i32, to: i32| {
+            let scaled = (offset as f64 * to as f64 / from.max(1) as f64).round() as i32;
+            scaled.clamp(0, to.max(1) - 1)
+        };
+        (
+            project(x, width, rect.width()),
+            project(y, height, rect.height()),
+        )
     }
 }
 
@@ -696,13 +716,15 @@ impl App {
                 self.drag = Some(Drag {
                     hwnd,
                     grab: (px - win.rect.left, py - win.rect.top),
+                    maximized_size: (win.state == win32::WindowState::Maximized)
+                        .then(|| (win.rect.width(), win.rect.height())),
                     start: (cx, cy),
                     moved: false,
                     target: None,
                 });
             }
             Message::DragMove(cx, cy, vw, vh) => {
-                return self.drag_move(cx, cy, Size::new(vw, vh), move_window);
+                return self.drag_move(cx, cy, Size::new(vw, vh), win32::move_window_with);
             }
             Message::DragEnd => {
                 if let Some(drag) = self.drag.take() {
@@ -732,7 +754,7 @@ impl App {
         x: f32,
         y: f32,
         viewport: Size,
-        move_to: impl FnOnce(usize, i32, i32) -> std::io::Result<WindowPlacement>,
+        move_to: impl FnOnce(usize, &dyn Fn(Rect) -> (i32, i32)) -> std::io::Result<WindowPlacement>,
     ) -> Task<Message> {
         let Some(drag) = self.drag.as_mut() else {
             return Task::none();
@@ -741,17 +763,18 @@ impl App {
             return Task::none();
         }
         drag.moved = true;
+        let drag = drag.clone();
         let hwnd = drag.hwnd;
-        let grab = drag.grab;
         self.layout_viewport = viewport;
         let (geo, _) = self.layout_geo();
         // The cursor can be on screen while a maximized window's frame extends past it.
         let Some((_, px, py)) = win32::canvas_to_screen_with_origin(&geo, x, y) else {
             return Task::none();
         };
-        let vx = px - grab.0;
-        let vy = py - grab.1;
-        match move_to(hwnd, vx, vy) {
+        match move_to(hwnd, &|rect| {
+            let (gx, gy) = drag.grab_in(rect);
+            (px - gx, py - gy)
+        }) {
             Ok(placement) => {
                 if let Some(drag) = self.drag.as_mut() {
                     drag.target = Some((placement.rect.left, placement.rect.top));

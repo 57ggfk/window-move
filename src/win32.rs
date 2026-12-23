@@ -478,7 +478,16 @@ fn restore_and_get_rect(hwnd: HWND) -> std::io::Result<Rect> {
 
 /// Move a window to an absolute virtual-screen position, preserving size.
 pub fn move_window(hwnd: HWND, x: i32, y: i32) -> std::io::Result<WindowPlacement> {
+    move_window_with(hwnd, &|_| (x, y))
+}
+
+/// Resolve the target against the actual restored size before positioning the window.
+pub fn move_window_with(
+    hwnd: HWND,
+    position: &dyn Fn(Rect) -> (i32, i32),
+) -> std::io::Result<WindowPlacement> {
     let rect = restore_and_get_rect(hwnd)?;
+    let (x, y) = position(rect);
     let (width, height) = (rect.width(), rect.height());
     unsafe {
         if SetWindowPos(hwnd, 0, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE) == 0 {
