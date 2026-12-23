@@ -159,6 +159,17 @@ extern "system" {
     fn AllowSetForegroundWindow(pid: u32) -> i32;
     fn keybd_event(vk: u8, scan: u8, flags: u32, extra: usize);
     fn PrintWindow(hwnd: HWND, hdc: *mut c_void, flags: u32) -> i32;
+    fn GetDpiForWindow(hwnd: HWND) -> u32;
+    fn GetSystemMetricsForDpi(index: i32, dpi: u32) -> i32;
+    fn LoadImageW(
+        instance: usize,
+        name: *const u16,
+        kind: u32,
+        width: i32,
+        height: i32,
+        flags: u32,
+    ) -> usize;
+    fn SendMessageW(hwnd: HWND, message: u32, wparam: usize, lparam: isize) -> isize;
     fn SendMessageTimeoutW(
         hwnd: HWND,
         message: u32,
@@ -256,6 +267,7 @@ pub const ICON_SIZE: i32 = 32;
 #[link(name = "kernel32")]
 extern "system" {
     fn AttachConsole(process_id: u32) -> i32;
+    fn GetModuleHandleW(name: *const u16) -> usize;
     fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
     fn CloseHandle(handle: *mut c_void) -> i32;
     fn QueryFullProcessImageNameW(
@@ -264,6 +276,31 @@ extern "system" {
         name: *mut u16,
         size: *mut u32,
     ) -> i32;
+}
+
+// iced's window icon alone only sets ICON_SMALL on Windows.
+pub fn set_manager_icons(hwnd: HWND) {
+    const APP_ICON: *const u16 = 1 as *const u16; // winresource::set_icon
+    const IMAGE_ICON: u32 = 1;
+    const LR_SHARED: u32 = 0x8000;
+    const WM_SETICON: u32 = 0x0080;
+    const ICON_SMALL: usize = 0;
+    const ICON_BIG: usize = 1;
+    const SM_CXSMICON: i32 = 49;
+    const SM_CXICON: i32 = 11;
+
+    unsafe {
+        let module = GetModuleHandleW(std::ptr::null());
+        let dpi = GetDpiForWindow(hwnd);
+        for (kind, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
+            let size = GetSystemMetricsForDpi(metric, dpi);
+            // Windows owns the shared handles for the lifetime of the module.
+            let icon = LoadImageW(module, APP_ICON, IMAGE_ICON, size, size, LR_SHARED);
+            if icon != 0 {
+                SendMessageW(hwnd, WM_SETICON, kind, icon as isize);
+            }
+        }
+    }
 }
 
 pub fn attach_parent_console() {
