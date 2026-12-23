@@ -3,6 +3,9 @@
 mod list_menu;
 mod win32;
 
+#[cfg(test)]
+mod interaction_tests;
+
 use iced::widget::{
     button, canvas, column, container, image, row, scrollable, text, text_input, Column,
 };
@@ -394,13 +397,39 @@ mod preview_tests {
 #[derive(Default, Clone)]
 struct Drag {
     hwnd: usize,
-    // Cursor offset from the card's top-left corner, in canvas px.
-    grab: (f32, f32),
+    // Keep the offset in real pixels so rounding the drawn card cannot shift the window.
+    grab: (i32, i32),
+    maximized_size: Option<(i32, i32)>,
     // Cursor position where the press started (canvas px).
     start: (f32, f32),
     moved: bool,
     // Last virtual-screen position applied to the real window.
     target: Option<(i32, i32)>,
+}
+
+impl Drag {
+    fn should_move(&self, x: f32, y: f32) -> bool {
+        self.moved || (x - self.start.0).abs() + (y - self.start.1).abs() >= 4.0
+    }
+
+    fn grab_in(&self, rect: Rect) -> (i32, i32) {
+        let Some((width, height)) = self.maximized_size else {
+            return self.grab;
+        };
+        let (x, y) = self.grab;
+        if (0..rect.width()).contains(&x) && (0..rect.height()).contains(&y) {
+            return self.grab;
+        }
+        // Scale from the press each time, so subsequent moves cannot compound rounding.
+        let project = |offset: i32, from: i32, to: i32| {
+            let scaled = (offset as f64 * to as f64 / from.max(1) as f64).round() as i32;
+            scaled.clamp(0, to.max(1) - 1)
+        };
+        (
+            project(x, width, rect.width()),
+            project(y, height, rect.height()),
+        )
+    }
 }
 
 /// Layout geometry in canvas coordinates, shifted by the clamped scroll offset.
@@ -429,7 +458,6 @@ fn scrolled_layout(
     )
     .unwrap_or(LayoutGeometry {
         axis: win32::LayoutAxis::Horizontal,
-        bounds: Rect::default(),
         screen_real_rects: vec![],
         screen_rects: vec![],
         scales: vec![],
@@ -593,7 +621,7 @@ impl App {
         win.state = placement.state;
         win.screen = screen;
         win.topmost = placement.topmost;
-        if changed {
+        if changed && !self.drag.as_ref().is_some_and(|drag| drag.hwnd == hwnd) {
             self.request_previews(Some(hwnd))
         } else {
             Task::none()
@@ -724,72 +752,79 @@ impl App {
                 }
             }
             Message::DragStart(hwnd, cx, cy, vw, vh) => {
+                let Some(win) = self.windows.iter().find(|w| w.hwnd == hwnd) else {
+                    return Task::none();
+                };
+                self.status.clear();
                 self.selected = Some(hwnd);
                 self.layout_viewport = Size::new(vw, vh);
                 let (geo, _) = self.layout_geo();
-                let (grab_x, grab_y) = self
-                    .windows
-                    .iter()
-                    .find(|w| w.hwnd == hwnd)
-                    .map(|w| {
-                        let c = layout_card_rect(w, &geo);
-                        (cx - c.left as f32, cy - c.top as f32)
-                    })
-                    .unwrap_or((0.0, 0.0));
+                let (px, py) = geo.screen_point(win.screen, cx, cy);
                 self.drag = Some(Drag {
                     hwnd,
-                    grab: (grab_x, grab_y),
+                    grab: (px - win.rect.left, py - win.rect.top),
+                    maximized_size: (win.state == win32::WindowState::Maximized)
+                        .then(|| (win.rect.width(), win.rect.height())),
                     start: (cx, cy),
                     moved: false,
                     target: None,
                 });
             }
             Message::DragMove(cx, cy, vw, vh) => {
-                let Some(drag) = self.drag.clone() else {
-                    return Task::none();
-                };
-                self.layout_viewport = Size::new(vw, vh);
-                let moved_enough = (cx - drag.start.0).abs() + (cy - drag.start.1).abs() >= 4.0;
-                let (geo, _) = self.layout_geo();
-                let card_left = cx - drag.grab.0;
-                let card_top = cy - drag.grab.1;
-                let Some((screen, vx, vy)) = win32::canvas_to_screen_with_origin(
-                    &self.screens,
-                    &geo,
-                    card_left as i32,
-                    card_top as i32,
-                ) else {
-                    return Task::none();
-                };
-                if let Some(win) = self.windows.iter_mut().find(|w| w.hwnd == drag.hwnd) {
-                    let (w, h) = (win.rect.width(), win.rect.height());
-                    win.rect = Rect {
-                        left: vx,
-                        top: vy,
-                        right: vx + w,
-                        bottom: vy + h,
-                    };
-                    win.screen = screen;
-                }
-                let _ = move_window(drag.hwnd, vx, vy);
-                if let Some(d) = self.drag.as_mut() {
-                    d.moved |= moved_enough;
-                    d.target = Some((vx, vy));
-                }
+                return self.drag_move(cx, cy, Size::new(vw, vh), win32::move_window_with);
             }
             Message::DragEnd => {
                 if let Some(drag) = self.drag.take() {
-                    if let Some((vx, vy)) = drag.target.filter(|_| drag.moved) {
+                    if let Some((vx, vy)) = drag.target {
                         self.status = format!("已移动到 ({vx}, {vy})");
-                    }
-                    self.selected = Some(drag.hwnd);
-                    if drag.moved {
                         return self.request_previews(Some(drag.hwnd));
                     }
                 }
             }
         }
         Task::none()
+    }
+
+    fn drag_move(
+        &mut self,
+        x: f32,
+        y: f32,
+        viewport: Size,
+        move_to: impl FnOnce(usize, &dyn Fn(Rect) -> (i32, i32)) -> std::io::Result<WindowPlacement>,
+    ) -> Task<Message> {
+        let Some(drag) = self.drag.as_mut() else {
+            return Task::none();
+        };
+        if !drag.should_move(x, y) {
+            return Task::none();
+        }
+        drag.moved = true;
+        let drag = drag.clone();
+        let hwnd = drag.hwnd;
+        self.layout_viewport = viewport;
+        let (geo, _) = self.layout_geo();
+        // The cursor can be on screen while a maximized window's frame extends past it.
+        let Some((_, px, py)) = win32::canvas_to_screen_with_origin(&geo, x, y) else {
+            return Task::none();
+        };
+        match move_to(hwnd, &|rect| {
+            let (gx, gy) = drag.grab_in(rect);
+            (px - gx, py - gy)
+        }) {
+            Ok(placement) => {
+                if let Some(drag) = self.drag.as_mut() {
+                    drag.target = Some((placement.rect.left, placement.rect.top));
+                }
+                self.sync_window(hwnd, Some(placement))
+            }
+            Err(error) => {
+                let placement = win32::window_placement(hwnd);
+                let _ = self.sync_window(hwnd, placement);
+                self.drag = None;
+                self.status = format!("移动失败: {error}");
+                self.request_previews(Some(hwnd))
+            }
+        }
     }
 
     fn perform_action(&mut self, hwnd: usize, action: WindowAction) -> Task<Message> {
@@ -1022,26 +1057,25 @@ impl App {
     }
 
     fn layout_view(&self) -> Element<'_, Message> {
-        let screens = self.screens.clone();
-        let windows: Vec<WindowInfo> = self.windows.clone();
-        let selected = self.selected;
-        let query = self.query.clone();
-        let direction = self.direction;
-        canvas(LayoutCanvas {
-            screens,
-            windows,
-            selected,
-            query,
-            direction,
+        canvas(self.layout_canvas())
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    }
+
+    fn layout_canvas(&self) -> LayoutCanvas {
+        LayoutCanvas {
+            screens: self.screens.clone(),
+            windows: self.windows.clone(),
+            selected: self.selected,
+            query: self.query.clone(),
+            direction: self.direction,
             previews: self.previews.clone(),
             preview_revision: self.preview_revision,
             scroll: self.layout_scroll,
             viewport: self.layout_viewport,
             drag: self.drag.clone(),
-        })
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+        }
     }
 }
 
@@ -1139,7 +1173,7 @@ impl canvas::Program<Message> for LayoutCanvas {
         let version = (
             bounds.width as u32,
             bounds.height as u32,
-            self.direction,
+            geo.axis,
             self.screens.len(),
             self.windows.len(),
             self.selected,
@@ -1200,11 +1234,7 @@ impl canvas::Program<Message> for LayoutCanvas {
                     ..Default::default()
                 });
             }
-            let mut ordered = layout_draw_order(&self.windows, &self.query);
-            if let Some(sel) = self.selected {
-                ordered.sort_by_key(|w| (w.hwnd == sel) as u8);
-            }
-            for win in ordered {
+            for win in self.draw_order() {
                 let card = layout_card_rect(win, &geo);
                 if card.width() <= 0 || card.height() <= 0 {
                     continue;
@@ -1289,7 +1319,7 @@ struct LayoutCanvasState {
         Option<(
             u32,
             u32,
-            Direction,
+            win32::LayoutAxis,
             usize,
             usize,
             Option<usize>,
@@ -1303,30 +1333,31 @@ struct LayoutCanvasState {
 }
 
 impl LayoutCanvas {
+    fn draw_order(&self) -> Vec<&WindowInfo> {
+        let mut ordered = layout_draw_order(&self.windows, &self.query);
+        if let Some(selected) = self.selected {
+            ordered.sort_by_key(|w| w.hwnd == selected);
+        }
+        ordered
+    }
+
     fn geo_for(&self, bounds: Rectangle) -> LayoutGeometry {
         scrolled_layout(&self.screens, self.direction, self.scroll, bounds.size()).0
     }
 
     fn hit(&self, x: f32, y: f32, bounds: Rectangle) -> Option<usize> {
         let geo = self.geo_for(bounds);
-        let mut best: Option<(usize, i64)> = None;
-        let ordered = layout_draw_order(&self.windows, &self.query);
-        for win in ordered.into_iter().rev() {
+        for win in self.draw_order().into_iter().rev() {
             let card = layout_card_rect(win, &geo);
             if x >= card.left as f32
                 && x < card.right as f32
                 && y >= card.top as f32
                 && y < card.bottom as f32
             {
-                let area = card.width() as i64 * card.height() as i64;
-                // Prefer the smallest card under the pointer so fullscreen
-                // overlay windows (e.g. Magpie) do not swallow every click.
-                if best.is_none_or(|(_, a)| area <= a) {
-                    best = Some((win.hwnd, area));
-                }
+                return Some(win.hwnd);
             }
         }
-        best.map(|(hwnd, _)| hwnd)
+        None
     }
 
     fn screen_label(&self, s: &Screen) -> String {
@@ -1404,7 +1435,7 @@ fn main() -> iced::Result {
             let x: i32 = args[2].parse().expect("bad x");
             let y: i32 = args[3].parse().expect("bad y");
             match move_window(hwnd, x, y) {
-                Ok(rect) => println!(
+                Ok(WindowPlacement { rect, .. }) => println!(
                     "moved to {},{} size {}x{}",
                     rect.left,
                     rect.top,
