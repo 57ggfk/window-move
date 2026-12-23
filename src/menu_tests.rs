@@ -104,8 +104,7 @@ fn press_row(app: &mut App, index: usize, button: Button) -> bool {
     )
 }
 
-#[test]
-fn scrolled_list_retargets_the_visible_row_and_rejects_a_reordered_choice() {
+fn long_list() -> App {
     let mut app = sample();
     for hwnd in 33..45 {
         app.windows.push(WindowInfo {
@@ -113,12 +112,21 @@ fn scrolled_list_retargets_the_visible_row_and_rejects_a_reordered_choice() {
             ..app.windows[0].clone()
         });
     }
+    app
+}
+
+fn wheel(y: f32) -> iced::Event {
+    iced::Event::Mouse(mouse::Event::WheelScrolled {
+        delta: mouse::ScrollDelta::Pixels { x: 0.0, y },
+    })
+}
+
+#[test]
+fn scrolled_list_retargets_the_visible_row_and_rejects_a_reordered_choice() {
+    let mut app = long_list();
     let mut tree = Tree::empty();
     let first = Point::new(400.0, 60.0);
-    let scroll = mouse::Event::WheelScrolled {
-        delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -88.0 },
-    };
-    dispatch_with_tree(&mut app, &mut tree, first, iced::Event::Mouse(scroll));
+    dispatch_with_tree(&mut app, &mut tree, first, wheel(-88.0));
     let click = iced::Event::Mouse(ButtonPressed(Button::Right));
     dispatch_with_tree(&mut app, &mut tree, first, click.clone());
     assert_eq!(app.selected, Some(22));
@@ -134,6 +142,64 @@ fn scrolled_list_retargets_the_visible_row_and_rejects_a_reordered_choice() {
     let _ = app.update(stale);
     assert!(!app.menu.state.is_open());
     assert_eq!(app.selected, Some(33));
+    assert!(app.status.is_empty());
+}
+
+#[test]
+fn scrolling_closes_the_screen_submenu_and_invalidates_its_commands() {
+    use iced::keyboard::key::Named;
+    let mut app = long_list();
+    let mut tree = Tree::empty();
+    let row = Point::new(400.0, 148.0);
+    let outside = Point::new(100.0, 148.0);
+    let right = iced::Event::Mouse(ButtonPressed(Button::Right));
+    dispatch_with_tree(&mut app, &mut tree, row, right.clone());
+    assert_eq!(app.selected, Some(22));
+    key(&mut app, Named::ArrowDown);
+    key(&mut app, Named::ArrowRight);
+    let stale = activate(&app, Command::MoveToScreen(0));
+    let generation = app.menu.generation;
+
+    // Already at the top. An unchanged viewport must not dismiss the menu.
+    dispatch_with_tree(&mut app, &mut tree, outside, wheel(88.0));
+    assert_eq!(app.menu.state.menu().depth(), 2);
+    assert_eq!(app.menu.generation, generation);
+    dispatch_with_tree(&mut app, &mut tree, outside, wheel(-88.0));
+    assert!(!app.menu.state.is_open());
+    assert!(app.menu.state.target().is_none());
+    assert_ne!(app.menu.generation, generation);
+    let _ = app.update(stale.clone());
+    assert_eq!(app.selected, Some(22));
+    assert!(!dispatch_with_tree(&mut app, &mut tree, row, right));
+    assert_eq!(app.selected, Some(33));
+    let _ = app.update(stale);
+    assert!(app.menu.state.is_open());
+    assert!(app.status.is_empty());
+}
+
+#[test]
+fn scrollbar_drag_invalidates_an_open_menu() {
+    let mut app = long_list();
+    let mut tree = Tree::empty();
+    // Hold the thumb while opening the menu so outside dismissal cannot mask the scroll.
+    let thumb = Point::new(795.0, 80.0);
+    let left = iced::Event::Mouse(ButtonPressed(Button::Left));
+    dispatch_with_tree(&mut app, &mut tree, thumb, left);
+    let row = Point::new(400.0, 148.0);
+    let right = iced::Event::Mouse(ButtonPressed(Button::Right));
+    dispatch_with_tree(&mut app, &mut tree, row, right.clone());
+    assert_eq!(app.selected, Some(22));
+    let stale = activate(&app, Command::Action(WindowAction::Maximize));
+    let position = Point::new(795.0, 119.0);
+    let drag = iced::Event::Mouse(mouse::Event::CursorMoved { position });
+    dispatch_with_tree(&mut app, &mut tree, position, drag);
+    assert!(!app.menu.state.is_open());
+    let release = iced::Event::Mouse(mouse::Event::ButtonReleased(Button::Left));
+    dispatch_with_tree(&mut app, &mut tree, position, release);
+    dispatch_with_tree(&mut app, &mut tree, row, right);
+    assert_eq!(app.selected, Some(33));
+    let _ = app.update(stale);
+    assert!(app.menu.state.is_open());
     assert!(app.status.is_empty());
 }
 
@@ -285,9 +351,15 @@ fn changed_owner_and_missing_handle_fail_visibly() {
     assert_eq!(app.selected, None);
 }
 
-#[test]
-#[ignore = "requires an interactive Windows desktop"]
-fn desktop_menu_targets_only_the_second_fixture() {
+fn destroy_fixture(hwnd: usize) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn DestroyWindow(hwnd: usize) -> i32;
+    }
+    assert_ne!(unsafe { DestroyWindow(hwnd) }, 0);
+}
+
+fn desktop_list<const N: usize>() -> (App, [usize; N]) {
     #[link(name = "user32")]
     extern "system" {
         fn CreateWindowExW(
@@ -304,15 +376,14 @@ fn desktop_menu_targets_only_the_second_fixture() {
             instance: usize,
             param: *mut std::ffi::c_void,
         ) -> usize;
-        fn DestroyWindow(hwnd: usize) -> i32;
     }
     let mut app = App {
         screens: enumerate_screens().unwrap(),
         ..App::default()
     };
-    let [a, b] = ["MenuFixtureA", "MenuFixtureB"].map(|name| {
+    let handles = std::array::from_fn(|index| {
         let class: Vec<_> = "STATIC\0".encode_utf16().collect();
-        let title: Vec<_> = name.encode_utf16().chain([0]).collect();
+        let title: Vec<_> = format!("MenuFixture{index}\0").encode_utf16().collect();
         let hwnd = unsafe {
             CreateWindowExW(
                 0,
@@ -338,6 +409,54 @@ fn desktop_menu_targets_only_the_second_fixture() {
         app.windows.push(win);
         hwnd
     });
+    (app, handles)
+}
+
+#[test]
+#[ignore = "requires an interactive Windows desktop"]
+fn desktop_scroll_rejects_old_commands_and_retargets_the_visible_row() {
+    let (mut app, handles) = desktop_list::<14>();
+    let [a, b, c, ..] = handles;
+    let mut tree = Tree::empty();
+    let left = iced::Event::Mouse(ButtonPressed(Button::Left));
+    let right = iced::Event::Mouse(ButtonPressed(Button::Right));
+    let row = Point::new(400.0, 148.0);
+    let maximize = Point::new(440.0, 264.0);
+    let placements = || handles.map(|hwnd| win32::window_placement(hwnd).unwrap());
+    let before = placements();
+    dispatch_with_tree(&mut app, &mut tree, Point::new(100.0, 60.0), left.clone());
+    assert_eq!(app.selected, Some(a));
+    dispatch_with_tree(&mut app, &mut tree, row, right.clone());
+    assert_eq!(app.selected, Some(b));
+    let stale = activate(&app, Command::Action(WindowAction::Maximize));
+    dispatch_with_tree(&mut app, &mut tree, Point::new(100.0, 148.0), wheel(-88.0));
+    let _ = app.update(stale.clone());
+    assert_eq!(placements(), before);
+
+    // Try both the translated and original positions of the old Maximize item.
+    for point in [Point::new(440.0, 176.0), maximize] {
+        let had_menu = dispatch_with_tree(&mut app, &mut tree, point, left.clone());
+        assert!(!had_menu);
+        assert_eq!(placements(), before);
+    }
+    dispatch_with_tree(&mut app, &mut tree, row, right);
+    assert_eq!(app.selected, Some(c));
+    let _ = app.update(stale);
+    assert_eq!(placements(), before);
+    assert!(dispatch_with_tree(&mut app, &mut tree, maximize, left));
+    let after = placements();
+    assert_eq!(after[2].state, WindowState::Maximized);
+    assert_eq!(after[..2], before[..2]);
+    assert_eq!(after[3..], before[3..]);
+    for hwnd in handles {
+        destroy_fixture(hwnd);
+    }
+}
+
+#[test]
+#[ignore = "requires an interactive Windows desktop"]
+fn desktop_menu_targets_only_the_second_fixture() {
+    let (mut app, [a, b]) = desktop_list();
     let before = win32::window_placement(a).unwrap();
     press_row(&mut app, 0, Button::Right);
     let old = activate(&app, Command::Action(WindowAction::Maximize));
@@ -390,9 +509,9 @@ fn desktop_menu_targets_only_the_second_fixture() {
     assert_eq!(win32::window_placement(b).unwrap(), restored);
     app.windows[1].pid = std::process::id();
     press_row(&mut app, 1, Button::Right);
-    assert_ne!(unsafe { DestroyWindow(b) }, 0);
+    destroy_fixture(b);
     let _ = app.update(activate(&app, Command::Action(WindowAction::Maximize)));
     assert!(app.status.contains("失效"));
     assert_eq!(win32::window_placement(a).unwrap(), before);
-    assert_ne!(unsafe { DestroyWindow(a) }, 0);
+    destroy_fixture(a);
 }

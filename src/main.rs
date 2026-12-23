@@ -262,6 +262,7 @@ enum Message {
     Query(String),
     Select(usize),
     RightClick(usize),
+    ListScrolled(f32),
     LayoutScroll(i32),
     LayoutResized(iced::Size),
     DisplayScale(f32),
@@ -488,6 +489,7 @@ struct App {
     status: String,
     layout_viewport: Size,
     display_scale: f32,
+    list_scroll_y: f32,
     layout_scroll: i32,
     manager_topmost: bool,
     manager_window_id: Option<iced::window::Id>,
@@ -667,6 +669,8 @@ impl App {
             Message::ViewChanged(event) => {
                 self.menu.cancel();
                 if self.view.group.update(event).is_some() && self.view.mode() == ViewMode::Layout {
+                    // Switching away drops the list's scrollable widget state.
+                    self.list_scroll_y = 0.0;
                     return self.capture_previews();
                 }
             }
@@ -677,6 +681,13 @@ impl App {
             Message::ThumbnailMode(mode) => {
                 self.menu.cancel();
                 self.thumb = mode;
+            }
+            Message::ListScrolled(y) => {
+                // iced also reports the initial viewport and changes in its size.
+                if self.list_scroll_y != y {
+                    self.list_scroll_y = y;
+                    self.menu.cancel();
+                }
             }
             Message::LayoutScroll(delta) => {
                 self.layout_scroll =
@@ -953,6 +964,7 @@ impl App {
         let filtered = self.filtered();
         let content: Element<_> = self.grouped_list(&filtered).into();
         scrollable(content)
+            .on_scroll(|viewport| Message::ListScrolled(viewport.absolute_offset().y))
             .width(Length::Fill)
             .height(Length::Fill)
             .into()
