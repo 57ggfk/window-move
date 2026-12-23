@@ -2,6 +2,9 @@
 
 mod win32;
 
+#[cfg(test)]
+mod interaction_tests;
+
 use iced::widget::{
     button, canvas, column, container, image, row, scrollable, text, text_input, Column,
 };
@@ -364,13 +367,19 @@ mod preview_tests {
 #[derive(Default, Clone)]
 struct Drag {
     hwnd: usize,
-    // Cursor offset from the card's top-left corner, in canvas px.
-    grab: (f32, f32),
+    // Keep the offset in real pixels so rounding the drawn card cannot shift the window.
+    grab: (i32, i32),
     // Cursor position where the press started (canvas px).
     start: (f32, f32),
     moved: bool,
     // Last virtual-screen position applied to the real window.
     target: Option<(i32, i32)>,
+}
+
+impl Drag {
+    fn should_move(&self, x: f32, y: f32) -> bool {
+        self.moved || (x - self.start.0).abs() + (y - self.start.1).abs() >= 4.0
+    }
 }
 
 /// Layout geometry in canvas coordinates, shifted by the clamped scroll offset.
@@ -399,7 +408,6 @@ fn scrolled_layout(
     )
     .unwrap_or(LayoutGeometry {
         axis: win32::LayoutAxis::Horizontal,
-        bounds: Rect::default(),
         screen_real_rects: vec![],
         screen_rects: vec![],
         scales: vec![],
@@ -455,7 +463,7 @@ impl App {
             Ok(screens) => {
                 self.screens = screens;
                 self.windows = enumerate_windows(0, &self.screens);
-                self.status = format!("{} 屏幕 · {} 窗口", self.screens.len(), self.windows.len());
+                self.status.clear();
             }
             Err(error) => {
                 self.status = format!("枚举失败: {error}");
@@ -542,7 +550,6 @@ impl App {
             if self.selected == Some(hwnd) {
                 self.selected = None;
             }
-            self.status = format!("{} 屏幕 · {} 窗口", self.screens.len(), self.windows.len());
             return Task::none();
         };
         let screen = placement.screen_index(&self.screens);
@@ -553,7 +560,7 @@ impl App {
         win.state = placement.state;
         win.screen = screen;
         win.topmost = placement.topmost;
-        if changed {
+        if changed && !self.drag.as_ref().is_some_and(|drag| drag.hwnd == hwnd) {
             self.request_previews(Some(hwnd))
         } else {
             Task::none()
@@ -623,8 +630,10 @@ impl App {
                 }
             }
             Message::Query(q) => self.query = q,
-            Message::Select(hwnd) => self.selected = Some(hwnd),
-            Message::RightClick(hwnd) => self.selected = Some(hwnd),
+            Message::Select(hwnd) | Message::RightClick(hwnd) => {
+                self.status.clear();
+                self.selected = Some(hwnd);
+            }
             Message::WindowId(id) => {
                 self.manager_window_id = id;
                 if let Some(id) = id {
@@ -676,66 +685,29 @@ impl App {
                 return self.perform_action(hwnd, WindowAction::Activate);
             }
             Message::DragStart(hwnd, cx, cy, vw, vh) => {
+                let Some(win) = self.windows.iter().find(|w| w.hwnd == hwnd) else {
+                    return Task::none();
+                };
+                self.status.clear();
                 self.selected = Some(hwnd);
                 self.layout_viewport = Size::new(vw, vh);
                 let (geo, _) = self.layout_geo();
-                let (grab_x, grab_y) = self
-                    .windows
-                    .iter()
-                    .find(|w| w.hwnd == hwnd)
-                    .map(|w| {
-                        let c = layout_card_rect(w, &geo);
-                        (cx - c.left as f32, cy - c.top as f32)
-                    })
-                    .unwrap_or((0.0, 0.0));
+                let (px, py) = geo.screen_point(win.screen, cx, cy);
                 self.drag = Some(Drag {
                     hwnd,
-                    grab: (grab_x, grab_y),
+                    grab: (px - win.rect.left, py - win.rect.top),
                     start: (cx, cy),
                     moved: false,
                     target: None,
                 });
             }
             Message::DragMove(cx, cy, vw, vh) => {
-                let Some(drag) = self.drag.clone() else {
-                    return Task::none();
-                };
-                self.layout_viewport = Size::new(vw, vh);
-                let moved_enough = (cx - drag.start.0).abs() + (cy - drag.start.1).abs() >= 4.0;
-                let (geo, _) = self.layout_geo();
-                let card_left = cx - drag.grab.0;
-                let card_top = cy - drag.grab.1;
-                let Some((screen, vx, vy)) = win32::canvas_to_screen_with_origin(
-                    &self.screens,
-                    &geo,
-                    card_left as i32,
-                    card_top as i32,
-                ) else {
-                    return Task::none();
-                };
-                if let Some(win) = self.windows.iter_mut().find(|w| w.hwnd == drag.hwnd) {
-                    let (w, h) = (win.rect.width(), win.rect.height());
-                    win.rect = Rect {
-                        left: vx,
-                        top: vy,
-                        right: vx + w,
-                        bottom: vy + h,
-                    };
-                    win.screen = screen;
-                }
-                let _ = move_window(drag.hwnd, vx, vy);
-                if let Some(d) = self.drag.as_mut() {
-                    d.moved |= moved_enough;
-                    d.target = Some((vx, vy));
-                }
+                return self.drag_move(cx, cy, Size::new(vw, vh), move_window);
             }
             Message::DragEnd => {
                 if let Some(drag) = self.drag.take() {
-                    if let Some((vx, vy)) = drag.target.filter(|_| drag.moved) {
+                    if let Some((vx, vy)) = drag.target {
                         self.status = format!("已移动到 ({vx}, {vy})");
-                    }
-                    self.selected = Some(drag.hwnd);
-                    if drag.moved {
                         return self.request_previews(Some(drag.hwnd));
                     }
                 }
@@ -753,6 +725,47 @@ impl App {
             Message::Close(hwnd) => return self.perform_action(hwnd, WindowAction::Close),
         }
         Task::none()
+    }
+
+    fn drag_move(
+        &mut self,
+        x: f32,
+        y: f32,
+        viewport: Size,
+        move_to: impl FnOnce(usize, i32, i32) -> std::io::Result<WindowPlacement>,
+    ) -> Task<Message> {
+        let Some(drag) = self.drag.as_mut() else {
+            return Task::none();
+        };
+        if !drag.should_move(x, y) {
+            return Task::none();
+        }
+        drag.moved = true;
+        let hwnd = drag.hwnd;
+        let grab = drag.grab;
+        self.layout_viewport = viewport;
+        let (geo, _) = self.layout_geo();
+        // The cursor can be on screen while a maximized window's frame extends past it.
+        let Some((_, px, py)) = win32::canvas_to_screen_with_origin(&geo, x, y) else {
+            return Task::none();
+        };
+        let vx = px - grab.0;
+        let vy = py - grab.1;
+        match move_to(hwnd, vx, vy) {
+            Ok(placement) => {
+                if let Some(drag) = self.drag.as_mut() {
+                    drag.target = Some((placement.rect.left, placement.rect.top));
+                }
+                self.sync_window(hwnd, Some(placement))
+            }
+            Err(error) => {
+                let placement = win32::window_placement(hwnd);
+                let _ = self.sync_window(hwnd, placement);
+                self.drag = None;
+                self.status = format!("移动失败: {error}");
+                self.request_previews(Some(hwnd))
+            }
+        }
     }
 
     fn perform_action(&mut self, hwnd: usize, action: WindowAction) -> Task<Message> {
@@ -780,7 +793,16 @@ impl App {
             .spacing(8)
             .width(Length::Fill)
             .into();
-        let status_bar = container(text(&self.status)).padding(6).width(Length::Fill);
+        let status = if self.status.is_empty() {
+            text(format!(
+                "{} 屏幕 · {} 窗口",
+                self.screens.len(),
+                self.windows.len()
+            ))
+        } else {
+            text(&self.status)
+        };
+        let status_bar = container(status).padding(6).width(Length::Fill);
         column![toolbar, content, status_bar]
             .padding(8)
             .spacing(6)
@@ -1367,7 +1389,7 @@ fn main() -> iced::Result {
             let x: i32 = args[2].parse().expect("bad x");
             let y: i32 = args[3].parse().expect("bad y");
             match move_window(hwnd, x, y) {
-                Ok(rect) => println!(
+                Ok(WindowPlacement { rect, .. }) => println!(
                     "moved to {},{} size {}x{}",
                     rect.left,
                     rect.top,
