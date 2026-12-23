@@ -8,7 +8,7 @@ name = "window-move"
 path = "src/main.rs"
 
 [dependencies]
-iced = { version = "0.14.0", default-features = false, features = ["tiny-skia", "canvas", "image", "web-colors", "thread-pool"] }
+iced = { version = "0.14.0", default-features = false, features = ["tiny-skia", "canvas", "image", "web-colors", "thread-pool", "advanced"] }
 
 [dev-dependencies]
 

@@ -1,5 +1,8 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+#[cfg(test)]
+mod shortcut_tests;
+mod shortcuts;
 mod win32;
 
 use iced::widget::{
@@ -11,6 +14,7 @@ use win32::{
     apply_window_action, enumerate_screens, enumerate_windows, layout_card_rect, layout_dim_alpha,
     layout_draw_order, layout_geometry, move_window, move_window_to_screen, window_matches_query,
     LayoutDirection, LayoutGeometry, Rect, Screen, WindowAction, WindowInfo, WindowPlacement,
+    WindowTarget,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -220,6 +224,10 @@ fn truncate_title(title: &str, max_chars: usize) -> String {
 
 #[derive(Debug, Clone)]
 enum Message {
+    Shortcut(shortcuts::Shortcut),
+    Composing(bool),
+    Blur,
+    SearchSubmitted,
     Refresh,
     ViewMode(ViewMode),
     Direction(Direction),
@@ -322,6 +330,7 @@ mod preview_tests {
         for hwnd in [1, 2] {
             app.windows.push(WindowInfo {
                 hwnd,
+                pid: 1,
                 title: String::new(),
                 program: String::new(),
                 screen: 0,
@@ -418,6 +427,7 @@ fn scrolled_layout(
 
 #[derive(Default)]
 struct App {
+    composing: bool,
     screens: Vec<Screen>,
     windows: Vec<WindowInfo>,
     view: ViewMode,
@@ -451,6 +461,7 @@ impl App {
     }
 
     fn refresh(&mut self) {
+        let selected = self.selected_window().map(WindowInfo::target);
         match enumerate_screens() {
             Ok(screens) => {
                 self.screens = screens;
@@ -463,12 +474,9 @@ impl App {
                 self.windows.clear();
             }
         }
-        if self
-            .selected
-            .is_some_and(|sel| !self.windows.iter().any(|w| w.hwnd == sel))
-        {
-            self.selected = None;
-        }
+        self.selected = selected
+            .filter(|target| self.windows.iter().any(|win| win.target() == *target))
+            .map(|target| target.hwnd);
         self.drag = None;
     }
 
@@ -589,6 +597,12 @@ impl App {
 impl App {
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::Shortcut(key) => return self.handle_shortcut(key, win32::manager_focused()),
+            Message::Composing(active) => self.composing = active,
+            Message::Blur => {
+                self.composing = false;
+            }
+            Message::SearchSubmitted => {}
             Message::Refresh => {
                 self.refresh();
                 self.previews.clear();
@@ -861,6 +875,8 @@ impl App {
             Direction::Portrait => Direction::Auto,
         }));
         let search = text_input("检索窗口...", &self.query)
+            .id(shortcuts::SEARCH)
+            .on_submit(Message::SearchSubmitted)
             .on_input(Message::Query)
             .padding(4)
             .width(180);
@@ -879,26 +895,31 @@ impl App {
     }
 
     fn list_view(&self) -> Element<'_, Message> {
-        let filtered = self.filtered();
-        let content: Element<_> = self.grouped_list(&filtered).into();
-        scrollable(content).height(Length::Fill).into()
+        scrollable(self.grouped_list())
+            .id(shortcuts::LIST)
+            .height(Length::Fill)
+            .into()
     }
 
-    fn grouped_list<'a>(&'a self, windows: &[&'a WindowInfo]) -> Column<'a, Message> {
+    fn window_groups(&self) -> Vec<(usize, Vec<&WindowInfo>)> {
         let mut groups: Vec<(usize, Vec<&WindowInfo>)> = Vec::new();
-        for w in windows {
+        for w in self.filtered() {
             if let Some(g) = groups.iter_mut().find(|(s, _)| *s == w.screen) {
                 g.1.push(w);
             } else {
-                groups.push((w.screen, vec![*w]));
+                groups.push((w.screen, vec![w]));
             }
         }
+        groups
+    }
+
+    fn grouped_list(&self) -> Column<'_, Message> {
         let mut col = column![].spacing(4);
-        for (screen, wins) in groups {
+        for (screen, wins) in self.window_groups() {
             let title = self.screen_label(screen);
             col = col.push(text(title).size(18));
             for w in wins {
-                col = col.push(self.window_card(w));
+                col = col.push(container(self.window_card(w)).id(shortcuts::row_id(w.hwnd)));
             }
         }
         col
@@ -1513,6 +1534,7 @@ fn main() -> iced::Result {
         });
         iced::Subscription::batch([
             display,
+            iced::event::listen_with(shortcuts::listen),
             iced::Subscription::run_with(handles, |handles| watch_windows(handles)),
         ])
     })

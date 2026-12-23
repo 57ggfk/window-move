@@ -60,12 +60,34 @@ impl Screen {
 #[derive(Clone, Debug, PartialEq)]
 pub struct WindowInfo {
     pub hwnd: HWND,
+    pub pid: u32,
     pub title: String,
     pub program: String,
     pub screen: usize,
     pub rect: Rect,
     pub state: WindowState,
     pub topmost: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowTarget {
+    pub hwnd: HWND,
+    pub pid: u32,
+}
+
+impl WindowInfo {
+    pub fn target(&self) -> WindowTarget {
+        WindowTarget {
+            hwnd: self.hwnd,
+            pid: self.pid,
+        }
+    }
+}
+
+impl WindowTarget {
+    pub fn is_current(self) -> bool {
+        unsafe { IsWindowVisible(self.hwnd) != 0 && window_pid(self.hwnd) == Some(self.pid) }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,8 +178,9 @@ extern "system" {
     fn PostMessageW(hwnd: HWND, message: u32, wparam: usize, lparam: isize) -> i32;
     fn GetWindowLongPtrW(hwnd: HWND, index: i32) -> isize;
     fn SetForegroundWindow(hwnd: HWND) -> i32;
-    fn AllowSetForegroundWindow(pid: u32) -> i32;
-    fn keybd_event(vk: u8, scan: u8, flags: u32, extra: usize);
+    fn GetForegroundWindow() -> HWND;
+    fn GetActiveWindow() -> HWND;
+    fn GetFocus() -> HWND;
     fn PrintWindow(hwnd: HWND, hdc: *mut c_void, flags: u32) -> i32;
     fn SendMessageTimeoutW(
         hwnd: HWND,
@@ -312,11 +335,13 @@ unsafe fn window_title(hwnd: HWND) -> String {
     }
 }
 
-unsafe fn process_path(hwnd: HWND) -> Option<Vec<u16>> {
+fn window_pid(hwnd: HWND) -> Option<u32> {
     let mut pid = 0;
-    if GetWindowThreadProcessId(hwnd, &mut pid) == 0 {
-        return None;
-    }
+    let thread = unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+    (thread != 0 && pid != 0).then_some(pid)
+}
+
+unsafe fn process_path(pid: u32) -> Option<Vec<u16>> {
     let process = OpenProcess(0x1000, 0, pid);
     if process.is_null() {
         return None;
@@ -401,6 +426,9 @@ unsafe extern "system" fn window_cb(hwnd: HWND, data: isize) -> i32 {
     if hwnd == ctx.1 || GetWindowTextLengthW(hwnd) <= 0 {
         return 1;
     }
+    let Some(pid) = window_pid(hwnd) else {
+        return 1;
+    };
     let Some(placement) = window_placement(hwnd) else {
         return 1;
     };
@@ -408,7 +436,7 @@ unsafe extern "system" fn window_cb(hwnd: HWND, data: isize) -> i32 {
     if title.is_empty() || placement.rect.width() <= 1 || placement.rect.height() <= 1 {
         return 1;
     }
-    let program = if let Some(path) = process_path(hwnd) {
+    let program = if let Some(path) = process_path(pid) {
         PathBuf::from(OsString::from_wide(&path))
             .file_name()
             .unwrap_or_default()
@@ -436,6 +464,7 @@ unsafe extern "system" fn window_cb(hwnd: HWND, data: isize) -> i32 {
     }
     ctx.2.push(WindowInfo {
         hwnd,
+        pid,
         title,
         program,
         screen: placement.screen_index(&ctx.0),
@@ -548,6 +577,11 @@ pub fn move_window_to_screen(
     })
 }
 
+// Called on the single manager UI thread. Recheck when processing queued input.
+pub fn manager_focused() -> bool {
+    unsafe { GetFocus() != 0 && GetActiveWindow() == GetForegroundWindow() }
+}
+
 /// Apply a window action. Manager self-actions are rejected.
 pub fn apply_window_action(hwnd: HWND, action: WindowAction) -> std::io::Result<()> {
     const SWP_NOSIZE: u32 = 0x0001;
@@ -604,13 +638,11 @@ pub fn apply_window_action(hwnd: HWND, action: WindowAction) -> std::io::Result<
                 if IsIconic(hwnd) != 0 {
                     ShowWindow(hwnd, SW_RESTORE);
                 }
-                // AllowSetForegroundWindow(-1) lets the foreground process hand focus over.
-                AllowSetForegroundWindow(u32::MAX);
-                if SetForegroundWindow(hwnd) == 0 {
-                    // Fallback: brief Alt key trick to satisfy foreground lock.
-                    keybd_event(0x12, 0, 0, 0);
-                    SetForegroundWindow(hwnd);
-                    keybd_event(0x12, 0, 2, 0);
+                if SetForegroundWindow(hwnd) == 0 && GetForegroundWindow() != hwnd {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "Windows 拒绝激活目标窗口",
+                    ));
                 }
             }
         }
@@ -955,7 +987,7 @@ pub fn window_icon(hwnd: HWND) -> Option<Vec<u8>> {
                 return Some(pixels);
             }
         }
-        let mut path = process_path(hwnd)?;
+        let mut path = process_path(window_pid(hwnd)?)?;
         path.push(0);
         let mut owned_icon = 0;
         if ExtractIconExW(path.as_ptr(), 0, &mut owned_icon, std::ptr::null_mut(), 1) != 1 {
@@ -1027,6 +1059,7 @@ mod tests {
     ) -> WindowInfo {
         WindowInfo {
             hwnd,
+            pid: 1,
             title: title.into(),
             program: "app.exe".into(),
             screen,
