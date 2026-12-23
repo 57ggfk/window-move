@@ -3,6 +3,8 @@ use iced::advanced::{clipboard, layout::Limits, mouse, widget::Tree, Layout, She
 use iced::mouse::{Button, Event::ButtonPressed};
 use win32::WindowState;
 
+mod batch;
+
 fn sample() -> App {
     let rect = Rect {
         left: 0,
@@ -46,7 +48,7 @@ fn dispatch(app: &mut App, cursor: Point, event: iced::Event) -> bool {
 
 fn dispatch_with_tree(app: &mut App, tree: &mut Tree, cursor: Point, event: iced::Event) -> bool {
     let renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.0));
-    let mut list = app.list_view();
+    let mut list = app.route_input(app.list_view());
     tree.diff(list.as_widget());
     let size = Size::new(800.0, 560.0);
     let root = list

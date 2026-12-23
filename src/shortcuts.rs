@@ -46,7 +46,7 @@ pub(super) fn shortcut(
 }
 
 pub(super) fn subscription(menu_open: bool) -> iced::Subscription<Message> {
-    // Escape also reaches us after the overlay closes. Use the menu state
+    // Escape also reaches us after the menu closes. Use the menu state
     // from dispatch, while still forwarding focus and input method events.
     iced::event::listen_with(listen)
         .with(menu_open)
@@ -54,6 +54,17 @@ pub(super) fn subscription(menu_open: bool) -> iced::Subscription<Message> {
             Message::Shortcut(_) if open => None,
             _ => Some(message),
         })
+}
+
+// Empty preedit and commit can both arrive before the candidate UI closes.
+pub(super) fn composition(event: &Event) -> Option<bool> {
+    match event {
+        Event::InputMethod(input_method::Event::Opened | input_method::Event::Preedit(..)) => {
+            Some(true)
+        }
+        Event::InputMethod(input_method::Event::Closed) => Some(false),
+        _ => None,
+    }
 }
 
 pub(super) fn listen(event: Event, status: Status, _: iced::window::Id) -> Option<Message> {
@@ -64,14 +75,8 @@ pub(super) fn listen(event: Event, status: Status, _: iced::window::Id) -> Optio
             repeat,
             ..
         }) => shortcut(&key, modifiers, repeat, status == Status::Captured).map(Message::Shortcut),
-        // winit on Windows brackets composition with Opened/Closed. Empty
-        // preedit and commit can both arrive before the candidate UI closes.
-        Event::InputMethod(input_method::Event::Opened | input_method::Event::Preedit(..)) => {
-            Some(Message::Composing(true))
-        }
-        Event::InputMethod(input_method::Event::Closed) => Some(Message::Composing(false)),
         Event::Window(iced::window::Event::Unfocused) => Some(Message::Blur),
-        _ => None,
+        _ => composition(&event).map(Message::Composing),
     }
 }
 

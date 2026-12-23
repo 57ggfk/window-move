@@ -668,7 +668,13 @@ impl App {
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Shortcut(key) => return self.handle_shortcut(key, win32::manager_focused()),
-            Message::Composing(active) => self.composing = active,
+            Message::Composing(active) => {
+                if active && !self.composing && self.menu.state.is_open() {
+                    // Keep the panel visible, but retire pre-composition commands.
+                    self.menu.generation += 1;
+                }
+                self.composing = active;
+            }
             Message::Blur => {
                 self.composing = false;
                 self.menu.cancel();
@@ -888,10 +894,8 @@ impl App {
             text(&self.status)
         };
         let status_bar = container(status).padding(6).width(Length::Fill);
-        column![toolbar, content, status_bar]
-            .padding(8)
-            .spacing(6)
-            .into()
+        let view = column![toolbar, content, status_bar].padding(8).spacing(6);
+        self.route_input(view.into())
     }
 
     fn side_panel(&self) -> Element<'_, Message> {
@@ -1057,7 +1061,7 @@ impl App {
                     style
                 });
         let area = iced::widget::mouse_area(card).on_press(Message::Select(win.hwnd));
-        self.menu.wrap(win.target(), area.into(), self.composing)
+        self.menu.row(win.target(), area.into())
     }
 
     fn window_meta(&self, win: &WindowInfo) -> String {
