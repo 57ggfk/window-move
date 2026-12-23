@@ -178,8 +178,9 @@ extern "system" {
     fn PostMessageW(hwnd: HWND, message: u32, wparam: usize, lparam: isize) -> i32;
     fn GetWindowLongPtrW(hwnd: HWND, index: i32) -> isize;
     fn SetForegroundWindow(hwnd: HWND) -> i32;
-    fn AllowSetForegroundWindow(pid: u32) -> i32;
-    fn keybd_event(vk: u8, scan: u8, flags: u32, extra: usize);
+    fn GetForegroundWindow() -> HWND;
+    fn GetActiveWindow() -> HWND;
+    fn GetFocus() -> HWND;
     fn PrintWindow(hwnd: HWND, hdc: *mut c_void, flags: u32) -> i32;
     fn SendMessageTimeoutW(
         hwnd: HWND,
@@ -569,6 +570,11 @@ pub fn move_window_to_screen(
     })
 }
 
+// Called on the single manager UI thread. Recheck when processing queued input.
+pub fn manager_focused() -> bool {
+    unsafe { GetFocus() != 0 && GetActiveWindow() == GetForegroundWindow() }
+}
+
 /// Apply a window action. Manager self-actions are rejected.
 pub fn apply_window_action(hwnd: HWND, action: WindowAction) -> std::io::Result<()> {
     const SWP_NOSIZE: u32 = 0x0001;
@@ -633,13 +639,11 @@ pub fn apply_window_action(hwnd: HWND, action: WindowAction) -> std::io::Result<
                 if IsIconic(hwnd) != 0 {
                     ShowWindow(hwnd, SW_RESTORE);
                 }
-                // AllowSetForegroundWindow(-1) lets the foreground process hand focus over.
-                AllowSetForegroundWindow(u32::MAX);
-                if SetForegroundWindow(hwnd) == 0 {
-                    // Fallback: brief Alt key trick to satisfy foreground lock.
-                    keybd_event(0x12, 0, 0, 0);
-                    SetForegroundWindow(hwnd);
-                    keybd_event(0x12, 0, 2, 0);
+                if SetForegroundWindow(hwnd) == 0 && GetForegroundWindow() != hwnd {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "Windows 拒绝激活目标窗口",
+                    ));
                 }
             }
         }

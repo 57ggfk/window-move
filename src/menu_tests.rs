@@ -3,6 +3,8 @@ use iced::advanced::{clipboard, layout::Limits, mouse, widget::Tree, Layout, She
 use iced::mouse::{Button, Event::ButtonPressed};
 use win32::WindowState;
 
+mod batch;
+
 fn sample() -> App {
     let rect = Rect {
         left: 0,
@@ -46,7 +48,7 @@ fn dispatch(app: &mut App, cursor: Point, event: iced::Event) -> bool {
 
 fn dispatch_with_tree(app: &mut App, tree: &mut Tree, cursor: Point, event: iced::Event) -> bool {
     let renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.0));
-    let mut list = app.list_view();
+    let mut list = app.route_input(app.list_view());
     tree.diff(list.as_widget());
     let size = Size::new(800.0, 560.0);
     let root = list
@@ -88,9 +90,27 @@ fn dispatch_with_tree(app: &mut App, tree: &mut Tree, cursor: Point, event: iced
             &root.bounds(),
         );
     }
+    // Broadcast the same event with the pre-update subscription, then process
+    // its output after the overlay messages, even if they closed the menu.
+    use iced::advanced::subscription::{into_recipes, Event};
+    use iced::futures::{executor::block_on, stream, StreamExt};
+    let interaction = Event::Interaction {
+        window: iced::window::Id::unique(),
+        event,
+        status: shell.event_status(),
+    };
+    let subscription = shortcuts::subscription(app.menu.state.is_open());
+    let recipe = into_recipes(subscription).pop().unwrap();
+    let mut output = recipe.stream(Box::pin(stream::iter([interaction])));
     drop(list);
     for message in messages {
         let _ = app.update(message);
+    }
+    while let Some(message) = block_on(output.next()) {
+        let _ = match message {
+            Message::Shortcut(key) => app.handle_shortcut(key, true),
+            other => app.update(other),
+        };
     }
     had_menu
 }
@@ -232,6 +252,10 @@ fn activate(app: &App, command: Command) -> Message {
 }
 
 fn key(app: &mut App, named: iced::keyboard::key::Named) {
+    assert!(press_key(app, named, false));
+}
+
+fn press_key(app: &mut App, named: iced::keyboard::key::Named, repeat: bool) -> bool {
     use iced::keyboard::{self, Key};
     let event = keyboard::Event::KeyPressed {
         key: Key::Named(named),
@@ -242,9 +266,85 @@ fn key(app: &mut App, named: iced::keyboard::key::Named) {
         location: keyboard::Location::Standard,
         modifiers: keyboard::Modifiers::empty(),
         text: None,
-        repeat: false,
+        repeat,
     };
-    assert!(dispatch(app, Point::ORIGIN, iced::Event::Keyboard(event)));
+    dispatch(app, Point::ORIGIN, iced::Event::Keyboard(event))
+}
+
+#[test]
+fn escape_closes_one_menu_level_per_press_before_clearing_search() {
+    use iced::keyboard::key::Named;
+    let mut app = sample();
+    app.query = "Fixture".into();
+    press_row(&mut app, 1, Button::Right);
+    key(&mut app, Named::ArrowDown);
+    key(&mut app, Named::ArrowRight);
+    assert_eq!(app.menu.state.menu().depth(), 2);
+    key(&mut app, Named::Escape);
+    assert_eq!(app.menu.state.menu().depth(), 1);
+    assert_eq!(app.query, "Fixture");
+    key(&mut app, Named::Escape);
+    assert!(!app.menu.state.is_open());
+    assert_eq!(app.query, "Fixture");
+    assert_eq!(app.selected, Some(22));
+    assert!(!press_key(&mut app, Named::Escape, false));
+    assert!(app.query.is_empty());
+}
+
+#[test]
+fn menu_blocks_repeats_and_ime_until_blur_discards_the_command() {
+    use iced::advanced::input_method::Event as Ime;
+    use iced::keyboard::key::Named;
+    let mut app = sample();
+    app.screens.clear();
+    press_row(&mut app, 1, Button::Right);
+    let stale = activate(&app, Command::Action(WindowAction::Activate));
+    key(&mut app, Named::ArrowDown);
+    for named in [Named::Enter, Named::Escape] {
+        assert!(press_key(&mut app, named, true));
+        assert!(app.menu.state.is_open());
+    }
+    for event in [
+        Ime::Opened,
+        Ime::Preedit(String::new(), None),
+        Ime::Commit("拼".into()),
+    ] {
+        dispatch(&mut app, Point::ORIGIN, iced::Event::InputMethod(event));
+        assert!(app.composing);
+        key(&mut app, Named::Enter);
+        assert!(app.menu.state.is_open());
+    }
+    dispatch(
+        &mut app,
+        Point::ORIGIN,
+        iced::Event::Window(iced::window::Event::Unfocused),
+    );
+    assert!(!app.composing);
+    assert!(!app.menu.state.is_open());
+    press_row(&mut app, 0, Button::Right);
+    let _ = app.update(stale);
+    assert!(app.menu.state.is_open());
+    assert_eq!(app.selected, Some(11));
+    assert!(app.status.is_empty());
+}
+
+#[test]
+fn queued_shortcuts_cannot_change_a_new_menu_target() {
+    use shortcuts::Shortcut;
+    let mut app = sample();
+    app.query = "Fixture".into();
+    press_row(&mut app, 1, Button::Right);
+    for key in [
+        Shortcut::Previous,
+        Shortcut::Activate,
+        Shortcut::Escape,
+        Shortcut::Find,
+    ] {
+        assert_eq!(app.handle_shortcut(key, true).units(), 0);
+        assert!(app.menu.state.is_open());
+        assert_eq!(app.selected, Some(22));
+        assert_eq!(app.query, "Fixture");
+    }
 }
 
 #[test]

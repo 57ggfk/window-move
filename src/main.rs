@@ -1,10 +1,13 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod list_menu;
+mod shortcuts;
 mod win32;
 
 #[cfg(test)]
 mod interaction_tests;
+#[cfg(test)]
+mod shortcut_tests;
 
 use iced::widget::{
     button, canvas, column, container, image, row, scrollable, text, text_input, Column,
@@ -255,6 +258,10 @@ fn truncate_title(title: &str, max_chars: usize) -> String {
 
 #[derive(Debug, Clone)]
 enum Message {
+    Shortcut(shortcuts::Shortcut),
+    Composing(bool),
+    Blur,
+    SearchSubmitted,
     Refresh,
     ViewChanged(toggle_group::Event<ViewMode>),
     Direction(Direction),
@@ -477,6 +484,7 @@ fn scrolled_layout(
 
 #[derive(Default)]
 struct App {
+    composing: bool,
     screens: Vec<Screen>,
     windows: Vec<WindowInfo>,
     view: ViewSelector,
@@ -659,6 +667,19 @@ impl App {
 impl App {
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
+            Message::Shortcut(key) => return self.handle_shortcut(key, win32::manager_focused()),
+            Message::Composing(active) => {
+                if active && !self.composing && self.menu.state.is_open() {
+                    // Keep the panel visible, but retire pre-composition commands.
+                    self.menu.generation += 1;
+                }
+                self.composing = active;
+            }
+            Message::Blur => {
+                self.composing = false;
+                self.menu.cancel();
+            }
+            Message::SearchSubmitted => {}
             Message::Refresh => {
                 self.refresh();
                 self.previews.clear();
@@ -873,10 +894,8 @@ impl App {
             text(&self.status)
         };
         let status_bar = container(status).padding(6).width(Length::Fill);
-        column![toolbar, content, status_bar]
-            .padding(8)
-            .spacing(6)
-            .into()
+        let view = column![toolbar, content, status_bar].padding(8).spacing(6);
+        self.route_input(view.into())
     }
 
     fn side_panel(&self) -> Element<'_, Message> {
@@ -942,6 +961,8 @@ impl App {
             }
         };
         let search = text_input("检索窗口...", &self.query)
+            .id(shortcuts::SEARCH)
+            .on_submit(Message::SearchSubmitted)
             .on_input(Message::Query)
             .padding(4)
             .width(180);
@@ -961,30 +982,33 @@ impl App {
     }
 
     fn list_view(&self) -> Element<'_, Message> {
-        let filtered = self.filtered();
-        let content: Element<_> = self.grouped_list(&filtered).into();
-        scrollable(content)
+        scrollable(self.grouped_list())
+            .id(shortcuts::LIST)
             .on_scroll(|viewport| Message::ListScrolled(viewport.absolute_offset().y))
             .width(Length::Fill)
             .height(Length::Fill)
             .into()
     }
 
-    fn grouped_list<'a>(&'a self, windows: &[&'a WindowInfo]) -> Column<'a, Message> {
+    fn window_groups(&self) -> Vec<(usize, Vec<&WindowInfo>)> {
         let mut groups: Vec<(usize, Vec<&WindowInfo>)> = Vec::new();
-        for w in windows {
+        for w in self.filtered() {
             if let Some(g) = groups.iter_mut().find(|(s, _)| *s == w.screen) {
                 g.1.push(w);
             } else {
-                groups.push((w.screen, vec![*w]));
+                groups.push((w.screen, vec![w]));
             }
         }
+        groups
+    }
+
+    fn grouped_list(&self) -> Column<'_, Message> {
         let mut col = column![].spacing(4);
-        for (screen, wins) in groups {
+        for (screen, wins) in self.window_groups() {
             let title = self.screen_label(screen);
             col = col.push(text(title).size(18));
             for w in wins {
-                col = col.push(self.window_card(w));
+                col = col.push(container(self.window_card(w)).id(shortcuts::row_id(w.hwnd)));
             }
         }
         col
@@ -1037,7 +1061,7 @@ impl App {
                     style
                 });
         let area = iced::widget::mouse_area(card).on_press(Message::Select(win.hwnd));
-        self.menu.wrap(win.target(), area.into())
+        self.menu.row(win.target(), area.into())
     }
 
     fn window_meta(&self, win: &WindowInfo) -> String {
@@ -1594,6 +1618,7 @@ fn main() -> iced::Result {
         });
         iced::Subscription::batch([
             display,
+            shortcuts::subscription(app.menu.state.is_open()),
             iced::Subscription::run_with(handles, |handles| watch_windows(handles)),
         ])
     })

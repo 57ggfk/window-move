@@ -2,7 +2,7 @@ use super::*;
 use iced::advanced::{
     layout, mouse, overlay, renderer, widget::Tree, Clipboard, Layout, Overlay, Shell, Widget,
 };
-use iced::{Event, Renderer, Theme, Vector};
+use iced::{keyboard, Event, Renderer, Theme, Vector};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Command {
@@ -53,35 +53,50 @@ impl ListMenu {
         self.state = context_menu::State::new([]);
     }
 
-    pub(super) fn wrap<'a>(
+    pub(super) fn row<'a>(
         &'a self,
         target: WindowTarget,
         card: Element<'a, Message>,
     ) -> Element<'a, Message> {
         let generation = self.generation;
-        let row = context_menu::keyed(&self.state, target, card)
+        context_menu::keyed(&self.state, target, card)
             .width(240.0)
             .on_event(move |event| Message::Menu(generation, event))
-            .into();
-        Element::new(MenuRow(row))
+            .into()
     }
 }
 
-// iced-cube captures outside presses by default. Let only an outside right
-// press reach the next card. The scrollable handles its own cursor translation.
-struct MenuRow<'a>(Element<'a, Message>);
+impl App {
+    pub(super) fn route_input<'a>(&'a self, content: Element<'a, Message>) -> Element<'a, Message> {
+        Element::new(InputLayer {
+            content,
+            menu: &self.menu,
+            composing: self.composing,
+            menu_invalidated: false,
+        })
+    }
+}
 
-impl Widget<Message, Theme, Renderer> for MenuRow<'_> {
+// iced dispatches a whole batch to overlays before updating the base widgets.
+// Route menu keys here so earlier scroll notifications precede the command.
+struct InputLayer<'a> {
+    content: Element<'a, Message>,
+    menu: &'a ListMenu,
+    composing: bool,
+    menu_invalidated: bool,
+}
+
+impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
     fn size(&self) -> Size<Length> {
-        self.0.as_widget().size()
+        self.content.as_widget().size()
     }
 
     fn children(&self) -> Vec<Tree> {
-        vec![Tree::new(&self.0)]
+        vec![Tree::new(&self.content)]
     }
 
     fn diff(&self, tree: &mut Tree) {
-        tree.diff_children(std::slice::from_ref(&self.0));
+        tree.diff_children(std::slice::from_ref(&self.content));
     }
 
     fn layout(
@@ -90,7 +105,7 @@ impl Widget<Message, Theme, Renderer> for MenuRow<'_> {
         renderer: &Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
-        self.0
+        self.content
             .as_widget_mut()
             .layout(&mut tree.children[0], renderer, limits)
     }
@@ -105,7 +120,7 @@ impl Widget<Message, Theme, Renderer> for MenuRow<'_> {
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        self.0.as_widget().draw(
+        self.content.as_widget().draw(
             &tree.children[0],
             renderer,
             theme,
@@ -114,6 +129,35 @@ impl Widget<Message, Theme, Renderer> for MenuRow<'_> {
             cursor,
             viewport,
         );
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
     }
 
     fn update(
@@ -127,7 +171,47 @@ impl Widget<Message, Theme, Renderer> for MenuRow<'_> {
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
-        self.0.as_widget_mut().update(
+        // Subscription messages are delivered after widget dispatch. Track
+        // changes here too, before the next key reaches a menu or TextInput.
+        if let Some(active) = shortcuts::composition(event) {
+            self.composing = active;
+            // Even a subsequent Closed cannot revive the old generation.
+            self.menu_invalidated |= active;
+        }
+        if matches!(event, Event::Window(iced::window::Event::Unfocused)) {
+            self.menu_invalidated = true;
+        }
+        if let Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            modifiers,
+            repeat,
+            ..
+        }) = event
+        {
+            if self.menu.state.is_open() {
+                if !self.menu_invalidated && !self.composing && !*repeat {
+                    let press = iced_cube::keys::Event {
+                        key: key.clone(),
+                        modifiers: *modifiers,
+                    };
+                    let menu = &self.menu.state;
+                    if let Some(event) = menu.target().and_then(|&target| {
+                        menu.key_event(&context_menu::default_keymap(), &press, target)
+                    }) {
+                        shell.publish(Message::Menu(self.menu.generation, event));
+                    }
+                }
+                shell.capture_event();
+                return;
+            }
+            // TextInput normally drops focus on Escape. During preedit it
+            // belongs to the candidate UI and must leave the editor intact.
+            if self.composing && matches!(key, keyboard::Key::Named(keyboard::key::Named::Escape)) {
+                shell.capture_event();
+                return;
+            }
+        }
+        self.content.as_widget_mut().update(
             &mut tree.children[0],
             event,
             layout,
@@ -147,22 +231,28 @@ impl Widget<Message, Theme, Renderer> for MenuRow<'_> {
         viewport: &Rectangle,
         translation: Vector,
     ) -> Option<overlay::Element<'a, Message, Theme, Renderer>> {
-        let panel = self.0.as_widget_mut().overlay(
+        let panel = self.content.as_widget_mut().overlay(
             &mut tree.children[0],
             layout,
             renderer,
             viewport,
             translation,
         )?;
-        Some(overlay::Element::new(Box::new(RowPanel(panel))))
+        if self.menu.state.is_open() {
+            Some(overlay::Element::new(Box::new(RowPanel { panel })))
+        } else {
+            Some(panel)
+        }
     }
 }
 
-struct RowPanel<'a>(overlay::Element<'a, Message, Theme, Renderer>);
+struct RowPanel<'a> {
+    panel: overlay::Element<'a, Message, Theme, Renderer>,
+}
 
 impl Overlay<Message, Theme, Renderer> for RowPanel<'_> {
     fn layout(&mut self, renderer: &Renderer, bounds: Size) -> layout::Node {
-        self.0.as_overlay_mut().layout(renderer, bounds)
+        self.panel.as_overlay_mut().layout(renderer, bounds)
     }
 
     fn draw(
@@ -173,7 +263,7 @@ impl Overlay<Message, Theme, Renderer> for RowPanel<'_> {
         layout: Layout<'_>,
         cursor: mouse::Cursor,
     ) {
-        self.0
+        self.panel
             .as_overlay()
             .draw(renderer, theme, style, layout, cursor);
     }
@@ -184,7 +274,7 @@ impl Overlay<Message, Theme, Renderer> for RowPanel<'_> {
         cursor: mouse::Cursor,
         renderer: &Renderer,
     ) -> mouse::Interaction {
-        self.0
+        self.panel
             .as_overlay()
             .mouse_interaction(layout, cursor, renderer)
     }
@@ -198,13 +288,17 @@ impl Overlay<Message, Theme, Renderer> for RowPanel<'_> {
         clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Message>,
     ) {
+        if matches!(event, Event::Keyboard(keyboard::Event::KeyPressed { .. })) {
+            return;
+        }
+        // Let an outside right press retarget a different card.
         if matches!(
             event,
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right))
         ) && self.mouse_interaction(layout, cursor, renderer) == mouse::Interaction::None
         {
             let mut outside = Vec::new();
-            self.0.as_overlay_mut().update(
+            self.panel.as_overlay_mut().update(
                 event,
                 layout,
                 cursor,
@@ -217,7 +311,7 @@ impl Overlay<Message, Theme, Renderer> for RowPanel<'_> {
             }
             return;
         }
-        self.0
+        self.panel
             .as_overlay_mut()
             .update(event, layout, cursor, renderer, clipboard, shell);
     }
@@ -227,7 +321,7 @@ impl Overlay<Message, Theme, Renderer> for RowPanel<'_> {
         layout: Layout<'a>,
         renderer: &Renderer,
     ) -> Option<overlay::Element<'a, Message, Theme, Renderer>> {
-        self.0.as_overlay_mut().overlay(layout, renderer)
+        self.panel.as_overlay_mut().overlay(layout, renderer)
     }
 }
 
