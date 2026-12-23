@@ -45,6 +45,17 @@ pub(super) fn shortcut(
     }
 }
 
+pub(super) fn subscription(menu_open: bool) -> iced::Subscription<Message> {
+    // Escape also reaches us after the overlay closes. Use the menu state
+    // from dispatch, while still forwarding focus and input method events.
+    iced::event::listen_with(listen)
+        .with(menu_open)
+        .filter_map(|(open, message)| match message {
+            Message::Shortcut(_) if open => None,
+            _ => Some(message),
+        })
+}
+
 pub(super) fn listen(event: Event, status: Status, _: iced::window::Id) -> Option<Message> {
     match event {
         Event::Keyboard(keyboard::Event::KeyPressed {
@@ -66,7 +77,7 @@ pub(super) fn listen(event: Event, status: Status, _: iced::window::Id) -> Optio
 
 impl App {
     pub(super) fn handle_shortcut(&mut self, key: Shortcut, focused: bool) -> Task<Message> {
-        if !focused || self.composing || self.drag.is_some() {
+        if !focused || self.composing || self.drag.is_some() || self.menu.state.is_open() {
             return Task::none();
         }
 
@@ -76,19 +87,14 @@ impl App {
                 self.query.clear();
                 Task::none()
             }
-            Shortcut::Next | Shortcut::Previous if self.view == ViewMode::List => {
+            Shortcut::Next | Shortcut::Previous if self.view.mode() == ViewMode::List => {
                 self.navigate(key == Shortcut::Next)
             }
             Shortcut::Activate => {
                 let Some(target) = self.visible_target() else {
                     return Task::none();
                 };
-                if !target.is_current() {
-                    self.selected = None;
-                    self.status = "目标窗口已失效，请刷新后重新选择".into();
-                    return Task::none();
-                }
-                self.perform_action(target.hwnd, WindowAction::Activate)
+                self.run_command(target, Command::Action(WindowAction::Activate))
             }
             _ => Task::none(),
         }

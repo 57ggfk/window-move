@@ -242,7 +242,9 @@ fn search_consumes_enter_and_passes_arrows_to_navigation() {
 fn layout_arrows_leave_the_current_window_selected() {
     let mut app = sample();
     app.selected = Some(1);
-    app.view = ViewMode::Layout;
+    let _ = app.update(Message::ViewChanged(toggle_group::Event::Toggle(
+        ViewMode::Layout,
+    )));
     let _ = app.handle_shortcut(Shortcut::Next, true);
     assert_eq!(app.selected, Some(1));
 }
