@@ -4,6 +4,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot/smoke-window.ps1"
 $proj = Split-Path -Parent $PSScriptRoot
 Set-Location $proj
 
@@ -26,49 +27,21 @@ if ($Layout) { $args += 'layout' }
 
 Write-Host "launching: $exe $($args -join ' ')"
 $proc = Start-Process -FilePath $exe -ArgumentList $args -PassThru
-Start-Sleep -Seconds $WaitSeconds
+try {
+  Start-Sleep -Seconds $WaitSeconds
+  $handle = [SmokeWindow]::Find($proc.Id, $managerTitle)
+  if ($proc.HasExited -or $handle -eq [IntPtr]::Zero) { throw 'Manager window not ready' }
+  Write-Host "PASS: window alive with title '$managerTitle' (pid $($proc.Id))"
 
-$alive = Get-Process -Id $proc.Id -ErrorAction SilentlyContinue
-if (-not $alive) {
-  Write-Host "FAIL: process exited early (pid $($proc.Id))"
-  exit 1
+  Start-Sleep -Seconds 1
+  if ($proc.HasExited -or ![SmokeWindow]::Matches($handle, $proc.Id, $managerTitle)) {
+    throw 'Manager window lost during alive check'
+  }
+  Close-SmokeWindow $proc $handle $managerTitle
+  if (!$proc.WaitForExit(2000)) { throw 'Manager did not close on WM_CLOSE' }
+  Write-Host "PASS: window closed cleanly on WM_CLOSE"
+} finally {
+  if (!$proc.HasExited) { $proc.Kill() }
+  $proc.Dispose()
 }
-
-$title = $alive.MainWindowTitle
-if ($title -notlike '*Window Move*') {
-  Write-Host "FAIL: unexpected title '$title'"
-  Stop-Process -Id $proc.Id -Force
-  exit 1
-}
-
-Write-Host "PASS: window alive with title '$title' (pid $($proc.Id))"
-
-# Verify it stays alive another moment, then close via WM_CLOSE for clean shutdown.
-Start-Sleep -Seconds 1
-$still = Get-Process -Id $proc.Id -ErrorAction SilentlyContinue
-if (-not $still) {
-  Write-Host "FAIL: process exited while alive check ran"
-  exit 1
-}
-
-Add-Type @'
-using System;
-using System.Runtime.InteropServices;
-public static class Win32Smoke {
-  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
-}
-'@
-
-# WM_CLOSE = 0x0010
-[Win32Smoke]::PostMessage($still.MainWindowHandle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
-Start-Sleep -Seconds 2
-
-$closed = Get-Process -Id $proc.Id -ErrorAction SilentlyContinue
-if ($closed) {
-  Write-Host "WARN: process did not close on WM_CLOSE; forcing"
-  Stop-Process -Id $proc.Id -Force
-  exit 1
-}
-
-Write-Host "PASS: window closed cleanly on WM_CLOSE"
 exit 0
