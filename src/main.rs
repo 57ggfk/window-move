@@ -739,14 +739,25 @@ impl App {
             Message::WindowId(id) => {
                 self.manager_window_id = id;
                 if let Some(id) = id {
-                    let scale = iced::window::scale_factor(id).map(Message::DisplayScale);
+                    let icon = iced::window::run(id, |window| {
+                        use iced::window::raw_window_handle::RawWindowHandle;
+                        if let Ok(RawWindowHandle::Win32(handle)) =
+                            window.window_handle().map(|handle| handle.as_raw())
+                        {
+                            win32::set_manager_icons(handle.hwnd.get() as usize);
+                        }
+                    });
+                    let startup = Task::batch([
+                        icon.discard(),
+                        iced::window::scale_factor(id).map(Message::DisplayScale),
+                    ]);
                     if self.manager_topmost {
                         return Task::batch([
-                            scale,
+                            startup,
                             iced::window::set_level(id, iced::window::Level::AlwaysOnTop),
                         ]);
                     }
-                    return scale;
+                    return startup;
                 }
             }
             Message::WindowSettled(hwnd, placement) => {
