@@ -8,6 +8,7 @@ use iced::Point;
 use iced_cube::dropdown_menu;
 
 mod batch;
+mod layout_menu;
 
 fn sample() -> App {
     let rect = Rect {

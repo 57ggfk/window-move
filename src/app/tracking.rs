@@ -1,4 +1,4 @@
-use super::{App, Message};
+use super::{App, Message, ViewMode};
 use crate::model::{WindowInfo, WindowPlacement};
 use crate::win32;
 use iced::Task;
@@ -87,11 +87,15 @@ impl App {
         };
         let screen = placement.screen_index(&self.screens);
         let win = &mut self.windows[index];
-        if win.screen != screen {
-            self.menu.cancel();
-        }
         let changed =
             win.rect != placement.rect || win.state != placement.state || win.screen != screen;
+        if win.screen != screen
+            || (self.view.mode() == ViewMode::Layout
+                && changed
+                && self.menu.state.is_open_on(&win.target()))
+        {
+            self.menu.cancel();
+        }
         win.rect = placement.rect;
         win.state = placement.state;
         win.screen = screen;

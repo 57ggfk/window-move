@@ -7,6 +7,7 @@ use crate::layout::{
 use crate::model::{Rect, Screen, WindowInfo};
 use iced::widget::{canvas, image};
 use iced::{Element, Length, Point, Rectangle, Size};
+use iced_cube::{context_menu, dropdown_menu};
 use std::collections::HashMap;
 
 impl App {
@@ -33,10 +34,12 @@ impl App {
     }
 
     pub(super) fn layout_view(&self) -> Element<'_, Message> {
-        canvas(self.layout_canvas())
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
+        self.menu.canvas(
+            canvas(self.layout_canvas())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into(),
+        )
     }
 
     pub(super) fn layout_canvas(&self) -> LayoutCanvas {
@@ -51,6 +54,7 @@ impl App {
             scroll: self.layout_scroll,
             viewport: self.layout_viewport,
             drag: self.drag.clone(),
+            menu_generation: self.menu.generation,
         }
     }
 }
@@ -67,6 +71,7 @@ pub(super) struct LayoutCanvas {
     scroll: i32,
     viewport: Size,
     drag: Option<Drag>,
+    menu_generation: u64,
 }
 
 impl canvas::Program<Message> for LayoutCanvas {
@@ -86,18 +91,34 @@ impl canvas::Program<Message> for LayoutCanvas {
         }
         let local = |p: Point| Point::new(p.x - bounds.x, p.y - bounds.y);
         match event {
-            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(button)) => {
-                if let Some(pos) = cursor.position().map(local) {
-                    if let Some(hwnd) = self.hit(pos.x, pos.y, bounds) {
-                        let msg = match button {
-                            iced::mouse::Button::Right => Message::RightClick(hwnd),
-                            _ => {
-                                Message::DragStart(hwnd, pos.x, pos.y, bounds.width, bounds.height)
-                            }
-                        };
-                        return Some(canvas::Action::publish(msg).and_capture());
-                    }
-                }
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Right)) => {
+                let position = cursor.position_in(bounds)?;
+                let target = self
+                    .hit(position.x, position.y, bounds)
+                    .and_then(|hwnd| self.windows.iter().find(|win| win.hwnd == hwnd))
+                    .map(WindowInfo::target);
+                let event = match target {
+                    Some(target) => context_menu::Event::Open(target, position),
+                    None => context_menu::Event::Menu(dropdown_menu::Event::Close),
+                };
+                return Some(
+                    canvas::Action::publish(Message::Menu(self.menu_generation, event))
+                        .and_capture(),
+                );
+            }
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)) => {
+                let position = cursor.position_in(bounds)?;
+                let hwnd = self.hit(position.x, position.y, bounds)?;
+                return Some(
+                    canvas::Action::publish(Message::DragStart(
+                        hwnd,
+                        position.x,
+                        position.y,
+                        bounds.width,
+                        bounds.height,
+                    ))
+                    .and_capture(),
+                );
             }
             iced::Event::Mouse(iced::mouse::Event::CursorMoved { .. }) => {
                 if self.drag.is_some() {
@@ -114,7 +135,7 @@ impl canvas::Program<Message> for LayoutCanvas {
                     }
                 }
             }
-            iced::Event::Mouse(iced::mouse::Event::ButtonReleased(_)) => {
+            iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => {
                 if self.drag.is_some() {
                     return Some(canvas::Action::publish(Message::DragEnd).and_capture());
                 }

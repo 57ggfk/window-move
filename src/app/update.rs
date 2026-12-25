@@ -32,6 +32,7 @@ impl App {
                 }
             }
             Message::Direction(dir) => {
+                self.menu.cancel();
                 self.direction = dir;
                 return self.capture_previews();
             }
@@ -47,10 +48,17 @@ impl App {
                 }
             }
             Message::LayoutScroll(delta) => {
-                self.layout_scroll =
-                    (self.layout_scroll + delta).clamp(0, self.layout_max_scroll());
+                let scroll = self
+                    .layout_scroll
+                    .saturating_add(delta)
+                    .clamp(0, self.layout_max_scroll());
+                if scroll != self.layout_scroll {
+                    self.layout_scroll = scroll;
+                    self.menu.cancel();
+                }
             }
             Message::LayoutResized(size) => {
+                self.menu.cancel();
                 self.layout_viewport = size;
                 self.layout_scroll = 0;
                 return self.capture_previews();
@@ -58,6 +66,7 @@ impl App {
             Message::DisplayScale(scale) => {
                 self.display_scale = scale;
                 if self.view.mode() == ViewMode::Layout {
+                    self.menu.cancel();
                     return self.capture_previews();
                 }
             }
@@ -65,7 +74,7 @@ impl App {
                 self.menu.cancel();
                 self.query = q;
             }
-            Message::Select(hwnd) | Message::RightClick(hwnd) => {
+            Message::Select(hwnd) => {
                 self.menu.cancel();
                 self.status.clear();
                 self.selected = Some(hwnd);
@@ -118,6 +127,9 @@ impl App {
                 }
             }
             Message::DragStart(hwnd, cx, cy, vw, vh) => {
+                if self.menu.state.is_open() {
+                    self.menu.cancel();
+                }
                 self.drag_start(hwnd, cx, cy, Size::new(vw, vh));
             }
             Message::DragMove(cx, cy, vw, vh) => {

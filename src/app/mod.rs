@@ -25,7 +25,7 @@ use commands::Command;
 use drag::Drag;
 use iced::Size;
 use iced_cube::{context_menu, toggle_group};
-use menu::{ListMenu, MenuItem};
+use menu::{MenuItem, WindowMenu};
 use preview::{Preview, PreviewCache};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,7 +76,6 @@ enum Message {
     ThumbnailMode(ThumbnailMode),
     Query(String),
     Select(usize),
-    RightClick(usize),
     ListScrolled(f32),
     LayoutScroll(i32),
     LayoutResized(iced::Size),
@@ -98,7 +97,7 @@ struct App {
     screens: Vec<Screen>,
     windows: Vec<WindowInfo>,
     view: ViewSelector,
-    menu: ListMenu,
+    menu: WindowMenu,
     selected: Option<usize>,
     drag: Option<Drag>,
     thumb: ThumbnailMode,

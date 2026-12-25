@@ -11,14 +11,14 @@ pub(super) enum MenuItem {
     Command(Command),
 }
 
-pub(super) struct ListMenu {
+pub(super) struct WindowMenu {
     pub(super) state: context_menu::State<MenuItem, WindowTarget>,
     pub(super) generation: u64,
     // A reorder invalidates the open menu. Never resolve a command by index.
     opened_at: usize,
 }
 
-impl Default for ListMenu {
+impl Default for WindowMenu {
     fn default() -> Self {
         Self {
             state: context_menu::State::new([]),
@@ -28,7 +28,7 @@ impl Default for ListMenu {
     }
 }
 
-impl ListMenu {
+impl WindowMenu {
     pub(super) fn cancel(&mut self) {
         self.generation += 1;
         self.state = context_menu::State::new([]);
@@ -43,6 +43,23 @@ impl ListMenu {
         context_menu::keyed(&self.state, target, card)
             .width(240.0)
             .on_event(move |event| Message::Menu(generation, event))
+            .into()
+    }
+
+    pub(super) fn canvas<'a>(&'a self, content: Element<'a, Message>) -> Element<'a, Message> {
+        let Some(&target) = self.state.target() else {
+            return content;
+        };
+        let generation = self.generation;
+        context_menu::keyed(&self.state, target, content)
+            .width(240.0)
+            .on_event(move |event| {
+                let event = match event {
+                    context_menu::Event::Menu(event) => event,
+                    _ => dropdown_menu::Event::Close,
+                };
+                Message::Menu(generation, context_menu::Event::Menu(event))
+            })
             .into()
     }
 }
@@ -76,13 +93,21 @@ impl App {
         event: context_menu::Event<MenuItem, WindowTarget>,
     ) -> Task<Message> {
         use context_menu::Event;
-        if self.view.mode() != ViewMode::List || generation != self.menu.generation {
+        if generation != self.menu.generation {
             return Task::none();
         }
         match event {
             Event::Open(target, _) | Event::OpenFromKeyboard(target) => {
+                let layout = self.view.mode() == ViewMode::Layout;
+                if layout
+                    && (self.drag.is_some()
+                        || self.composing
+                        || matches!(event, Event::OpenFromKeyboard(_)))
+                {
+                    return Task::none();
+                }
                 let Some(index) = self.windows.iter().position(|win| {
-                    win.target() == target && window_matches_query(win, &self.query)
+                    win.target() == target && (layout || window_matches_query(win, &self.query))
                 }) else {
                     self.menu.cancel();
                     self.status = "目标窗口已失效，请重新选择".into();

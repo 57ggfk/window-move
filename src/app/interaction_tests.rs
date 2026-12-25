@@ -266,7 +266,12 @@ fn overlap_follows_front_card_for_both_buttons_and_drag_start() {
                 .unwrap();
             let message = action.into_inner().0.unwrap();
             match message {
-                Message::RightClick(hwnd) if button == Button::Right => assert_eq!(hwnd, expected),
+                Message::Menu(_, context_menu::Event::Open(target, point))
+                    if button == Button::Right =>
+                {
+                    assert_eq!(target.hwnd, expected);
+                    assert_eq!(point, Point::new(135.0, 195.0 - scroll as f32));
+                }
                 Message::DragStart(hwnd, ..) if button == Button::Left => {
                     assert_eq!(hwnd, expected)
                 }

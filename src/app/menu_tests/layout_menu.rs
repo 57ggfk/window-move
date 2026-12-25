@@ -1,0 +1,206 @@
+use super::*;
+use iced_runtime::user_interface::{Cache, UserInterface};
+
+const SIZE: Size = Size::new(800.0, 600.0);
+
+fn layout() -> App {
+    let mut app = sample();
+    app.view = App::new(&["layout".into()]).view;
+    app.layout_viewport = SIZE;
+    app.windows[0].rect = Rect {
+        left: 40,
+        top: 80,
+        right: 320,
+        bottom: 400,
+    };
+    app.windows[1].rect = Rect {
+        left: 200,
+        top: 180,
+        right: 590,
+        bottom: 480,
+    };
+    app
+}
+
+fn pointer(app: &App, index: usize, x: f32, y: f32) -> Point {
+    let (geometry, _) = app.layout_geo();
+    let card = crate::layout::layout_card_rect(&app.windows[index], &geometry);
+    Point::new(card.left as f32 + x, card.top as f32 + y)
+}
+
+fn send(app: &mut App, cache: &mut Cache, point: Point, events: &[iced::Event]) {
+    let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.0));
+    let view = app.route_input(app.layout_view());
+    let mut ui = UserInterface::build(view, SIZE, std::mem::take(cache), &mut renderer);
+    let mut messages = Vec::new();
+    let _ = ui.update(
+        events,
+        mouse::Cursor::Available(point),
+        &mut renderer,
+        &mut clipboard::Null,
+        &mut messages,
+    );
+    *cache = ui.into_cache();
+    for message in messages {
+        let _ = app.update(message);
+    }
+}
+
+fn press(button: Button) -> iced::Event {
+    iced::Event::Mouse(ButtonPressed(button))
+}
+
+fn key_event(named: iced::keyboard::key::Named) -> iced::Event {
+    use iced::keyboard::{self, Key};
+    iced::Event::Keyboard(keyboard::Event::KeyPressed {
+        key: Key::Named(named),
+        modified_key: Key::Named(named),
+        physical_key: keyboard::key::Physical::Unidentified(
+            keyboard::key::NativeCode::Unidentified,
+        ),
+        location: keyboard::Location::Standard,
+        modifiers: keyboard::Modifiers::empty(),
+        text: None,
+        repeat: false,
+    })
+}
+
+#[test]
+fn right_click_opens_front_card_and_blank_closes_it() {
+    let mut app = layout();
+    let mut cache = Cache::default();
+    app.query = "missing".into();
+    let point = pointer(&app, 1, 8.0, 8.0);
+    let target = app.windows[1].target();
+    send(&mut app, &mut cache, point, &[press(Button::Right)]);
+    assert!(app.menu.state.is_open_on(&target));
+    assert_eq!(app.selected, Some(target.hwnd));
+    assert_eq!(app.menu.state.position(), Some(point));
+    assert!(app.drag.is_none());
+
+    let other = pointer(&app, 0, 8.0, 8.0);
+    send(&mut app, &mut cache, other, &[press(Button::Right)]);
+    assert!(app.menu.state.is_open_on(&app.windows[0].target()));
+    send(
+        &mut app,
+        &mut cache,
+        Point::new(4.0, 4.0),
+        &[press(Button::Right)],
+    );
+    assert!(!app.menu.state.is_open());
+    assert!(app.drag.is_none());
+}
+
+#[test]
+fn layout_scroll_invalidates_queued_menu_action_before_reopen() {
+    let mut app = layout();
+    app.direction = LayoutDirection::Portrait;
+    let mut cache = Cache::default();
+    let point = pointer(&app, 1, 30.0, 15.0);
+    send(&mut app, &mut cache, point, &[press(Button::Right)]);
+    assert!(app.menu.state.is_open());
+    let stale = activate(&app, Command::Action(WindowAction::Maximize));
+    send(&mut app, &mut cache, Point::new(4.0, 4.0), &[wheel(-60.0)]);
+    assert!(app.layout_scroll > 0);
+    assert!(!app.menu.state.is_open());
+    let point = pointer(&app, 1, 30.0, 15.0);
+    send(&mut app, &mut cache, point, &[press(Button::Right)]);
+    assert!(app.menu.state.is_open());
+    let _ = app.update(stale);
+    assert!(app.menu.state.is_open_on(&app.windows[1].target()));
+    assert!(app.status.is_empty());
+}
+
+#[test]
+fn a_layout_menu_near_the_bottom_right_can_be_used_with_keys() {
+    use iced::keyboard::key::Named;
+
+    let mut app = layout();
+    let mut cache = Cache::default();
+    app.direction = LayoutDirection::Portrait;
+    app.windows[1].rect.right = 960;
+    app.windows[1].rect.bottom = 640;
+    let bounds = crate::layout::layout_card_rect(&app.windows[1], &app.layout_geo().0);
+    let point = Point::new(
+        bounds.right.min(SIZE.width as i32) as f32 - 2.0,
+        bounds.bottom.min(SIZE.height as i32) as f32 - 2.0,
+    );
+    let target = app.windows[1].target();
+    send(&mut app, &mut cache, point, &[press(Button::Right)]);
+    assert!(app.menu.state.is_open_on(&target));
+    send(&mut app, &mut cache, point, &[key_event(Named::ArrowDown)]);
+    assert_eq!(app.menu.state.menu().highlighted(), Some(MenuItem::Screens));
+    send(&mut app, &mut cache, point, &[key_event(Named::ArrowRight)]);
+    assert_eq!(app.menu.state.menu().depth(), 2);
+    send(&mut app, &mut cache, point, &[key_event(Named::Escape)]);
+    assert_eq!(app.menu.state.menu().depth(), 1);
+    send(&mut app, &mut cache, point, &[key_event(Named::Escape)]);
+    assert!(!app.menu.state.is_open());
+    assert_eq!(app.selected, Some(target.hwnd));
+}
+
+#[test]
+fn layout_menu_retires_after_target_bounds_change() {
+    let mut app = layout();
+    let mut cache = Cache::default();
+    let point = pointer(&app, 1, 8.0, 8.0);
+    send(&mut app, &mut cache, point, &[press(Button::Right)]);
+    assert!(app.menu.state.is_open());
+    let stale = activate(&app, Command::Action(WindowAction::Maximize));
+    let hwnd = app.windows[1].hwnd;
+    let mut rect = app.windows[1].rect;
+    rect.right += 1;
+    let _ = app.sync_window(
+        hwnd,
+        Some(WindowPlacement {
+            rect,
+            monitor: app.screens[0].monitor,
+            state: WindowState::Normal,
+            topmost: false,
+        }),
+    );
+    assert!(!app.menu.state.is_open());
+    let _ = app.update(stale);
+    assert_eq!(app.selected, Some(hwnd));
+    assert!(app.status.is_empty());
+}
+
+#[test]
+#[ignore = "requires a private Windows desktop with disposable fixtures"]
+fn desktop_layout_menu_click_and_stale_target() {
+    let (mut app, [first, second]) = desktop_list();
+    app.view = App::new(&["layout".into()]).view;
+    app.direction = LayoutDirection::Portrait;
+    app.layout_viewport = SIZE;
+    let mut cache = Cache::default();
+    let first_before = win32::window_placement(first).unwrap();
+    let second_before = win32::window_placement(second).unwrap();
+    let point = pointer(&app, 1, 12.0, 12.0);
+    let target = app.windows[1].target();
+
+    send(&mut app, &mut cache, point, &[press(Button::Right)]);
+    assert!(app.menu.state.is_open_on(&target));
+    assert_eq!(win32::window_placement(second), Some(second_before));
+    let center_item = Point::new(point.x + 40.0, point.y + 52.0);
+    let release = iced::Event::Mouse(iced::mouse::Event::ButtonReleased(Button::Left));
+    send(
+        &mut app,
+        &mut cache,
+        center_item,
+        &[press(Button::Left), release],
+    );
+    assert!(!app.menu.state.is_open());
+    assert!(app.drag.is_none());
+    assert_eq!(win32::window_placement(first), Some(first_before));
+    assert_ne!(win32::window_placement(second), Some(second_before));
+
+    let point = pointer(&app, 1, 12.0, 12.0);
+    send(&mut app, &mut cache, point, &[press(Button::Right)]);
+    assert!(app.menu.state.is_open_on(&target));
+    let stale = activate(&app, Command::Action(WindowAction::Maximize));
+    destroy_fixture(second);
+    let _ = app.update(stale);
+    assert!(app.status.contains("失效"));
+    assert_eq!(win32::window_placement(first), Some(first_before));
+    destroy_fixture(first);
+}

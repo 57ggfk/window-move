@@ -1,4 +1,4 @@
-use super::{shortcuts, App, ListMenu, Message};
+use super::{shortcuts, App, Message, ViewMode, WindowMenu};
 use iced::advanced::{
     layout, mouse, overlay, renderer, widget::Tree, Clipboard, Layout, Overlay, Shell, Widget,
 };
@@ -13,6 +13,7 @@ impl App {
             menu: &self.menu,
             composing: self.composing,
             menu_invalidated: false,
+            layout: self.view.mode() == ViewMode::Layout,
         })
     }
 }
@@ -21,9 +22,10 @@ impl App {
 // Route menu keys here so earlier scroll notifications precede the command.
 struct InputLayer<'a> {
     content: Element<'a, Message>,
-    menu: &'a ListMenu,
+    menu: &'a WindowMenu,
     composing: bool,
     menu_invalidated: bool,
+    layout: bool,
 }
 
 impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
@@ -121,6 +123,14 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
         if matches!(event, Event::Window(iced::window::Event::Unfocused)) {
             self.menu_invalidated = true;
         }
+        if self.layout
+            && matches!(
+                event,
+                Event::Window(iced::window::Event::Resized(_) | iced::window::Event::Rescaled(_))
+            )
+        {
+            self.menu_invalidated = true;
+        }
         if let Event::Keyboard(keyboard::Event::KeyPressed {
             key,
             modifiers,
@@ -179,18 +189,24 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
             translation,
         )?;
         if self.menu.state.is_open() {
-            Some(overlay::Element::new(Box::new(RowPanel { panel })))
+            Some(overlay::Element::new(Box::new(MenuPanel {
+                panel,
+                layout: self.layout,
+                invalidated: self.composing || self.menu_invalidated,
+            })))
         } else {
             Some(panel)
         }
     }
 }
 
-struct RowPanel<'a> {
+struct MenuPanel<'a> {
     panel: overlay::Element<'a, Message, Theme, Renderer>,
+    layout: bool,
+    invalidated: bool,
 }
 
-impl Overlay<Message, Theme, Renderer> for RowPanel<'_> {
+impl Overlay<Message, Theme, Renderer> for MenuPanel<'_> {
     fn layout(&mut self, renderer: &Renderer, bounds: Size) -> layout::Node {
         self.panel.as_overlay_mut().layout(renderer, bounds)
     }
@@ -230,6 +246,21 @@ impl Overlay<Message, Theme, Renderer> for RowPanel<'_> {
     ) {
         if matches!(event, Event::Keyboard(keyboard::Event::KeyPressed { .. })) {
             return;
+        }
+        if self.layout {
+            self.invalidated |= shortcuts::composition(event) == Some(true)
+                || matches!(
+                    event,
+                    Event::Window(
+                        iced::window::Event::Unfocused
+                            | iced::window::Event::Resized(_)
+                            | iced::window::Event::Rescaled(_)
+                    )
+                );
+            if self.invalidated && matches!(event, Event::Mouse(_)) {
+                shell.capture_event();
+                return;
+            }
         }
         // Let an outside right press retarget a different card.
         if matches!(
