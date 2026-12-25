@@ -1,43 +1,59 @@
 #requires -Version 7.0
 param(
-  [string]$Zip,
-  [string]$Stage
+  [string]$Zip
 )
 
 $ErrorActionPreference = 'Stop'
-$stage = $Stage
-if (-not $stage) { $stage = Join-Path $env:TEMP "wm-isolated-smoke" }
-if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
-New-Item -ItemType Directory -Path $stage -Force | Out-Null
-Expand-Archive -Path $Zip -DestinationPath $stage -Force
+. "$PSScriptRoot/smoke-window.ps1"
 
-$exe = Join-Path $stage 'window-move.exe'
-if (-not (Test-Path $exe)) { throw "Missing exe in $stage" }
+$stage = Join-Path $env:TEMP ("wm-isolated-smoke-" + [Guid]::NewGuid().ToString('N'))
+$owned = $false
+try {
+  if (-not $Zip) { throw 'Missing -Zip' }
+  New-Item -ItemType Directory -Path $stage -Force | Out-Null
+  $owned = $true
+  Expand-Archive -Path $Zip -DestinationPath $stage -Force
 
-Write-Host "=== 1. list ==="
-$out = & $exe list 2>&1 | Out-String
-if ($LASTEXITCODE -ne 0) { throw "list failed: $out" }
-if ($out -notmatch 'screens: \d+') { throw "list did not report screens" }
-Write-Host "PASS: list (screens/windows enumerated)"
+  $exe = Join-Path $stage 'window-move.exe'
+  if (-not (Test-Path $exe)) { throw "Missing exe in $stage" }
 
-Write-Host "=== 2. default GUI launch + responsive + exit ==="
-$p = Start-Process -FilePath $exe -PassThru
-Start-Sleep -Seconds 4
-$alive = Get-Process -Id $p.Id -ErrorAction SilentlyContinue
-if (-not $alive) { throw "GUI exited early" }
-if ($alive.MainWindowTitle -notlike '*Window Move*') { throw "unexpected title: $($alive.MainWindowTitle)" }
-Write-Host "PASS: default GUI alive, title='$($alive.MainWindowTitle)'"
-Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
-Write-Host "PASS: default GUI exit"
+  Write-Host '=== 1. list ==='
+  $out = & $exe list 2>&1 | Out-String
+  if ($LASTEXITCODE -ne 0) { throw "list failed: $out" }
+  if ($out -notmatch 'screens: \d+') { throw 'list did not report screens' }
+  Write-Host 'PASS: list (screens/windows enumerated)'
 
-Write-Host "=== 3. layout GUI launch + exit ==="
-$p2 = Start-Process -FilePath $exe -ArgumentList 'layout' -PassThru
-Start-Sleep -Seconds 4
-$alive2 = Get-Process -Id $p2.Id -ErrorAction SilentlyContinue
-if (-not $alive2) { throw "layout GUI exited early" }
-Write-Host "PASS: layout GUI alive"
-Stop-Process -Id $p2.Id -Force -ErrorAction SilentlyContinue
-Write-Host "PASS: layout GUI exit"
+  Write-Host '=== 2. default GUI launch + responsive + exit ==='
+  $p = Start-Process -FilePath $exe -PassThru
+  try {
+    $handle = Wait-SmokeWindow $p $managerTitle
+    $alive = Get-Process -Id $p.Id -ErrorAction SilentlyContinue
+    if (-not $alive) { throw 'GUI exited early' }
+    Write-Host "PASS: default GUI alive with title=$managerTitle"
+    Close-SmokeWindow $p $handle $managerTitle
+    if (-not $p.WaitForExit(2000)) { throw 'default GUI did not close on WM_CLOSE' }
+    if ($p.ExitCode -ne 0) { throw "default GUI exited nonzero: $($p.ExitCode)" }
+    Write-Host 'PASS: default GUI closed cleanly (exit=0)'
+  } finally {
+    if (-not $p.HasExited) { $p.Kill() }
+  }
 
-Write-Host "=== SMOKE ISOLATED OK ==="
-Write-Host "stage: $stage"
+  Write-Host '=== 3. layout GUI launch + exit ==='
+  $p2 = Start-Process -FilePath $exe -ArgumentList 'layout' -PassThru
+  try {
+    $handle2 = Wait-SmokeWindow $p2 $managerTitle
+    $alive2 = Get-Process -Id $p2.Id -ErrorAction SilentlyContinue
+    if (-not $alive2) { throw 'layout GUI exited early' }
+    Write-Host 'PASS: layout GUI alive'
+    Close-SmokeWindow $p2 $handle2 $managerTitle
+    if (-not $p2.WaitForExit(2000)) { throw 'layout GUI did not close on WM_CLOSE' }
+    if ($p2.ExitCode -ne 0) { throw "layout GUI exited nonzero: $($p2.ExitCode)" }
+    Write-Host 'PASS: layout GUI closed cleanly (exit=0)'
+  } finally {
+    if (-not $p2.HasExited) { $p2.Kill() }
+  }
+
+  Write-Host '=== SMOKE ISOLATED OK ==='
+} finally {
+  if ($owned) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
+}

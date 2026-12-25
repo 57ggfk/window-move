@@ -1,8 +1,5 @@
 #requires -Version 7.0
 # Portable release-engineering compatibility check (no ISCC required).
-# Verifies installer architecture authorization and bootstrap-PE wiring so the
-# CI path cannot silently ship an x64 bootstrap for an ARM64 payload (Windows
-# 10 ARM has no x64 emulation) or an unauthorized architecture.
 param()
 
 $ErrorActionPreference = 'Stop'
@@ -23,6 +20,37 @@ $arm64Iss = Read-Text 'packaging\window-move-arm64.iss'
 $x64Iss = Read-Text 'packaging\window-move-x64.iss'
 $build = Read-Text 'scripts\release-build.ps1'
 $verify = Read-Text 'scripts\release-verify.ps1'
+
+$isccLib = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'release-iscc.ps1')
+Assert-True ($build -match '& \$IsccPath /DMyAppVersion') 'release-build.ps1 invokes ISCC path string directly'
+Assert-True ($build -match 'Get-IsccVersion -IsccPath \$IsccPath') 'release-build.ps1 verifies exact ISCC 7.1.1 version'
+Assert-True ($build -match '"/DSourceDir=\$sourceDir"') 'release-build.ps1 passes absolute SourceDir'
+Assert-True ($build -match '"/DOutDir=\$out"') 'release-build.ps1 passes absolute OutDir'
+Assert-True ($build -match 'no ISCC path provided') 'release-build.ps1 blocks missing ISCC path'
+Assert-True ($isccLib -notmatch 'Get-Command') 'release-iscc.ps1 never falls back to PATH'
+Assert-True ($build -match '\$isccVersion -ne ''7\.1\.1''') 'release-build.ps1 enforces exact ISCC 7.1.1'
+Assert-True ($build -match 'IsPathFullyQualified\(\$IsccPath\)') 'release-build.ps1 requires fully qualified ISCC path'
+Assert-True ($build -match 'GITHUB_ACTIONS -eq "true" -and \$Installer -eq "skip"') 'release-build.ps1 blocks installer skip in CI'
+Assert-True ($build -match 'missing Inno script') 'release-build.ps1 checks Inno script exists'
+Assert-True ($build.IndexOf('missing Inno script') -lt $build.IndexOf('release-source.ps1')) 'release-build.ps1 checks Inno script before release-source.ps1'
+Assert-True ($build -match 'Test-Path -LiteralPath \$IsccPath -PathType Leaf') 'release-build.ps1 requires ISCC path to be a file'
+Assert-True ($build -match 'IsPathRooted\(\$out\)') 'release-build.ps1 requires absolute OutDir'
+Assert-True ($build -match 'IsPathRooted\(\$sourceDir\)') 'release-build.ps1 requires absolute SourceDir'
+Assert-True ($build -match '\. ./scripts/release-source\.ps1') 'release-source.ps1 is dot-sourced after ISCC validation'
+
+$probeRoot = Join-Path $env:TEMP ("wm-pr9-compat-" + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $probeRoot -Force | Out-Null
+try {
+  $probeDir = Join-Path $probeRoot 'My Tools'
+  New-Item -ItemType Directory -Path $probeDir -Force | Out-Null
+  $probe = Join-Path $probeDir 'ISCC.bat'
+  Set-Content -LiteralPath $probe -Value "@echo off`r`nif '%~1'=='--version' (echo 7.1.1 & exit /b 0)`r`nexit /b 3" -Encoding ASCII
+  . (Join-Path $PSScriptRoot 'release-iscc.ps1')
+  $parsed = Get-IsccVersion -IsccPath $probe
+  Assert-True ($parsed -eq '7.1.1') 'bare 7.1.1 ISCC --version output parses to 7.1.1'
+} finally {
+  Remove-Item -LiteralPath $probeRoot -Recurse -Force -ErrorAction SilentlyContinue
+}
 
 # ARM64 payload: x86 bootstrap, arm64-only authorization, no x64compatible gate.
 Assert-True ($arm64Iss -match '(?m)^\s*SetupArchitecture=x86\s*$') 'arm64.iss pins SetupArchitecture=x86'

@@ -40,6 +40,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Install Rust target
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -48,6 +49,12 @@ jobs:
         uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: ${{ matrix.msvc_arch }}
+      - name: Resolve version
+        shell: pwsh
+        run: |
+          $m = [regex]::Match((Get-Content Cargo.toml -Raw), '(?m)^version = "([^"]+)"')
+          if (-not $m.Success) { throw "Could not read version from Cargo.toml" }
+          "VERSION=$($m.Groups[1].Value)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Install Inno Setup (official, silent)
         # Runs on every PR and dispatch so PRs verify real installers too.
         shell: pwsh
@@ -55,16 +62,31 @@ jobs:
           $url = "https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe"
           $dest = Join-Path $env:TEMP "innosetup.exe"
           Invoke-WebRequest -Uri $url -OutFile $dest -UseBasicParsing
-          Start-Process -FilePath $dest -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/CURRENTUSER" -Wait
+          $expectedSha = "8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0"
+          $actualSha = (Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualSha -ne $expectedSha) {
+            throw "BLOCKED: Inno Setup 7.1.1 SHA256 mismatch expected=$expectedSha actual=$actualSha"
+          }
+          Write-Host "Inno Setup 7.1.1 SHA256 verified: $actualSha"
+          $install = Start-Process -FilePath $dest -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/CURRENTUSER" -Wait -PassThru
+          if ($install.ExitCode -ne 0) {
+            throw "BLOCKED: Inno Setup 7.1.1 installer exited with code $($install.ExitCode)"
+          }
+          Write-Host "Inno Setup 7.1.1 installer exit code: $($install.ExitCode)"
           $iscc = Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 7\ISCC.exe"
           if (-not (Test-Path $iscc)) { throw "ISCC not found at $iscc" }
           Write-Host "ISCC: $iscc"
+          "WM_ISCC=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "WM_ISCC=$iscc"
       - name: Portable compatibility check
         shell: pwsh
         run: ./scripts/release-compat-check.ps1
       - name: Build release (zip + installer)
         shell: pwsh
-        run: ./scripts/release-build.ps1 -Target ${{ matrix.target }}
+        run: ./scripts/release-build.ps1 -Target ${{ matrix.target }} -IsccPath "$env:WM_ISCC"
+      - name: Green GUI smoke (default + layout, isolated temp dir)
+        shell: pwsh
+        run: ./scripts/release-smoke-isolated.ps1 -Zip "target/release-artifacts/${{ matrix.arch }}/window-move-${{ env.VERSION }}-${{ matrix.arch }}.zip"
       - name: Verify artifact (install only on CI runner)
         shell: pwsh
         run: ./scripts/release-verify.ps1 -Arch ${{ matrix.arch }} -CiInstall
@@ -82,6 +104,10 @@ jobs:
     runs-on: windows-latest
     needs: build
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
