@@ -1,0 +1,186 @@
+use crate::model::{Rect, HWND};
+use std::ffi::c_void;
+
+pub(super) type HMONITOR = *mut c_void;
+pub(super) type HDC = *mut c_void;
+
+#[repr(C)]
+pub(super) struct RawRect {
+    pub(super) left: i32,
+    pub(super) top: i32,
+    pub(super) right: i32,
+    pub(super) bottom: i32,
+}
+
+#[repr(C)]
+pub(super) struct MonitorInfo {
+    pub(super) cb_size: u32,
+    pub(super) monitor_rect: RawRect,
+    pub(super) work_rect: RawRect,
+    pub(super) flags: u32,
+}
+
+#[link(name = "user32")]
+extern "system" {
+    pub(super) fn EnumDisplayMonitors(
+        dc: HDC,
+        clip: *const RawRect,
+        callback: Option<unsafe extern "system" fn(HMONITOR, HDC, *mut RawRect, isize) -> i32>,
+        data: isize,
+    ) -> i32;
+    pub(super) fn GetMonitorInfoW(monitor: HMONITOR, info: *mut MonitorInfo) -> i32;
+    pub(super) fn EnumWindows(
+        callback: Option<unsafe extern "system" fn(HWND, isize) -> i32>,
+        data: isize,
+    ) -> i32;
+    pub(super) fn IsWindowVisible(hwnd: HWND) -> i32;
+    pub(super) fn GetWindowTextLengthW(hwnd: HWND) -> i32;
+    pub(super) fn GetWindowTextW(hwnd: HWND, text: *mut u16, max: i32) -> i32;
+    pub(super) fn GetWindowRect(hwnd: HWND, rect: *mut RawRect) -> i32;
+    pub(super) fn MonitorFromWindow(hwnd: HWND, flags: u32) -> HMONITOR;
+    pub(super) fn GetWindowThreadProcessId(hwnd: HWND, pid: *mut u32) -> u32;
+    pub(super) fn IsIconic(hwnd: HWND) -> i32;
+    pub(super) fn IsZoomed(hwnd: HWND) -> i32;
+    pub(super) fn IsWindow(hwnd: HWND) -> i32;
+    pub(super) fn SetWindowPos(
+        hwnd: HWND,
+        after: HWND,
+        x: i32,
+        y: i32,
+        cx: i32,
+        cy: i32,
+        flags: u32,
+    ) -> i32;
+    pub(super) fn ShowWindow(hwnd: HWND, command: i32) -> i32;
+    pub(super) fn PostMessageW(hwnd: HWND, message: u32, wparam: usize, lparam: isize) -> i32;
+    pub(super) fn GetWindowLongPtrW(hwnd: HWND, index: i32) -> isize;
+    pub(super) fn SetForegroundWindow(hwnd: HWND) -> i32;
+    pub(super) fn GetForegroundWindow() -> HWND;
+    pub(super) fn GetActiveWindow() -> HWND;
+    pub(super) fn GetFocus() -> HWND;
+    pub(super) fn PrintWindow(hwnd: HWND, hdc: *mut c_void, flags: u32) -> i32;
+    pub(super) fn GetSystemMetrics(index: i32) -> i32;
+    pub(super) fn LoadImageW(
+        instance: usize,
+        name: *const u16,
+        kind: u32,
+        width: i32,
+        height: i32,
+        flags: u32,
+    ) -> usize;
+    pub(super) fn SendMessageW(hwnd: HWND, message: u32, wparam: usize, lparam: isize) -> isize;
+    pub(super) fn SendMessageTimeoutW(
+        hwnd: HWND,
+        message: u32,
+        wparam: usize,
+        lparam: isize,
+        flags: u32,
+        timeout: u32,
+        result: *mut usize,
+    ) -> isize;
+    #[cfg_attr(target_pointer_width = "32", link_name = "GetClassLongW")]
+    pub(super) fn GetClassLongPtrW(hwnd: HWND, index: i32) -> usize;
+    pub(super) fn DrawIconEx(
+        dc: HDC,
+        left: i32,
+        top: i32,
+        icon: usize,
+        width: i32,
+        height: i32,
+        step: u32,
+        brush: *mut c_void,
+        flags: u32,
+    ) -> i32;
+    pub(super) fn DestroyIcon(icon: usize) -> i32;
+}
+
+#[link(name = "shell32")]
+extern "system" {
+    pub(super) fn ExtractIconExW(
+        path: *const u16,
+        index: i32,
+        large: *mut usize,
+        small: *mut usize,
+        count: u32,
+    ) -> u32;
+}
+
+#[link(name = "gdi32")]
+extern "system" {
+    pub(super) fn CreateCompatibleDC(dc: HDC) -> HDC;
+    pub(super) fn CreateDIBSection(
+        dc: HDC,
+        info: *const BitmapInfoHeader,
+        usage: u32,
+        bits: *mut *mut u8,
+        section: *mut c_void,
+        offset: u32,
+    ) -> *mut c_void;
+    pub(super) fn SelectObject(dc: HDC, object: *mut c_void) -> *mut c_void;
+    pub(super) fn DeleteObject(object: *mut c_void) -> i32;
+    pub(super) fn DeleteDC(dc: HDC) -> i32;
+    pub(super) fn GetStockObject(index: i32) -> *mut c_void;
+    pub(super) fn GdiFlush() -> i32;
+    pub(super) fn SetStretchBltMode(dc: HDC, mode: i32) -> i32;
+    pub(super) fn SetBrushOrgEx(dc: HDC, left: i32, top: i32, previous: *mut c_void) -> i32;
+    pub(super) fn StretchBlt(
+        target: HDC,
+        left: i32,
+        top: i32,
+        width: i32,
+        height: i32,
+        source: HDC,
+        source_left: i32,
+        source_top: i32,
+        source_width: i32,
+        source_height: i32,
+        operation: u32,
+    ) -> i32;
+}
+
+#[repr(C)]
+pub(super) struct BitmapInfoHeader {
+    pub(super) size: u32,
+    pub(super) width: i32,
+    pub(super) height: i32,
+    pub(super) planes: u16,
+    pub(super) bit_count: u16,
+    pub(super) compression: u32,
+    pub(super) size_image: u32,
+    pub(super) x_pels_per_meter: i32,
+    pub(super) y_pels_per_meter: i32,
+    pub(super) clr_used: u32,
+    pub(super) clr_important: u32,
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    pub(super) fn AttachConsole(process_id: u32) -> i32;
+    pub(super) fn GetModuleHandleW(name: *const u16) -> usize;
+    pub(super) fn GetProcAddress(module: usize, name: *const std::ffi::c_char) -> *const c_void;
+    pub(super) fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+    pub(super) fn CloseHandle(handle: *mut c_void) -> i32;
+    pub(super) fn QueryFullProcessImageNameW(
+        process: *mut c_void,
+        flags: u32,
+        name: *mut u16,
+        size: *mut u32,
+    ) -> i32;
+}
+
+#[link(name = "shcore")]
+extern "system" {
+    pub(super) fn GetDpiForMonitor(monitor: HMONITOR, kind: i32, x: *mut u32, y: *mut u32) -> i32;
+}
+
+pub(super) const GWL_EXSTYLE: i32 = -20;
+pub(super) const WS_EX_TOPMOST: isize = 0x00000008;
+
+pub(super) fn raw_to_rect(r: RawRect) -> Rect {
+    Rect {
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+    }
+}

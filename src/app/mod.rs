@@ -1,0 +1,175 @@
+mod canvas;
+mod commands;
+mod drag;
+mod input;
+mod list;
+mod menu;
+mod preview;
+mod shortcuts;
+mod tracking;
+mod update;
+mod view;
+
+#[cfg(test)]
+mod interaction_tests;
+#[cfg(test)]
+mod menu_tests;
+#[cfg(test)]
+mod shortcut_tests;
+#[cfg(test)]
+mod view_tests;
+
+use crate::layout::LayoutDirection;
+use crate::model::{Screen, WindowInfo, WindowPlacement, WindowTarget};
+use commands::Command;
+use drag::Drag;
+use iced::Size;
+use iced_cube::{context_menu, toggle_group};
+use menu::{ListMenu, MenuItem};
+use preview::{Preview, PreviewCache};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ViewMode {
+    List,
+    Layout,
+}
+
+struct ViewSelector {
+    group: toggle_group::State<ViewMode>,
+}
+
+impl Default for ViewSelector {
+    fn default() -> Self {
+        Self {
+            group: toggle_group::State::single([
+                toggle_group::item(ViewMode::List, "列表视图"),
+                toggle_group::item(ViewMode::Layout, "布局视图"),
+            ])
+            .required(true),
+        }
+    }
+}
+
+impl ViewSelector {
+    fn mode(&self) -> ViewMode {
+        self.group.selected_one().expect("a view is required")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum ThumbnailMode {
+    #[default]
+    Large,
+    Small,
+    Compact,
+}
+
+#[derive(Debug, Clone)]
+enum Message {
+    Shortcut(shortcuts::Shortcut),
+    Composing(bool),
+    Blur,
+    SearchSubmitted,
+    Refresh,
+    ViewChanged(toggle_group::Event<ViewMode>),
+    Direction(LayoutDirection),
+    ThumbnailMode(ThumbnailMode),
+    Query(String),
+    Select(usize),
+    RightClick(usize),
+    ListScrolled(f32),
+    LayoutScroll(i32),
+    LayoutResized(iced::Size),
+    DisplayScale(f32),
+    DragStart(usize, f32, f32, f32, f32),
+    DragMove(f32, f32, f32, f32),
+    DragEnd,
+    Menu(u64, context_menu::Event<MenuItem, WindowTarget>),
+    Run(WindowTarget, Command),
+    ToggleManagerTopmost,
+    WindowId(Option<iced::window::Id>),
+    WindowSettled(usize, Option<WindowPlacement>),
+    PreviewReady(usize, u64, Preview),
+}
+
+#[derive(Default)]
+struct App {
+    composing: bool,
+    screens: Vec<Screen>,
+    windows: Vec<WindowInfo>,
+    view: ViewSelector,
+    menu: ListMenu,
+    selected: Option<usize>,
+    drag: Option<Drag>,
+    thumb: ThumbnailMode,
+    direction: LayoutDirection,
+    query: String,
+    status: String,
+    layout_viewport: Size,
+    display_scale: f32,
+    list_scroll_y: f32,
+    layout_scroll: i32,
+    manager_topmost: bool,
+    manager_window_id: Option<iced::window::Id>,
+    previews: PreviewCache,
+}
+
+impl App {
+    fn new(args: &[String]) -> Self {
+        let mut app = Self {
+            display_scale: 1.0,
+            manager_topmost: true,
+            ..Self::default()
+        };
+        if args.iter().any(|arg| arg == "layout") {
+            app.view
+                .group
+                .update(toggle_group::Event::Toggle(ViewMode::Layout));
+        }
+        app
+    }
+
+    fn selected_window(&self) -> Option<&WindowInfo> {
+        self.selected
+            .and_then(|sel| self.windows.iter().find(|w| w.hwnd == sel))
+    }
+}
+
+pub(crate) fn run(args: Vec<String>) -> iced::Result {
+    iced::application(
+        move || {
+            let mut app = App::new(&args);
+            app.refresh();
+            let task = iced::Task::batch([
+                iced::window::latest().map(Message::WindowId),
+                app.capture_previews(),
+            ]);
+            (app, task)
+        },
+        App::update,
+        App::view,
+    )
+    .window(iced::window::Settings {
+        min_size: Some(Size::new(480.0, 320.0)),
+        ..Default::default()
+    })
+    .centered()
+    .subscription(|app| {
+        let handles: Vec<_> = app.windows.iter().map(|win| win.hwnd).collect();
+        let display = iced::event::listen_with(|event, _, _| match event {
+            iced::Event::Window(iced::window::Event::Rescaled(scale)) => {
+                Some(Message::DisplayScale(scale))
+            }
+            _ => None,
+        });
+        iced::Subscription::batch([
+            display,
+            shortcuts::subscription(app.menu.state.is_open()),
+            iced::Subscription::run_with(handles, |handles| tracking::watch_windows(handles)),
+        ])
+    })
+    .window_size(iced::Size::new(1080.0, 760.0))
+    .title("window-move · Window Move")
+    .level(iced::window::Level::AlwaysOnTop)
+    .run()
+}

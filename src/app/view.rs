@@ -1,0 +1,128 @@
+use super::commands::{Command, ACTIONS};
+use super::{shortcuts, App, Message, ThumbnailMode, ViewMode};
+use crate::layout::LayoutDirection;
+use iced::widget::{button, column, container, row, scrollable, text, text_input};
+use iced::{Alignment, Element, Length};
+use iced_cube::toggle_group::{self, toggle_group};
+
+/// Truncate a title so it fits within `max_chars` display columns.
+pub(super) fn truncate_title(title: &str, max_chars: usize) -> String {
+    if title.chars().count() <= max_chars {
+        return title.to_string();
+    }
+    let mut out = String::new();
+    for ch in title.chars().take(max_chars.saturating_sub(3)) {
+        out.push(ch);
+    }
+    out.push_str("...");
+    out
+}
+
+impl App {
+    pub(super) fn view(&self) -> Element<'_, Message> {
+        let toolbar = self.toolbar();
+        let main: Element<'_, Message> = match self.view.mode() {
+            ViewMode::List => self.list_view().into(),
+            ViewMode::Layout => self.layout_view().into(),
+        };
+        let content: Element<'_, Message> = row![main, self.side_panel()]
+            .spacing(8)
+            .width(Length::Fill)
+            .into();
+        let status = if self.status.is_empty() {
+            text(format!(
+                "{} 屏幕 · {} 窗口",
+                self.screens.len(),
+                self.windows.len()
+            ))
+        } else {
+            text(&self.status)
+        };
+        let status_bar = container(status).padding(6).width(Length::Fill);
+        let view = column![toolbar, content, status_bar].padding(8).spacing(6);
+        self.route_input(view.into())
+    }
+
+    fn side_panel(&self) -> Element<'_, Message> {
+        let Some(win) = self.selected_window() else {
+            return container(
+                column![
+                    text("窗口操作").size(16),
+                    text("未选中窗口").size(12),
+                    text("点击列表或布局中的窗口卡片").size(11),
+                ]
+                .spacing(6),
+            )
+            .padding(10)
+            .width(220)
+            .height(Length::Fill)
+            .style(container::rounded_box)
+            .into();
+        };
+        let mut menu = column![
+            text("窗口操作").size(16),
+            text(truncate_title(&win.title, 30)).size(13),
+            text(&win.program).size(12),
+        ]
+        .spacing(4);
+        let target = win.target();
+        for i in 0..self.screens.len() {
+            menu = menu.push(
+                button(text(format!("移动到屏幕 {}", i + 1)))
+                    .on_press(Message::Run(target, Command::MoveToScreen(i)))
+                    .width(Length::Fill),
+            );
+        }
+        for (label, command) in ACTIONS {
+            menu = menu.push(button(label).on_press(Message::Run(target, command)));
+        }
+        container(scrollable(menu))
+            .padding(10)
+            .width(220)
+            .height(Length::Fill)
+            .style(container::rounded_box)
+            .into()
+    }
+
+    pub(super) fn toolbar(&self) -> Element<'_, Message> {
+        let view_switch = toggle_group(&self.view.group)
+            .variant(toggle_group::Variant::Outline)
+            .on_event(Message::ViewChanged);
+        let tool = match self.view.mode() {
+            ViewMode::List => {
+                let (label, next) = match self.thumb {
+                    ThumbnailMode::Large => ("大缩略图", ThumbnailMode::Small),
+                    ThumbnailMode::Small => ("小缩略图", ThumbnailMode::Compact),
+                    ThumbnailMode::Compact => ("紧凑", ThumbnailMode::Large),
+                };
+                button(label).on_press(Message::ThumbnailMode(next))
+            }
+            ViewMode::Layout => {
+                let (label, next) = match self.direction {
+                    LayoutDirection::Auto => ("自动", LayoutDirection::Portrait),
+                    LayoutDirection::Portrait => ("竖向", LayoutDirection::Auto),
+                };
+                button(label).on_press(Message::Direction(next))
+            }
+        };
+        let search = text_input("检索窗口...", &self.query)
+            .id(shortcuts::SEARCH)
+            .on_submit(Message::SearchSubmitted)
+            .on_input(Message::Query)
+            .padding(4)
+            .width(180);
+        row![
+            view_switch,
+            tool,
+            search,
+            iced::widget::toggler(self.manager_topmost)
+                .label("本工具置顶")
+                .on_toggle(|_| Message::ToggleManagerTopmost),
+            button("刷新").on_press(Message::Refresh),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .wrap()
+        .into()
+    }
+}

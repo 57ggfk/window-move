@@ -1,4 +1,5 @@
 use super::*;
+use iced::Point;
 
 #[test]
 fn startup_selects_exactly_one_view() {
@@ -34,7 +35,7 @@ fn switching_preserves_search_and_selection_and_skips_repeated_previews() {
         let _ = app.update(Message::ViewChanged(toggle_group::Event::Toggle(mode)));
         assert_eq!(app.view.group.selected(), [mode]);
         assert_eq!(app.view.mode(), mode);
-        assert_eq!(app.preview_generation, generation);
+        assert_eq!(app.previews.generation, generation);
         assert_eq!(app.query, "测试窗口");
         assert_eq!(app.selected, Some(42));
     }
@@ -84,7 +85,7 @@ fn toolbar_clicks_switch_views_and_only_offer_the_active_tool() {
     click(&mut app, 0, 0.75);
     assert_eq!(app.view.mode(), ViewMode::Layout);
     click(&mut app, 1, 0.5);
-    assert_eq!(app.direction, Direction::Portrait);
+    assert_eq!(app.direction, LayoutDirection::Portrait);
     click(&mut app, 0, 0.25);
     assert_eq!(app.view.mode(), ViewMode::List);
     assert_eq!(app.thumb, ThumbnailMode::Small);

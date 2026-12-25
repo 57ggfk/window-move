@@ -1,4 +1,6 @@
-use super::*;
+use super::{App, Command, Message, ViewMode};
+use crate::model::{WindowAction, WindowInfo, WindowTarget};
+use crate::search::window_matches_query;
 use iced::advanced::{
     input_method,
     widget::{
@@ -9,6 +11,7 @@ use iced::advanced::{
 };
 use iced::keyboard::{self, key::Named, Key, Modifiers};
 use iced::{event::Status, Event, Vector};
+use iced::{Rectangle, Task};
 
 pub(super) const SEARCH: &str = "window-search";
 pub(super) const LIST: &str = "window-results";

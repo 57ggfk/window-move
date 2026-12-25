@@ -1,7 +1,8 @@
 use super::*;
+use crate::model::{Rect, WindowState};
+use crate::win32::{self, enumerate_screens, enumerate_windows};
 use iced::keyboard::{key::Named, Key, Modifiers};
 use shortcuts::{reveal_offset, shortcut, Shortcut};
-use win32::WindowState;
 
 fn sample() -> App {
     let windows = [(1, 0, "hit"), (2, 1, "hit"), (3, 0, "hit"), (4, 1, "other")]

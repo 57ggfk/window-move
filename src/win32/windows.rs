@@ -1,0 +1,135 @@
+use super::ffi::{
+    raw_to_rect, CloseHandle, EnumWindows, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed,
+    MonitorFromWindow, OpenProcess, QueryFullProcessImageNameW, RawRect, GWL_EXSTYLE,
+    WS_EX_TOPMOST,
+};
+use crate::model::{Screen, WindowInfo, WindowPlacement, WindowState, WindowTarget, HWND};
+use std::ffi::OsString;
+use std::mem;
+use std::os::windows::ffi::OsStringExt;
+use std::path::PathBuf;
+
+pub fn is_current(target: WindowTarget) -> bool {
+    unsafe { IsWindowVisible(target.hwnd) != 0 && window_pid(target.hwnd) == Some(target.pid) }
+}
+
+pub(super) unsafe fn window_title(hwnd: HWND) -> String {
+    let len = GetWindowTextLengthW(hwnd).max(0) as usize;
+    let mut buf = vec![0u16; len + 1];
+    let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+    if n <= 0 {
+        String::new()
+    } else {
+        OsString::from_wide(&buf[..n as usize])
+            .to_string_lossy()
+            .into_owned()
+    }
+}
+
+pub(super) fn window_pid(hwnd: HWND) -> Option<u32> {
+    let mut pid = 0;
+    let thread = unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+    (thread != 0 && pid != 0).then_some(pid)
+}
+
+pub(super) unsafe fn process_path(pid: u32) -> Option<Vec<u16>> {
+    let process = OpenProcess(0x1000, 0, pid);
+    if process.is_null() {
+        return None;
+    }
+    let mut path = vec![0u16; 32768];
+    let mut size = path.len() as u32;
+    let ok = QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &mut size);
+    CloseHandle(process);
+    if ok == 0 || size == 0 || size as usize >= path.len() {
+        return None;
+    }
+    path.truncate(size as usize);
+    Some(path)
+}
+
+pub fn window_placement(hwnd: HWND) -> Option<WindowPlacement> {
+    unsafe {
+        let mut rect: RawRect = mem::zeroed();
+        if IsWindowVisible(hwnd) == 0 || GetWindowRect(hwnd, &mut rect) == 0 {
+            return None;
+        }
+        let state = if IsIconic(hwnd) != 0 {
+            WindowState::Minimized
+        } else if IsZoomed(hwnd) != 0 {
+            WindowState::Maximized
+        } else {
+            WindowState::Normal
+        };
+        Some(WindowPlacement {
+            rect: raw_to_rect(rect),
+            monitor: MonitorFromWindow(hwnd, 2) as usize,
+            state,
+            topmost: GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST != 0,
+        })
+    }
+}
+
+unsafe extern "system" fn window_cb(hwnd: HWND, data: isize) -> i32 {
+    let ctx = &mut *(data as *mut (Vec<Screen>, HWND, Vec<WindowInfo>));
+    if hwnd == ctx.1 || GetWindowTextLengthW(hwnd) <= 0 {
+        return 1;
+    }
+    let Some(pid) = window_pid(hwnd) else {
+        return 1;
+    };
+    let Some(placement) = window_placement(hwnd) else {
+        return 1;
+    };
+    let title = window_title(hwnd);
+    if title.is_empty() || placement.rect.width() <= 1 || placement.rect.height() <= 1 {
+        return 1;
+    }
+    let program = if let Some(path) = process_path(pid) {
+        PathBuf::from(OsString::from_wide(&path))
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    } else {
+        String::from("Unknown")
+    };
+    // Exclude common shell surfaces and tooltips which otherwise clutter the overview.
+    let lower = title.to_lowercase();
+    if lower.starts_with("window move")
+        || lower.starts_with("window-move")
+        || lower.starts_with("window_move")
+        || [
+            "program manager",
+            "start",
+            "search",
+            "notification center",
+            "tooltip",
+        ]
+        .iter()
+        .any(|s| lower == *s)
+    {
+        return 1;
+    }
+    ctx.2.push(WindowInfo {
+        hwnd,
+        pid,
+        title,
+        program,
+        screen: placement.screen_index(&ctx.0),
+        rect: placement.rect,
+        state: placement.state,
+        topmost: placement.topmost,
+    });
+    1
+}
+
+/// Enumerate visible top-level windows, excluding `exclude` (the manager itself).
+pub fn enumerate_windows(exclude: HWND, screens: &[Screen]) -> Vec<WindowInfo> {
+    let mut ctx: (Vec<Screen>, HWND, Vec<WindowInfo>) = (screens.to_vec(), exclude, Vec::new());
+    unsafe {
+        EnumWindows(Some(window_cb), &mut ctx as *mut _ as isize);
+    }
+    ctx.2
+}

@@ -64,8 +64,19 @@ pwsh -NoProfile -File ./scripts/smoke-full.ps1
 - `EnumWindows` 枚举顶层窗口，过滤不可见/无标题/零尺寸
 - `EnumDisplayMonitors` + `GetMonitorInfoW` 获取屏幕矩形/主屏/DPI
 - `SetWindowPos` 以还原后的窗口尺寸移动窗口
-- `src/win32.rs`：枚举/移动/操作核心，GUI 与 CLI 共用
-- `src/main.rs`：iced 应用（列表视图 + 布局视图）
+
+## 代码结构
+
+保持单个 Cargo 包和一个可执行文件。[入口](src/main.rs) 只分发命令行和图形界面。
+
+| 职责 | 入口与边界 |
+| --- | --- |
+| CLI | [cli.rs](src/cli.rs) 解析命令并调用共享窗口操作，不启动 GUI |
+| 共享数据与计算 | [model.rs](src/model.rs) 定义窗口和屏幕；[layout.rs](src/layout.rs) 负责坐标映射、滚动、绘制次序和命中；[search.rs](src/search.rs) 实现检索。均不调用 Win32 或依赖 iced |
+| 应用状态 | [app/mod.rs](src/app/mod.rs) 定义状态、消息和启动订阅；[update.rs](src/app/update.rs) 分发消息；[commands.rs](src/app/commands.rs) 为侧栏、菜单和快捷键统一核实目标并执行命令 |
+| 视图与交互 | [view.rs](src/app/view.rs) 组合工具栏与侧栏；[list.rs](src/app/list.rs) 和 [canvas.rs](src/app/canvas.rs) 绘制列表和布局；[drag.rs](src/app/drag.rs) 处理拖动；[menu.rs](src/app/menu.rs)、[input.rs](src/app/input.rs) 和 [shortcuts.rs](src/app/shortcuts.rs) 分管菜单、事件路由和快捷键 |
+| 窗口变化与预览 | [tracking.rs](src/app/tracking.rs) 观察并同步已有窗口；[preview.rs](src/app/preview.rs) 异步请求缩略图、缓存并拒绝过期结果。绘制代码不抓图 |
+| Windows 平台层 | [win32.rs](src/win32.rs) 向 CLI 与 GUI 提供统一接口；[win32/](src/win32/) 内部分离原生绑定、屏幕和窗口枚举、窗口操作、管理器图标与 GDI 抓图 |
 
 ## 说明
 

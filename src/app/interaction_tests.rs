@@ -1,5 +1,9 @@
+use super::canvas::LayoutCanvasState;
 use super::*;
-use win32::WindowState;
+use crate::layout::layout_card_rect;
+use crate::model::{Rect, WindowAction, WindowState};
+use crate::win32::{self, apply_window_action, enumerate_screens, enumerate_windows, move_window};
+use iced::{Point, Rectangle};
 
 fn layout() -> App {
     App {
@@ -56,7 +60,7 @@ fn click_and_jitter_never_request_a_move() {
         let _ = app.update(Message::DragEnd);
         assert_eq!(app.selected, Some(0));
         assert_eq!(app.windows, before);
-        assert!(app.preview_requests.is_empty());
+        assert!(app.previews.requests.is_empty());
     }
 }
 
@@ -87,12 +91,12 @@ fn drag_at_four_keeps_grab_through_scroll_and_return_to_origin() {
                 })
             },
         );
-        assert!(app.preview_requests.is_empty());
+        assert!(app.previews.requests.is_empty());
     }
     assert_eq!(requests, [(0, -796, -104), (0, -800, -100)]);
     let _ = app.update(Message::DragEnd);
     assert_eq!(app.status, "已移动到 (-800, -100)");
-    assert!(app.preview_requests.contains_key(&0));
+    assert!(app.previews.requests.contains_key(&0));
 }
 
 #[test]

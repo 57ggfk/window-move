@@ -1,0 +1,344 @@
+use super::preview::{pending_preview, Preview};
+use super::{App, Drag, Message};
+use crate::layout::{
+    hit_test, layout_card_rect, layout_dim_alpha, layout_draw_order, scrolled_layout, LayoutAxis,
+    LayoutDirection, LayoutGeometry,
+};
+use crate::model::{Rect, Screen, WindowInfo};
+use iced::widget::{canvas, image};
+use iced::{Element, Length, Point, Rectangle, Size};
+use std::collections::HashMap;
+
+impl App {
+    pub(super) fn layout_geo(&self) -> (LayoutGeometry, i32) {
+        let (geo, clamped, _) = scrolled_layout(
+            &self.screens,
+            self.direction,
+            self.layout_scroll,
+            self.layout_viewport.width,
+            self.layout_viewport.height,
+        );
+        (geo, clamped)
+    }
+
+    pub(super) fn layout_max_scroll(&self) -> i32 {
+        scrolled_layout(
+            &self.screens,
+            self.direction,
+            self.layout_scroll,
+            self.layout_viewport.width,
+            self.layout_viewport.height,
+        )
+        .2
+    }
+
+    pub(super) fn layout_view(&self) -> Element<'_, Message> {
+        canvas(self.layout_canvas())
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    }
+
+    pub(super) fn layout_canvas(&self) -> LayoutCanvas {
+        LayoutCanvas {
+            screens: self.screens.clone(),
+            windows: self.windows.clone(),
+            selected: self.selected,
+            query: self.query.clone(),
+            direction: self.direction,
+            previews: self.previews.frames.clone(),
+            preview_revision: self.previews.revision,
+            scroll: self.layout_scroll,
+            viewport: self.layout_viewport,
+            drag: self.drag.clone(),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct LayoutCanvas {
+    screens: Vec<Screen>,
+    windows: Vec<WindowInfo>,
+    selected: Option<usize>,
+    query: String,
+    direction: LayoutDirection,
+    previews: HashMap<usize, Preview>,
+    preview_revision: u64,
+    scroll: i32,
+    viewport: Size,
+    drag: Option<Drag>,
+}
+
+impl canvas::Program<Message> for LayoutCanvas {
+    type State = LayoutCanvasState;
+
+    fn update(
+        &self,
+        _state: &mut Self::State,
+        event: &iced::Event,
+        bounds: Rectangle,
+        cursor: iced::mouse::Cursor,
+    ) -> Option<canvas::Action<Message>> {
+        if (bounds.width, bounds.height) != (self.viewport.width, self.viewport.height) {
+            return Some(canvas::Action::publish(Message::LayoutResized(
+                bounds.size(),
+            )));
+        }
+        let local = |p: Point| Point::new(p.x - bounds.x, p.y - bounds.y);
+        match event {
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(button)) => {
+                if let Some(pos) = cursor.position().map(local) {
+                    if let Some(hwnd) = self.hit(pos.x, pos.y, bounds) {
+                        let msg = match button {
+                            iced::mouse::Button::Right => Message::RightClick(hwnd),
+                            _ => {
+                                Message::DragStart(hwnd, pos.x, pos.y, bounds.width, bounds.height)
+                            }
+                        };
+                        return Some(canvas::Action::publish(msg).and_capture());
+                    }
+                }
+            }
+            iced::Event::Mouse(iced::mouse::Event::CursorMoved { .. }) => {
+                if self.drag.is_some() {
+                    if let Some(pos) = cursor.position().map(local) {
+                        return Some(
+                            canvas::Action::publish(Message::DragMove(
+                                pos.x,
+                                pos.y,
+                                bounds.width,
+                                bounds.height,
+                            ))
+                            .and_capture(),
+                        );
+                    }
+                }
+            }
+            iced::Event::Mouse(iced::mouse::Event::ButtonReleased(_)) => {
+                if self.drag.is_some() {
+                    return Some(canvas::Action::publish(Message::DragEnd).and_capture());
+                }
+            }
+            iced::Event::Mouse(iced::mouse::Event::WheelScrolled { delta }) => {
+                let dy = match delta {
+                    iced::mouse::ScrollDelta::Lines { y, .. } => *y * 60.0,
+                    iced::mouse::ScrollDelta::Pixels { y, .. } => *y,
+                };
+                if dy.abs() >= 1.0 {
+                    return Some(
+                        canvas::Action::publish(Message::LayoutScroll((-dy).round() as i32))
+                            .and_capture(),
+                    );
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn draw(
+        &self,
+        state: &Self::State,
+        renderer: &iced::Renderer,
+        _theme: &iced::Theme,
+        bounds: Rectangle,
+        cursor: iced::mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let (geo, clamped_scroll, max_scroll) = scrolled_layout(
+            &self.screens,
+            self.direction,
+            self.scroll,
+            bounds.width,
+            bounds.height,
+        );
+        let version = self.cache_key(bounds, geo.axis, clamped_scroll);
+        let mut version_cell = state.version.borrow_mut();
+        let needs_rebuild = version_cell.as_ref() != Some(&version);
+        if needs_rebuild {
+            state.cache.clear();
+            *version_cell = Some(version);
+        }
+        let draw = |frame: &mut canvas::Frame| {
+            for s in &self.screens {
+                let idx = self
+                    .screens
+                    .iter()
+                    .position(|x| x.monitor == s.monitor)
+                    .unwrap_or(0);
+                let rect = geo.screen_rects.get(idx).copied().unwrap_or_default();
+                let size = Size::new(
+                    (rect.right - rect.left) as f32,
+                    (rect.bottom - rect.top) as f32,
+                );
+                frame.fill_rectangle(
+                    Point::new(rect.left as f32, rect.top as f32),
+                    size,
+                    iced::Color::from_rgb(0.93, 0.95, 0.97),
+                );
+                frame.stroke_rectangle(
+                    Point::new(rect.left as f32, rect.top as f32),
+                    size,
+                    canvas::Stroke::default()
+                        .with_color(iced::Color::from_rgb(0.5, 0.6, 0.75))
+                        .with_width(1.5),
+                );
+                let label = self.screen_label(s);
+                frame.fill_text(iced::widget::canvas::Text {
+                    content: label,
+                    position: Point::new(rect.left as f32 + 4.0, rect.top as f32 + 2.0),
+                    size: iced::Pixels(13.0),
+                    color: iced::Color::from_rgb(0.25, 0.3, 0.4),
+                    ..Default::default()
+                });
+            }
+            for win in self.draw_order() {
+                let card = layout_card_rect(win, &geo);
+                if card.width() <= 0 || card.height() <= 0 {
+                    continue;
+                }
+                let alpha = layout_dim_alpha(win, &self.query) as f32 / 255.0;
+                let is_selected = self.selected == Some(win.hwnd);
+                let is_dragging = self
+                    .drag
+                    .as_ref()
+                    .is_some_and(|d| d.hwnd == win.hwnd && d.moved);
+                let fill = if is_selected {
+                    iced::Color::from_rgba(0.45, 0.68, 0.95, (0.32 * alpha).min(1.0))
+                } else {
+                    iced::Color::from_rgba(0.98, 0.99, 1.0, (0.85 * alpha).min(1.0))
+                };
+                let top_left = Point::new(card.left as f32, card.top as f32);
+                let size = Size::new(card.width() as f32, card.height() as f32);
+                frame.fill_rectangle(top_left, size, fill);
+                let handle = self
+                    .previews
+                    .get(&win.hwnd)
+                    .map(|preview| &preview.layout)
+                    .unwrap_or_else(|| pending_preview());
+                let available =
+                    Size::new((size.width - 2.0).max(1.0), (size.height - 2.0).max(1.0));
+                let fitted = match handle {
+                    image::Handle::Rgba { width, height, .. } => iced::ContentFit::Contain
+                        .fit(Size::new(*width as f32, *height as f32), available),
+                    _ => available,
+                };
+                let origin = Point::new(
+                    top_left.x + (size.width - fitted.width) / 2.0,
+                    top_left.y + (size.height - fitted.height) / 2.0,
+                );
+                frame.draw_image(
+                    Rectangle::new(origin, fitted),
+                    canvas::Image::new(handle).opacity(alpha),
+                );
+                let (stroke_color, stroke_width) = if is_dragging {
+                    (iced::Color::from_rgb(0.15, 0.42, 0.90), 2.5)
+                } else if is_selected {
+                    (iced::Color::from_rgb(0.12, 0.38, 0.88), 2.0)
+                } else {
+                    (iced::Color::from_rgb(0.40, 0.50, 0.65), 1.0)
+                };
+                frame.stroke_rectangle(
+                    top_left,
+                    size,
+                    canvas::Stroke::default()
+                        .with_color(stroke_color)
+                        .with_width(stroke_width),
+                );
+            }
+            if max_scroll > 0 {
+                let track_x = bounds.width - 10.0;
+                let track_h = bounds.height;
+                frame.fill_rectangle(
+                    Point::new(track_x, 0.0),
+                    Size::new(6.0, track_h),
+                    iced::Color::from_rgba(0.2, 0.25, 0.35, 0.12),
+                );
+                let content_h = track_h + max_scroll as f32;
+                let thumb_h = (track_h * track_h / content_h).clamp(30.0, track_h);
+                let thumb_y = (track_h - thumb_h) * (clamped_scroll as f32 / max_scroll as f32);
+                frame.fill_rectangle(
+                    Point::new(track_x, thumb_y),
+                    Size::new(6.0, thumb_h),
+                    iced::Color::from_rgba(0.30, 0.40, 0.55, 0.75),
+                );
+            }
+        };
+        let _ = cursor;
+        let geom = state.cache.draw(renderer, bounds.size(), draw);
+        vec![geom]
+    }
+}
+
+#[derive(PartialEq)]
+struct CanvasKey {
+    width: u32,
+    height: u32,
+    axis: LayoutAxis,
+    screen_count: usize,
+    window_count: usize,
+    selected: Option<usize>,
+    query: String,
+    drag: Option<(usize, bool)>,
+    scroll: i32,
+    preview_revision: u64,
+    windows: Vec<(usize, Rect, usize)>,
+}
+
+#[derive(Default)]
+pub(super) struct LayoutCanvasState {
+    cache: canvas::Cache,
+    version: std::cell::RefCell<Option<CanvasKey>>,
+}
+
+impl LayoutCanvas {
+    fn cache_key(&self, bounds: Rectangle, axis: LayoutAxis, scroll: i32) -> CanvasKey {
+        CanvasKey {
+            width: bounds.width as u32,
+            height: bounds.height as u32,
+            axis,
+            screen_count: self.screens.len(),
+            window_count: self.windows.len(),
+            selected: self.selected,
+            query: self.query.clone(),
+            drag: self.drag.as_ref().map(|drag| (drag.hwnd, drag.moved)),
+            scroll,
+            preview_revision: self.preview_revision,
+            windows: self
+                .windows
+                .iter()
+                .map(|window| (window.hwnd, window.rect, window.screen))
+                .collect(),
+        }
+    }
+
+    pub(super) fn draw_order(&self) -> Vec<&WindowInfo> {
+        layout_draw_order(&self.windows, &self.query, self.selected)
+    }
+
+    pub(super) fn hit(&self, x: f32, y: f32, bounds: Rectangle) -> Option<usize> {
+        let (geo, _, _) = scrolled_layout(
+            &self.screens,
+            self.direction,
+            self.scroll,
+            bounds.width,
+            bounds.height,
+        );
+        hit_test(&geo, self.draw_order().into_iter(), x, y)
+    }
+
+    fn screen_label(&self, s: &Screen) -> String {
+        let (w, h) = s.resolution();
+        format!(
+            "屏幕{} {}x{} {}%{}",
+            self.screens
+                .iter()
+                .position(|x| x.monitor == s.monitor)
+                .unwrap_or(0)
+                + 1,
+            w,
+            h,
+            s.scale_percent(),
+            if s.primary { "·主" } else { "" }
+        )
+    }
+}
