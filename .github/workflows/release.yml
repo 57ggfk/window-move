@@ -1,0 +1,202 @@
+name: Release pipeline
+
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to build (defaults to Cargo.toml)"
+        required: false
+        default: ""
+      publish:
+        description: "Publish release (requires separate authorization)"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            target: x86_64-pc-windows-msvc
+            runner: windows-latest
+            msvc_arch: amd64
+          - arch: arm64
+            target: aarch64-pc-windows-msvc
+            runner: windows-11-arm
+            msvc_arch: arm64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install Rust target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          target: ${{ matrix.target }}
+      - name: Setup MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.msvc_arch }}
+      - name: Resolve version
+        shell: pwsh
+        run: |
+          $m = [regex]::Match((Get-Content Cargo.toml -Raw), '(?m)^version = "([^"]+)"')
+          if (-not $m.Success) { throw "Could not read version from Cargo.toml" }
+          "VERSION=$($m.Groups[1].Value)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Install Inno Setup (official, silent)
+        # Runs on every PR and dispatch so PRs verify real installers too.
+        shell: pwsh
+        run: |
+          $url = "https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe"
+          $dest = Join-Path $env:TEMP "innosetup.exe"
+          Invoke-WebRequest -Uri $url -OutFile $dest -UseBasicParsing
+          $expectedSha = "8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0"
+          $actualSha = (Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualSha -ne $expectedSha) {
+            throw "BLOCKED: Inno Setup 7.1.1 SHA256 mismatch expected=$expectedSha actual=$actualSha"
+          }
+          Write-Host "Inno Setup 7.1.1 SHA256 verified: $actualSha"
+          $install = Start-Process -FilePath $dest -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/CURRENTUSER" -Wait -PassThru
+          if ($install.ExitCode -ne 0) {
+            throw "BLOCKED: Inno Setup 7.1.1 installer exited with code $($install.ExitCode)"
+          }
+          Write-Host "Inno Setup 7.1.1 installer exit code: $($install.ExitCode)"
+          $iscc = Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 7\ISCC.exe"
+          if (-not (Test-Path $iscc)) { throw "ISCC not found at $iscc" }
+          Write-Host "ISCC: $iscc"
+          "WM_ISCC=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "WM_ISCC=$iscc"
+      - name: Portable compatibility check
+        shell: pwsh
+        run: ./scripts/release-compat-check.ps1
+      - name: Build release (zip + installer)
+        shell: pwsh
+        run: ./scripts/release-build.ps1 -Target ${{ matrix.target }} -IsccPath "$env:WM_ISCC"
+      - name: Green GUI smoke (default + layout, isolated temp dir)
+        shell: pwsh
+        run: ./scripts/release-smoke-isolated.ps1 -Zip "target/release-artifacts/${{ matrix.arch }}/window-move-${{ env.VERSION }}-${{ matrix.arch }}.zip"
+      - name: Verify artifact (install only on CI runner)
+        shell: pwsh
+        run: ./scripts/release-verify.ps1 -Arch ${{ matrix.arch }} -CiInstall
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: window-move-${{ matrix.arch }}
+          path: |
+            target/release-artifacts/${{ matrix.arch }}/*.zip
+            target/release-artifacts/${{ matrix.arch }}/*-setup.exe
+            target/release-artifacts/${{ matrix.arch }}/RELEASE-META-${{ matrix.arch }}.txt
+
+  checksums:
+    name: Checksums
+    runs-on: windows-latest
+    needs: build
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Assemble per-arch artifacts (no flatten overwrite)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $PWD 'target/release-artifacts'
+          New-Item -ItemType Directory -Path $root -Force | Out-Null
+          foreach ($arch in 'x64','arm64') {
+            $src = Join-Path $PWD "artifacts/window-move-$arch"
+            if (-not (Test-Path $src)) { throw "BLOCKED: missing artifact for $arch" }
+            $dst = Join-Path $root $arch
+            New-Item -ItemType Directory -Path $dst -Force | Out-Null
+            Copy-Item -Path (Join-Path $src '*') -Destination $dst -Recurse -Force
+          }
+          Get-ChildItem $root -Recurse -File | ForEach-Object { Write-Host "$($_.FullName)" }
+      - name: Release gate (four-artifact pre-publish gate)
+        shell: pwsh
+        run: ./scripts/release-gate.ps1
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-artifacts
+          path: target/release-artifacts
+
+  publish:
+    name: Publish (separate authorization)
+    runs-on: ubuntu-latest
+    needs: checksums
+    if: github.event_name == 'workflow_dispatch' && inputs.publish == 'true'
+    permissions:
+      contents: write
+    environment: release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-artifacts
+          path: target/release-artifacts
+      - name: Re-run gate against downloaded artifacts (no rebuild)
+        shell: pwsh
+        run: ./scripts/release-gate.ps1 -VerifyOnly
+      - name: Stage exactly four artifacts plus the original manifest
+        # No find, no globs: the four names come from the Cargo version plus the
+        # fixed architecture list. Originals are copied from the verified per-arch
+        # subdirectories into a brand-new empty directory so nothing extra (and no
+        # producer metadata) can ride along, and the manifest stays verifiable at
+        # the same level as the bare filenames.
+        shell: pwsh
+        run: ./scripts/release-publish-stage.ps1
+      - name: Create Release (draft, manual approval, version from Cargo.toml)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(grep -m1 '^version = ' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
+          if [ -n "${{ inputs.version }}" ] && [ "${{ inputs.version }}" != "$VERSION" ]; then
+            echo "::error::Input version '${{ inputs.version }}' does not match Cargo.toml '$VERSION'" >&2
+            exit 1
+          fi
+          NOTES="docs/RELEASE-NOTES-${VERSION}.md"
+          if [ ! -f "$NOTES" ]; then
+            echo "::error::Release notes not found: $NOTES" >&2
+            exit 1
+          fi
+          STAGE="target/release-publish"
+          # Explicit, bounded upload list: the same four derived names plus the
+          # original manifest, all siblings inside the verified staging directory.
+          for f in "window-move-${VERSION}-x64.zip" \
+                   "window-move-${VERSION}-x64-setup.exe" \
+                   "window-move-${VERSION}-arm64.zip" \
+                   "window-move-${VERSION}-arm64-setup.exe" \
+                   "SHA256SUMS.txt"; do
+            if [ ! -f "$STAGE/$f" ]; then echo "::error::staged file missing: $STAGE/$f" >&2; exit 1; fi
+          done
+          EXTRA=$(find "$STAGE" -mindepth 1 -maxdepth 1 ! -type f | wc -l)
+          COUNT=$(find "$STAGE" -mindepth 1 -maxdepth 1 -type f | wc -l)
+          if [ "$EXTRA" -ne 0 ] || [ "$COUNT" -ne 5 ]; then
+            echo "::error::staging dir must hold exactly 5 files (4 artifacts + manifest), found $COUNT files and $EXTRA subdirs" >&2
+            exit 1
+          fi
+          # Final same-level consumer-style check inside the staging directory.
+          (cd "$STAGE" && sha256sum -c SHA256SUMS.txt)
+          gh release create "v${VERSION}" \
+            "$STAGE/window-move-${VERSION}-x64.zip" \
+            "$STAGE/window-move-${VERSION}-x64-setup.exe" \
+            "$STAGE/window-move-${VERSION}-arm64.zip" \
+            "$STAGE/window-move-${VERSION}-arm64-setup.exe" \
+            "$STAGE/SHA256SUMS.txt" \
+            --draft --prerelease --title "window-move ${VERSION}" --notes-file "$NOTES"
