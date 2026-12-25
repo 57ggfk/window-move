@@ -136,7 +136,7 @@ if ($VerifyOnly) {
     Remove-Item -LiteralPath $sumsPath -Force
     Write-Host "Removed stale SHA256SUMS.txt before regeneration: $sumsPath"
   }
-  $final | Set-Content -Path $sumsPath -Encoding ASCII
+  [System.IO.File]::WriteAllText($sumsPath, ($final -join "`n") + "`n", [System.Text.Encoding]::ASCII)
   Write-Host "Wrote $sumsPath"
   Get-Content $sumsPath | ForEach-Object { Write-Host "  $_" }
   # Self-verify what we just wrote so a stale/partial read cannot slip through.

@@ -8,6 +8,10 @@ fn main() {
     res.set("ProductVersion", version);
     res.set("FileVersion", version);
     res.set("OriginalFilename", "window-move.exe");
-    res.set("LegalCopyright", "Copyright (c) 2026 window-move contributors");
-    res.compile().expect("failed to embed the Window Move resources");
+    res.set(
+        "LegalCopyright",
+        "Copyright (c) 2026 window-move contributors",
+    );
+    res.compile()
+        .expect("failed to embed the Window Move resources");
 }
