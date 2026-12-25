@@ -128,6 +128,13 @@ jobs:
       - name: Release gate (four-artifact pre-publish gate)
         shell: pwsh
         run: ./scripts/release-gate.ps1
+      - name: Stage downloads for verification
+        shell: pwsh
+        run: ./scripts/release-publish-stage.ps1
+      - name: Check the original manifest alongside the four downloads
+        shell: bash
+        working-directory: target/release-publish
+        run: sha256sum -c SHA256SUMS.txt
       - name: Upload release artifacts
         uses: actions/upload-artifact@v4
         with:
