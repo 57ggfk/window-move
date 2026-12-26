@@ -24,8 +24,16 @@ fn restore_and_get_rect(hwnd: HWND) -> std::io::Result<Rect> {
                 "stale window handle",
             ));
         }
-        if IsIconic(hwnd) != 0 || IsZoomed(hwnd) != 0 {
+        if IsIconic(hwnd) != 0 {
             ShowWindow(hwnd, SW_RESTORE);
+        }
+        if IsZoomed(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        }
+        if IsIconic(hwnd) != 0 || IsZoomed(hwnd) != 0 {
+            return Err(std::io::Error::other(
+                "could not restore window for movement",
+            ));
         }
         let mut rect: RawRect = mem::zeroed();
         if GetWindowRect(hwnd, &mut rect) == 0 {

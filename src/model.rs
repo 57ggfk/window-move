@@ -37,6 +37,14 @@ pub struct Screen {
 }
 
 impl Screen {
+    pub fn target(&self) -> ScreenTarget {
+        ScreenTarget {
+            monitor: self.monitor,
+            rect: self.rect,
+            dpi: self.dpi,
+        }
+    }
+
     /// Resolution in physical pixels.
     pub fn resolution(&self) -> (i32, i32) {
         (self.rect.width(), self.rect.height())
@@ -44,6 +52,19 @@ impl Screen {
     /// Scale factor relative to 96 DPI, rounded to a common percentage.
     pub fn scale_percent(&self) -> u32 {
         ((self.dpi as u64 * 100 / 96) as u32).max(100)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScreenTarget {
+    pub monitor: usize,
+    rect: Rect,
+    dpi: u32,
+}
+
+impl ScreenTarget {
+    pub fn index_in(self, screens: &[Screen]) -> Option<usize> {
+        screens.iter().position(|screen| screen.target() == self)
     }
 }
 

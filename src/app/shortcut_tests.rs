@@ -34,6 +34,23 @@ fn sample() -> App {
 fn only_unmodified_non_repeated_keys_reach_the_list() {
     let enter = Key::Named(Named::Enter);
     let none = Modifiers::empty();
+    let undo = Key::Character("z".into());
+    let move_cursor = Key::Character("M".into());
+    assert_eq!(
+        shortcut(&undo, Modifiers::CTRL, false, false),
+        Some(Shortcut::UndoMove)
+    );
+    assert_eq!(shortcut(&undo, Modifiers::CTRL, true, false), None);
+    assert_eq!(shortcut(&undo, Modifiers::CTRL, false, true), None);
+    assert_eq!(
+        shortcut(
+            &move_cursor,
+            Modifiers::CTRL | Modifiers::SHIFT,
+            false,
+            false
+        ),
+        Some(Shortcut::MoveToCursor)
+    );
     assert_eq!(
         shortcut(&enter, none, false, false),
         Some(Shortcut::Activate)
@@ -198,18 +215,36 @@ fn search_consumes_enter_and_passes_arrows_to_navigation() {
         &renderer,
         &mut focusable::focus(shortcuts::SEARCH.into()),
     );
-    for (named, expected) in [
-        (Named::Enter, None),
-        (Named::ArrowDown, Some(Shortcut::Next)),
-        (Named::Escape, Some(Shortcut::Escape)),
-        (Named::Enter, Some(Shortcut::Activate)),
+    for (pressed, modifiers, expected) in [
+        (Key::Character("z".into()), Modifiers::CTRL, None),
+        (Key::Named(Named::Enter), Modifiers::empty(), None),
+        (
+            Key::Named(Named::ArrowDown),
+            Modifiers::empty(),
+            Some(Shortcut::Next),
+        ),
+        (
+            Key::Named(Named::Escape),
+            Modifiers::empty(),
+            Some(Shortcut::Escape),
+        ),
+        (
+            Key::Named(Named::Enter),
+            Modifiers::empty(),
+            Some(Shortcut::Activate),
+        ),
+        (
+            Key::Character("z".into()),
+            Modifiers::CTRL,
+            Some(Shortcut::UndoMove),
+        ),
     ] {
         let event = iced::Event::Keyboard(keyboard::Event::KeyPressed {
-            key: Key::Named(named),
-            modified_key: Key::Named(named),
+            key: pressed.clone(),
+            modified_key: pressed.clone(),
             physical_key: key::Physical::Unidentified(key::NativeCode::Unidentified),
             location: keyboard::Location::Standard,
-            modifiers: Modifiers::empty(),
+            modifiers,
             text: None,
             repeat: false,
         });
@@ -233,7 +268,7 @@ fn search_consumes_enter_and_passes_arrows_to_navigation() {
             }),
             expected
         );
-        if expected.is_none() {
+        if pressed == Key::Named(Named::Enter) && expected.is_none() {
             assert!(matches!(messages.as_slice(), [Message::SearchSubmitted]));
         }
     }

@@ -44,6 +44,7 @@ pub(super) fn watch_windows(handles: &[usize]) -> iced::futures::channel::mpsc::
 
 impl App {
     pub(super) fn refresh(&mut self) {
+        drop(self.drag_end());
         self.menu.cancel();
         let selected = self.selected_window().map(WindowInfo::target);
         match win32::enumerate_screens() {
@@ -61,7 +62,6 @@ impl App {
         self.selected = selected
             .filter(|target| self.windows.iter().any(|win| win.target() == *target))
             .map(|target| target.hwnd);
-        self.drag = None;
     }
 
     pub(super) fn sync_window(
