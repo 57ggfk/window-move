@@ -1,6 +1,8 @@
 use super::{shortcuts, App, Message, ViewMode, WindowMenu};
 use iced::advanced::{
-    layout, mouse, overlay, renderer, widget::Tree, Clipboard, Layout, Overlay, Shell, Widget,
+    layout, mouse, overlay, renderer,
+    widget::{operation::focusable::Focusable, Id, Operation, Tree},
+    Clipboard, Layout, Overlay, Shell, Widget,
 };
 use iced::{keyboard, Event, Renderer, Theme, Vector};
 use iced::{Element, Length, Rectangle, Size};
@@ -26,6 +28,21 @@ struct InputLayer<'a> {
     composing: bool,
     menu_invalidated: bool,
     layout: bool,
+}
+
+#[derive(Default)]
+struct SearchFocus(bool);
+
+impl Operation for SearchFocus {
+    fn focusable(&mut self, id: Option<&Id>, _: Rectangle, state: &mut dyn Focusable) {
+        if id == Some(&Id::new(shortcuts::SEARCH)) {
+            self.0 = state.is_focused();
+        }
+    }
+
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
 }
 
 impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
@@ -153,6 +170,22 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
                 }
                 shell.capture_event();
                 return;
+            }
+            if matches!(
+                shortcuts::shortcut(key, *modifiers, false, false),
+                Some(shortcuts::Shortcut::UndoMove | shortcuts::Shortcut::MoveToCursor)
+            ) {
+                let mut focus = SearchFocus::default();
+                self.content.as_widget_mut().operate(
+                    &mut tree.children[0],
+                    layout,
+                    renderer,
+                    &mut focus,
+                );
+                if self.composing || self.menu_invalidated || focus.0 {
+                    shell.capture_event();
+                    return;
+                }
             }
             // TextInput normally drops focus on Escape. During preedit it
             // belongs to the candidate UI and must leave the editor intact.

@@ -16,6 +16,7 @@ impl App {
             Message::Blur => {
                 self.composing = false;
                 self.menu.cancel();
+                return self.drag_end();
             }
             Message::SearchSubmitted => {}
             Message::Refresh => {
@@ -24,6 +25,7 @@ impl App {
                 return self.capture_previews();
             }
             Message::ViewChanged(event) => {
+                drop(self.drag_end());
                 self.menu.cancel();
                 if self.view.group.update(event).is_some() && self.view.mode() == ViewMode::Layout {
                     // Switching away drops the list's scrollable widget state.
@@ -81,6 +83,7 @@ impl App {
             }
             Message::Menu(generation, event) => return self.menu_event(generation, event),
             Message::Run(target, command) => return self.run_command(target, command),
+            Message::UndoMove => return self.undo_move(),
             Message::WindowId(id) => {
                 self.manager_window_id = id;
                 if let Some(id) = id {
@@ -133,7 +136,7 @@ impl App {
                 self.drag_start(hwnd, cx, cy, Size::new(vw, vh));
             }
             Message::DragMove(cx, cy, vw, vh) => {
-                return self.drag_move(cx, cy, Size::new(vw, vh), win32::move_window_with);
+                return self.drag_move_live(cx, cy, Size::new(vw, vh));
             }
             Message::DragEnd => return self.drag_end(),
         }

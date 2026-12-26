@@ -23,6 +23,8 @@ pub(super) enum Shortcut {
     Next,
     Activate,
     Escape,
+    MoveToCursor,
+    UndoMove,
 }
 
 pub(super) fn shortcut(
@@ -40,6 +42,14 @@ pub(super) fn shortcut(
         (Key::Named(Named::Escape), m) if m.is_empty() => Some(Shortcut::Escape),
         _ if captured => None,
         (Key::Character(c), Modifiers::CTRL) if c.eq_ignore_ascii_case("f") => Some(Shortcut::Find),
+        (Key::Character(c), Modifiers::CTRL) if c.eq_ignore_ascii_case("z") => {
+            Some(Shortcut::UndoMove)
+        }
+        (Key::Character(c), m)
+            if m == Modifiers::CTRL | Modifiers::SHIFT && c.eq_ignore_ascii_case("m") =>
+        {
+            Some(Shortcut::MoveToCursor)
+        }
         (_, m) if !m.is_empty() => None,
         (Key::Named(Named::ArrowUp), _) => Some(Shortcut::Previous),
         (Key::Named(Named::ArrowDown), _) => Some(Shortcut::Next),
@@ -90,6 +100,16 @@ impl App {
         }
 
         match key {
+            Shortcut::UndoMove => self.undo_move(),
+            Shortcut::MoveToCursor => {
+                let target = match self.view.mode() {
+                    ViewMode::List => self.visible_target(),
+                    ViewMode::Layout => self.selected_window().map(WindowInfo::target),
+                };
+                target.map_or_else(Task::none, |target| {
+                    self.run_command(target, Command::MoveToCursor)
+                })
+            }
             Shortcut::Find => iced::widget::operation::focus(SEARCH),
             Shortcut::Escape => {
                 self.query.clear();

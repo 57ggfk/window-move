@@ -1,4 +1,4 @@
-use super::commands::{Command, ACTIONS};
+use super::commands::{screen_at_cursor, Command, ACTIONS};
 use super::{App, Message, ViewMode};
 use crate::model::{WindowAction, WindowInfo, WindowTarget};
 use crate::search::window_matches_query;
@@ -68,11 +68,20 @@ impl App {
     fn menu_entries(&self) -> Vec<dropdown_menu::Entry<MenuItem>> {
         use dropdown_menu::{item, separator, submenu};
         let mut entries = Vec::new();
+        let cursor = crate::win32::cursor_position()
+            .ok()
+            .and_then(|point| screen_at_cursor(&self.screens, point));
         if !self.screens.is_empty() {
-            let screens = (0..self.screens.len()).map(|i| {
+            let screens = self.screens.iter().enumerate().map(|(index, screen)| {
+                let label = self.screen_label(index);
+                let label = if cursor.is_some_and(|(current, _)| current == index) {
+                    format!("{label}（鼠标所在屏幕）")
+                } else {
+                    label
+                };
                 item(
-                    MenuItem::Command(Command::MoveToScreen(i)),
-                    self.screen_label(i),
+                    MenuItem::Command(Command::MoveToScreen(screen.target())),
+                    label,
                 )
             });
             entries.push(submenu(MenuItem::Screens, "移动到屏幕", screens));

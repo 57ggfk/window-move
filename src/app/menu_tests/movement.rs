@@ -1,0 +1,158 @@
+use super::*;
+use crate::app::commands::screen_at_cursor;
+use crate::app::shortcuts::Shortcut;
+use crate::win32::cursor_position;
+
+#[test]
+fn saved_screen_tracks_reordering_and_rejects_disconnection_or_changes() {
+    let mut app = sample();
+    app.screens[0].rect.left = -960;
+    app.screens[0].rect.right = 0;
+    let (index, destination) = screen_at_cursor(&app.screens, (-1, 100)).unwrap();
+    assert_eq!(index, 0);
+    assert_eq!(screen_at_cursor(&app.screens, (0, 100)).unwrap().0, 1);
+    assert_eq!(screen_at_cursor(&app.screens, (960, 100)), None);
+    app.screens.swap(0, 1);
+    assert_eq!(destination.index_in(&app.screens), Some(1));
+    assert_eq!(destination.index_in(&app.screens[..1]), None);
+    app.screens[1].dpi += 24;
+    assert_eq!(destination.index_in(&app.screens), None);
+}
+
+#[test]
+#[ignore = "requires a private Windows desktop with disposable fixtures"]
+fn desktop_undo_restores_native_position_and_state() {
+    let (mut app, [first, second]) = desktop_list();
+    let target = app.windows[1].target();
+    let other_before = win32::window_placement(first).unwrap();
+    app.selected = Some(second);
+    for action in [
+        WindowAction::Restore,
+        WindowAction::Maximize,
+        WindowAction::Minimize,
+        WindowAction::Restore,
+    ] {
+        win32::apply_window_action(second, action).unwrap();
+        let original = win32::window_placement(second).unwrap();
+        let _ = app.update(Message::Run(target, Command::Center));
+        assert!(app.status.starts_with("已移动"), "{}", app.status);
+        assert_ne!(win32::window_placement(second), Some(original));
+        let mut disconnected = app.screens.clone();
+        disconnected.retain(|screen| screen.monitor != original.monitor);
+        let saved = app.last_move.unwrap();
+        let moved = win32::window_placement(second).unwrap();
+        assert!(win32::restore_position(saved, &disconnected).is_err());
+        assert_eq!(win32::window_placement(second), Some(moved));
+        let _ = app.update(Message::Run(target, Command::Center));
+        let _ = app.update(Message::UndoMove);
+        assert_eq!(app.status, "已撤销上次移动");
+        assert_eq!(win32::window_placement(second), Some(original));
+        assert!(app.last_move.is_none());
+        assert_eq!(win32::window_placement(first), Some(other_before));
+    }
+
+    let _ = app.update(Message::Run(target, Command::Center));
+    assert!(app.last_move.is_some());
+    destroy_fixture(second);
+    let _ = app.update(Message::UndoMove);
+    assert!(app.status.contains("目标窗口已失效"));
+    assert!(app.last_move.is_none());
+    assert_eq!(win32::window_placement(first), Some(other_before));
+    destroy_fixture(first);
+}
+
+#[test]
+#[ignore = "requires a private Windows desktop with disposable fixtures"]
+fn desktop_undo_returns_a_drag_to_its_start() {
+    let (mut app, [hwnd]) = desktop_list();
+    let original = win32::window_placement(hwnd).unwrap();
+    let viewport = Size::new(840.0, 600.0);
+    app.layout_viewport = viewport;
+    let card = crate::layout::layout_card_rect(&app.windows[0], &app.layout_geo().0);
+    let x = (card.left + card.width() / 2) as f32;
+    let y = (card.top + card.height() / 2) as f32;
+    app.drag_start(hwnd, x, y, viewport);
+    for offset in [2.0, 12.0, 36.0] {
+        let _ = app.drag_move_live(x + offset, y, viewport);
+        assert!(app.last_move.is_none());
+    }
+    let _ = app.drag_end();
+    assert_ne!(win32::window_placement(hwnd), Some(original));
+    assert!(app.last_move.is_some());
+    let _ = app.undo_move();
+    assert_eq!(app.status, "已撤销上次移动");
+    assert_eq!(win32::window_placement(hwnd), Some(original));
+    assert!(app.last_move.is_none());
+    destroy_fixture(hwnd);
+}
+
+#[test]
+#[ignore = "requires a private Windows desktop with disposable fixtures"]
+fn desktop_move_to_cursor_uses_the_pointer_screen() {
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetCursorPos(x: i32, y: i32) -> i32;
+    }
+    let (mut app, [hwnd]) = desktop_list();
+    let before = win32::window_placement(hwnd).unwrap();
+    let origin = cursor_position().unwrap();
+    let screen = &app.screens[0];
+    let destination = screen.target();
+    let point = (
+        screen.rect.left + screen.rect.width() / 2,
+        screen.rect.top + screen.rect.height() / 2,
+    );
+    assert_ne!(
+        unsafe { SetCursorPos(point.0, point.1) },
+        0,
+        "SetCursorPos failed"
+    );
+    assert_eq!(cursor_position().unwrap(), point, "cursor did not move");
+    app.selected = Some(hwnd);
+    let _ = app.handle_shortcut(Shortcut::MoveToCursor, true);
+    let moved = win32::window_placement(hwnd).unwrap();
+    assert!(
+        app.status.starts_with("已移动"),
+        "status={} before={before:?} moved={moved:?} cursor={:?}",
+        app.status,
+        cursor_position()
+    );
+    assert_eq!(moved.monitor, destination.monitor);
+    assert_ne!(moved.rect, before.rect);
+    assert!(app.last_move.is_some());
+    let _ = app.update(Message::UndoMove);
+    assert_eq!(app.status, "已撤销上次移动");
+    assert_eq!(win32::window_placement(hwnd), Some(before));
+    assert_ne!(unsafe { SetCursorPos(origin.0, origin.1) }, 0);
+    destroy_fixture(hwnd);
+}
+
+#[test]
+#[ignore = "requires a private Windows desktop with disposable fixtures"]
+fn desktop_maximized_drag_undo_restores_state_and_position() {
+    let (mut app, [hwnd]) = desktop_list();
+    win32::apply_window_action(hwnd, WindowAction::Maximize).unwrap();
+    let original = win32::window_placement(hwnd).unwrap();
+    assert_eq!(original.state, WindowState::Maximized);
+    let _ = app.sync_window(hwnd, Some(original));
+    let viewport = Size::new(840.0, 600.0);
+    app.layout_viewport = viewport;
+    let card = crate::layout::layout_card_rect(&app.windows[0], &app.layout_geo().0);
+    let x = (card.left + card.width() / 2) as f32;
+    let y = (card.top + card.height() / 2) as f32;
+    app.drag_start(hwnd, x, y, viewport);
+    for offset in [2.0, 12.0, 36.0] {
+        let _ = app.drag_move_live(x + offset, y, viewport);
+        assert!(app.last_move.is_none());
+    }
+    let _ = app.drag_end();
+    let moved = win32::window_placement(hwnd).unwrap();
+    assert_eq!(moved.state, WindowState::Normal);
+    assert_ne!(moved, original);
+    assert!(app.last_move.is_some());
+    let _ = app.undo_move();
+    assert_eq!(app.status, "已撤销上次移动");
+    assert_eq!(win32::window_placement(hwnd), Some(original));
+    assert!(app.last_move.is_none());
+    destroy_fixture(hwnd);
+}

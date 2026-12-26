@@ -1,9 +1,17 @@
 use super::ffi::{
-    raw_to_rect, EnumDisplayMonitors, GetDpiForMonitor, GetMonitorInfoW, MonitorInfo, RawRect, HDC,
-    HMONITOR,
+    raw_to_rect, EnumDisplayMonitors, GetCursorPos, GetDpiForMonitor, GetMonitorInfoW, MonitorInfo,
+    RawPoint, RawRect, HDC, HMONITOR,
 };
 use crate::model::Screen;
 use std::mem;
+
+pub fn cursor_position() -> std::io::Result<(i32, i32)> {
+    let mut point = RawPoint { x: 0, y: 0 };
+    if unsafe { GetCursorPos(&mut point) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok((point.x, point.y))
+}
 
 const MONITORINFOF_PRIMARY: u32 = 1;
 
