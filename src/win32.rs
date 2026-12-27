@@ -9,6 +9,7 @@ mod capture;
 mod ffi;
 mod manager_icon;
 mod screens;
+mod single_instance;
 mod windows;
 
 pub(crate) use actions::{
@@ -17,6 +18,10 @@ pub(crate) use actions::{
 pub(crate) use capture::{capture_window, window_icon, ICON_SIZE};
 pub(crate) use manager_icon::set_manager_icons;
 pub(crate) use screens::enumerate_screens;
+pub(crate) use single_instance::{
+    is_foreground, manager_hwnd, notify_existing, recall_with_window, register_global_hotkey,
+    register_saved_hotkey, GlobalHotKey,
+};
 pub(crate) use windows::{enumerate_windows, is_current, window_placement};
 
 pub(crate) fn attach_parent_console() {

@@ -2,6 +2,8 @@
 
 mod app;
 mod cli;
+mod global_hotkey;
+mod global_hotkey_config;
 mod layout;
 mod model;
 mod search;
@@ -12,5 +14,23 @@ fn main() -> iced::Result {
     if cli::dispatch(&args) {
         return Ok(());
     }
-    app::run(args)
+    let toggle = match win32::GlobalHotKey::new() {
+        Ok(toggle) => toggle,
+        Err(error) => {
+            eprintln!("hotkey setup failed: {error}");
+            return Ok(());
+        }
+    };
+    if !toggle.is_primary() {
+        let status = match win32::notify_existing() {
+            Ok(()) => "已唤回已有 Window Move 实例".into(),
+            Err(error) => format!("无法唤回已有实例: {error}"),
+        };
+        eprintln!("{status}");
+        return Ok(());
+    }
+    if let Err(error) = win32::register_saved_hotkey(&toggle) {
+        eprintln!("全局快捷键注册失败: {error}");
+    }
+    app::run(args, toggle)
 }

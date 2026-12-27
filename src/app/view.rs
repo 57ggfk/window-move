@@ -1,5 +1,6 @@
 use super::commands::{Command, ACTIONS};
 use super::{shortcuts, App, Message, ThumbnailMode, ViewMode};
+use crate::global_hotkey::GlobalHotKeyConfig;
 use crate::layout::LayoutDirection;
 use iced::widget::{button, column, container, row, scrollable, text, text_input};
 use iced::{Alignment, Element, Length};
@@ -18,6 +19,11 @@ pub(super) fn truncate_title(title: &str, max_chars: usize) -> String {
     out
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Section {
+    HotKey,
+}
+
 impl App {
     pub(super) fn view(&self) -> Element<'_, Message> {
         let toolbar = self.toolbar();
@@ -25,10 +31,11 @@ impl App {
             ViewMode::List => self.list_view().into(),
             ViewMode::Layout => self.layout_view().into(),
         };
-        let content: Element<'_, Message> = row![main, self.side_panel()]
-            .spacing(8)
-            .width(Length::Fill)
-            .into();
+        let side: Element<'_, Message> = match self.settings {
+            Some(_) => self.settings_panel(),
+            None => self.side_panel(),
+        };
+        let content: Element<'_, Message> = row![main, side].spacing(8).width(Length::Fill).into();
         let status = if self.status.is_empty() {
             text(format!(
                 "{} 屏幕 · {} 窗口",
@@ -84,6 +91,27 @@ impl App {
             .into()
     }
 
+    fn settings_panel(&self) -> Element<'_, Message> {
+        let binding = text_input("如 ctrl+alt+space 或 off", &self.hotkey_setting)
+            .on_input(Message::HotKeyInput)
+            .on_submit(Message::SaveHotKey)
+            .padding(4);
+        let configured = GlobalHotKeyConfig::parse(&self.hotkey_setting).to_storage();
+        column![
+            text("设置中心").size(16),
+            text("唤出/隐藏全局快捷键"),
+            binding,
+            button("保存快捷键").on_press(Message::SaveHotKey),
+            text(format!("当前: {configured}")),
+            button("返回").on_press(Message::SettingsSection(None)),
+        ]
+        .spacing(6)
+        .padding(10)
+        .width(220)
+        .height(Length::Fill)
+        .into()
+    }
+
     pub(super) fn toolbar(&self) -> Element<'_, Message> {
         let view_switch = toggle_group(&self.view.group)
             .variant(toggle_group::Variant::Outline)
@@ -118,6 +146,7 @@ impl App {
             iced::widget::toggler(self.manager_topmost)
                 .label("本工具置顶")
                 .on_toggle(|_| Message::ToggleManagerTopmost),
+            button("设置").on_press(Message::SettingsSection(Some(Section::HotKey))),
             button("刷新").on_press(Message::Refresh),
         ]
         .spacing(6)

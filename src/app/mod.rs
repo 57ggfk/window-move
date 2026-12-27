@@ -1,6 +1,7 @@
 mod canvas;
 mod commands;
 mod drag;
+mod global_toggle;
 mod input;
 mod list;
 mod menu;
@@ -23,6 +24,7 @@ use crate::layout::LayoutDirection;
 use crate::model::{Screen, WindowInfo, WindowPlacement, WindowTarget};
 use commands::Command;
 use drag::Drag;
+use global_toggle::ToggleMessage;
 use iced::Size;
 use iced_cube::{context_menu, toggle_group};
 use menu::{MenuItem, WindowMenu};
@@ -71,6 +73,10 @@ enum Message {
     Blur,
     SearchSubmitted,
     Refresh,
+    GlobalHotKey(ToggleMessage),
+    HotKeyInput(String),
+    SaveHotKey,
+    SettingsSection(Option<view::Section>),
     ViewChanged(toggle_group::Event<ViewMode>),
     Direction(LayoutDirection),
     ThumbnailMode(ThumbnailMode),
@@ -111,6 +117,8 @@ struct App {
     manager_topmost: bool,
     manager_window_id: Option<iced::window::Id>,
     previews: PreviewCache,
+    hotkey_setting: String,
+    settings: Option<view::Section>,
 }
 
 impl App {
@@ -118,6 +126,7 @@ impl App {
         let mut app = Self {
             display_scale: 1.0,
             manager_topmost: true,
+            hotkey_setting: crate::global_hotkey_config::load().to_storage(),
             ..Self::default()
         };
         if args.iter().any(|arg| arg == "layout") {
@@ -134,7 +143,7 @@ impl App {
     }
 }
 
-pub(crate) fn run(args: Vec<String>) -> iced::Result {
+pub(crate) fn run(args: Vec<String>, _toggle: crate::win32::GlobalHotKey) -> iced::Result {
     iced::application(
         move || {
             let mut app = App::new(&args);
@@ -163,6 +172,7 @@ pub(crate) fn run(args: Vec<String>) -> iced::Result {
         });
         iced::Subscription::batch([
             display,
+            global_toggle::subscription().map(Message::GlobalHotKey),
             shortcuts::subscription(app.menu.state.is_open()),
             iced::Subscription::run_with(handles, |handles| tracking::watch_windows(handles)),
         ])

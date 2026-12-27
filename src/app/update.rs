@@ -1,11 +1,13 @@
-use super::{App, Message, ViewMode};
-use crate::win32;
+use super::{global_toggle::ToggleMessage, App, Message, ViewMode};
+use crate::global_hotkey::GlobalHotKeyConfig;
 use iced::{Size, Task};
 
 impl App {
     pub(super) fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Shortcut(key) => return self.handle_shortcut(key, win32::manager_focused()),
+            Message::Shortcut(key) => {
+                return self.handle_shortcut(key, crate::win32::manager_focused())
+            }
             Message::Composing(active) => {
                 if active && !self.composing && self.menu.state.is_open() {
                     // Keep the panel visible, but retire pre-composition commands.
@@ -22,6 +24,43 @@ impl App {
                 self.refresh();
                 self.previews.clear();
                 return self.capture_previews();
+            }
+            Message::GlobalHotKey(ToggleMessage::Pressed) => return self.toggle_global(),
+            Message::HotKeyInput(value) => {
+                self.menu.cancel();
+                self.hotkey_setting = value;
+            }
+            Message::SaveHotKey => {
+                self.menu.cancel();
+                let raw = self.hotkey_setting.trim();
+                if !GlobalHotKeyConfig::is_valid(raw) {
+                    self.status = "快捷键格式无效，示例 ctrl+alt+space 或 off".into();
+                    return Task::none();
+                }
+                let config = GlobalHotKeyConfig::parse(raw);
+                let raw_config = GlobalHotKeyConfig::parse(raw);
+                if raw != raw_config.to_storage() && raw_config.toggle.is_some() {
+                    self.status = "快捷键格式无效，示例 ctrl+alt+space 或 off".into();
+                    return Task::none();
+                }
+                let hotkey = config.toggle;
+                if let Err(error) = crate::win32::register_global_hotkey(hotkey) {
+                    self.status = format!("快捷键 {} 被占用或不可用: {error}", config.to_storage());
+                    return Task::none();
+                }
+                if let Err(error) = crate::global_hotkey_config::save(hotkey) {
+                    self.status = format!("快捷键设置保存失败: {error}");
+                    return Task::none();
+                }
+                self.hotkey_setting = config.to_storage();
+                self.status = match config.toggle {
+                    Some(key) => format!("全局快捷键已设为 {key}"),
+                    None => "全局快捷键已停用".into(),
+                };
+            }
+            Message::SettingsSection(section) => {
+                self.menu.cancel();
+                self.settings = section;
             }
             Message::ViewChanged(event) => {
                 self.menu.cancel();
@@ -89,7 +128,7 @@ impl App {
                         if let Ok(RawWindowHandle::Win32(handle)) =
                             window.window_handle().map(|handle| handle.as_raw())
                         {
-                            win32::set_manager_icons(handle.hwnd.get() as usize);
+                            crate::win32::set_manager_icons(handle.hwnd.get() as usize);
                         }
                     });
                     let startup = Task::batch([
@@ -107,7 +146,7 @@ impl App {
             }
             Message::WindowSettled(hwnd, placement) => {
                 if !self.drag.as_ref().is_some_and(|drag| drag.hwnd == hwnd)
-                    && win32::window_placement(hwnd) == placement
+                    && crate::win32::window_placement(hwnd) == placement
                 {
                     return self.sync_window(hwnd, placement);
                 }
@@ -133,10 +172,28 @@ impl App {
                 self.drag_start(hwnd, cx, cy, Size::new(vw, vh));
             }
             Message::DragMove(cx, cy, vw, vh) => {
-                return self.drag_move(cx, cy, Size::new(vw, vh), win32::move_window_with);
+                return self.drag_move(cx, cy, Size::new(vw, vh), crate::win32::move_window_with);
             }
             Message::DragEnd => return self.drag_end(),
         }
         Task::none()
+    }
+
+    fn toggle_global(&mut self) -> Task<Message> {
+        self.menu.cancel();
+        let manager = match self.manager_window_id {
+            Some(id) => id,
+            None => return Task::none(),
+        };
+        match super::global_toggle::toggle() {
+            Ok(true) => return iced::window::minimize(manager, true),
+            Ok(false) => {}
+            Err(error) => {
+                self.status = format!("唤出失败: {error}");
+                return Task::none();
+            }
+        }
+        self.refresh();
+        self.capture_previews()
     }
 }
