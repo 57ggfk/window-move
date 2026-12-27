@@ -104,6 +104,7 @@ pub(super) struct PreviewCache {
     pub(super) requests: HashMap<usize, PreviewRequest>,
     pub(super) generation: u64,
     pub(super) revision: u64,
+    pub(super) blocked: bool,
 }
 
 impl PreviewCache {
@@ -119,6 +120,9 @@ impl PreviewCache {
     }
 
     pub(super) fn accept(&mut self, hwnd: usize, generation: u64, preview: Preview) {
+        if self.blocked {
+            return;
+        }
         let Some(request) = self.requests.get(&hwnd) else {
             return;
         };
@@ -142,6 +146,12 @@ impl App {
     }
 
     pub(super) fn request_previews(&mut self, target: Option<usize>) -> Task<Message> {
+        if self.privacy_mode {
+            self.previews.clear();
+            self.previews.blocked = true;
+            return Task::none();
+        }
+        self.previews.blocked = false;
         if self.view.mode() == ViewMode::Layout && self.layout_viewport.width <= 0.0 {
             return Task::none();
         }
@@ -225,4 +235,47 @@ fn failed_upgrade_and_late_result_cannot_replace_a_valid_frame() {
     assert!(cache.frames.is_empty());
     assert!(cache.requests.is_empty());
     assert_eq!(cache.revision, 1);
+}
+
+#[test]
+fn privacy_mode_clears_cache_and_rejects_late_previews() {
+    use iced::widget::image;
+
+    let mut app = App {
+        privacy_mode: true,
+        ..App::default()
+    };
+    app.windows.push(crate::model::WindowInfo {
+        hwnd: 7,
+        pid: 1,
+        title: String::new(),
+        program: String::new(),
+        screen: 0,
+        rect: Rect::default(),
+        state: WindowState::Normal,
+        topmost: false,
+    });
+    let handle = image::Handle::from_rgba(1, 1, vec![255; 4]);
+    app.previews.frames.insert(
+        7,
+        Preview {
+            list: handle.clone(),
+            layout: handle,
+            captured: true,
+        },
+    );
+    let _ = app.capture_previews();
+    assert!(app.previews.frames.is_empty());
+    assert!(app.previews.requests.is_empty());
+    assert!(app.previews.blocked);
+    app.previews.accept(
+        7,
+        1,
+        Preview {
+            list: image::Handle::from_rgba(1, 1, vec![0; 4]),
+            layout: image::Handle::from_rgba(1, 1, vec![0; 4]),
+            captured: true,
+        },
+    );
+    assert!(app.previews.frames.is_empty());
 }

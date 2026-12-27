@@ -108,6 +108,10 @@ impl App {
             .on_input(Message::ForegroundHotKeyInput)
             .on_submit(Message::SaveForegroundHotKey)
             .padding(4);
+        let exclusion = text_input("program:notepad.exe; title:secret", &self.exclusion_input)
+            .on_input(Message::ExclusionInput)
+            .on_submit(Message::SaveExclusionRules)
+            .padding(4);
         column![
             text(self.tr("settings_center")).size(16),
             text(self.tr("toggle_hotkey")),
@@ -116,6 +120,16 @@ impl App {
             text(self.tr("foreground_hotkey")),
             foreground,
             button(self.tr("save_foreground_hotkey")).on_press(Message::SaveForegroundHotKey),
+            text(self.tr("exclusion_rules")),
+            exclusion,
+            button(self.tr("save_exclusion_rules")).on_press(Message::SaveExclusionRules),
+            button(self.tr("clear_exclusion_rules")).on_press(Message::ClearExclusionRules),
+            button(if self.privacy_mode {
+                self.tr("privacy_mode_on")
+            } else {
+                self.tr("privacy_mode_off")
+            })
+            .on_press(Message::TogglePrivacyMode),
             text(self.tr("view_prefs")),
             button("缩略图：大/小/紧凑").on_press(Message::ThumbnailModeSelected(
                 match self.thumb {

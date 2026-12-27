@@ -22,6 +22,7 @@ mod shortcut_tests;
 #[cfg(test)]
 mod view_tests;
 
+use crate::exclusion::{parse_rules, ExclusionRule};
 use crate::layout::LayoutDirection;
 use crate::model::{is_offscreen, Screen, WindowInfo, WindowPlacement, WindowState, WindowTarget};
 use commands::Command;
@@ -83,8 +84,12 @@ enum Message {
     ThemeModeSelected(crate::settings::ThemeMode),
     HotKeyInput(String),
     ForegroundHotKeyInput(String),
+    ExclusionInput(String),
     SaveHotKey,
     SaveForegroundHotKey,
+    SaveExclusionRules,
+    ClearExclusionRules,
+    TogglePrivacyMode,
     LanguageSelected(crate::settings::LanguageMode),
     ThumbnailModeSelected(ThumbnailMode),
     LayoutDirectionSelected(LayoutDirection),
@@ -137,6 +142,9 @@ struct App {
     previews: PreviewCache,
     hotkey_setting: String,
     foreground_hotkey_setting: String,
+    exclusion_input: String,
+    exclude_rules: Vec<ExclusionRule>,
+    privacy_mode: bool,
     language_mode: crate::settings::LanguageMode,
     language: crate::i18n::Language,
     theme_mode: crate::settings::ThemeMode,
@@ -157,6 +165,9 @@ impl App {
             foreground_hotkey_setting: settings
                 .move_foreground
                 .map_or_else(|| "off".into(), |key| key.to_storage()),
+            exclusion_input: settings.exclude_rules.join(";"),
+            exclude_rules: parse_rules(&settings.exclude_rules.join(";")),
+            privacy_mode: settings.privacy_mode,
             language_mode: settings.language,
             language: crate::i18n::Language::resolve(
                 settings.language,
@@ -202,6 +213,15 @@ impl App {
             .cloned()
             .collect()
     }
+
+    fn save_privacy_settings(&mut self, current: &crate::settings::Settings) {
+        self.exclusion_input = current.exclude_rules.join(";");
+        self.exclude_rules = parse_rules(&self.exclusion_input);
+        self.privacy_mode = current.privacy_mode;
+        self.refresh();
+        self.previews.clear();
+        let _ = self.capture_previews();
+    }
 }
 
 pub(crate) fn run(args: Vec<String>, _toggle: crate::win32::GlobalHotKey) -> iced::Result {
@@ -237,7 +257,10 @@ pub(crate) fn run(args: Vec<String>, _toggle: crate::win32::GlobalHotKey) -> ice
             foreground_move::subscription().map(Message::GlobalForegroundMove),
             system_theme::subscription().map(Message::SystemThemeChanged),
             shortcuts::subscription(app.menu.state.is_open()),
-            iced::Subscription::run(tracking::watch_desktop),
+            iced::Subscription::run_with(
+                tracking::WatchDesktop::new(app.exclude_rules.clone()),
+                tracking::WatchDesktop::run,
+            ),
         ])
     })
     .window_size(iced::Size::new(1080.0, 760.0))
