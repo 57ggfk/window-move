@@ -1,6 +1,7 @@
 use std::fmt;
 
 pub const TOGGLE_ID: i32 = 1;
+pub const MOVE_FOREGROUND_ID: i32 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HotKey {
@@ -47,20 +48,20 @@ impl HotKey {
     }
 
     pub fn to_storage(self) -> String {
-        let mut parts = Vec::new();
+        let mut parts: Vec<String> = Vec::new();
         if self.ctrl {
-            parts.push("ctrl");
+            parts.push("ctrl".into());
         }
         if self.alt {
-            parts.push("alt");
+            parts.push("alt".into());
         }
         if self.shift {
-            parts.push("shift");
+            parts.push("shift".into());
         }
         if self.win {
-            parts.push("win");
+            parts.push("win".into());
         }
-        parts.push(key_name(self.key).unwrap_or("unknown"));
+        parts.push(key_name(self.key).unwrap_or_else(|| "unknown".into()));
         parts.join("+")
     }
 
@@ -133,7 +134,7 @@ fn vk_from_name(name: &str) -> Option<u16> {
     None
 }
 
-fn key_name(vk: u16) -> Option<&'static str> {
+fn key_name(vk: u16) -> Option<String> {
     const SPECIAL: &[(u16, &str)] = &[
         (0x20, "space"),
         (0x0d, "enter"),
@@ -164,40 +165,53 @@ fn key_name(vk: u16) -> Option<&'static str> {
         (0x7b, "f12"),
     ];
     if let Some((_, name)) = SPECIAL.iter().find(|(candidate, _)| *candidate == vk) {
-        return Some(name);
+        return Some((*name).into());
     }
-    None
+    (0x20..=0x7e)
+        .contains(&vk)
+        .then(|| ((vk as u8).to_ascii_lowercase() as char).to_string())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GlobalHotKeyConfig {
     pub toggle: Option<HotKey>,
+    pub move_foreground: Option<HotKey>,
 }
 
 impl Default for GlobalHotKeyConfig {
     fn default() -> Self {
         Self {
             toggle: HotKey::parse("ctrl+alt+space"),
+            move_foreground: HotKey::parse("ctrl+alt+m"),
         }
     }
 }
 
 impl GlobalHotKeyConfig {
-    pub fn parse(raw: &str) -> Self {
-        match raw.trim() {
-            "" | "off" | "disabled" => Self { toggle: None },
-            value => Self {
-                toggle: HotKey::parse(value),
-            },
-        }
-    }
-
     pub fn to_storage(&self) -> String {
         self.toggle.map_or_else(|| "off".into(), HotKey::to_storage)
     }
 
-    pub fn is_valid(raw: &str) -> bool {
-        matches!(raw.trim(), "" | "off" | "disabled") || HotKey::parse(raw).is_some()
+    pub fn normalized(raw: &str) -> Option<String> {
+        let trimmed = raw.trim();
+        if trimmed != trimmed.to_ascii_lowercase() {
+            return None;
+        }
+        if matches!(trimmed, "" | "off" | "disabled") {
+            return Some("off".into());
+        }
+        let parsed = HotKey::parse(trimmed)?;
+        let canonical = parsed.to_storage();
+        let normalized_input = trimmed
+            .to_ascii_lowercase()
+            .split('+')
+            .map(str::trim)
+            .collect::<Vec<_>>()
+            .join("+");
+        if canonical != normalized_input {
+            return None;
+        }
+        Some(canonical)
     }
 }
 
@@ -206,9 +220,16 @@ mod channel {
     use std::sync::Mutex;
 
     static TOGGLE_SENDER: Mutex<Option<Sender<()>>> = Mutex::new(None);
+    static MOVE_FOREGROUND_SENDER: Mutex<Option<Sender<()>>> = Mutex::new(None);
 
     pub fn set_sender(sender: Sender<()>) {
         if let Ok(mut guard) = TOGGLE_SENDER.lock() {
+            *guard = Some(sender);
+        }
+    }
+
+    pub fn set_move_foreground_sender(sender: Sender<()>) {
+        if let Ok(mut guard) = MOVE_FOREGROUND_SENDER.lock() {
             *guard = Some(sender);
         }
     }
@@ -217,12 +238,21 @@ mod channel {
         TOGGLE_SENDER.lock().ok().and_then(|mut guard| guard.take())
     }
 
+    pub fn take_move_foreground_sender() -> Option<Sender<()>> {
+        MOVE_FOREGROUND_SENDER
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take())
+    }
+
     pub fn channel() -> (Sender<()>, mpsc::Receiver<()>) {
         mpsc::channel(8)
     }
 }
 
-pub use channel::{channel, set_sender, take_sender};
+pub use channel::{
+    channel, set_move_foreground_sender, set_sender, take_move_foreground_sender, take_sender,
+};
 
 #[cfg(test)]
 mod tests {
@@ -233,6 +263,7 @@ mod tests {
         let default = GlobalHotKeyConfig::default();
         assert_eq!(default.to_storage(), "ctrl+alt+space");
         assert_eq!(default.toggle.unwrap().flags(), 0x0001 | 0x0002 | 0x4000);
+        assert_eq!(default.move_foreground.unwrap().to_storage(), "ctrl+alt+m");
         let win = HotKey::parse("Win+Shift+F12").unwrap();
         assert!(win.win && win.shift && win.key == 0x7b);
         assert_eq!(win.to_storage(), "shift+win+f12");
@@ -240,10 +271,15 @@ mod tests {
 
     #[test]
     fn rejects_invalid_bindings_and_supports_disabled() {
-        assert!(!GlobalHotKeyConfig::is_valid("space"));
-        assert!(!GlobalHotKeyConfig::is_valid("ctrl+unknown"));
-        assert!(!GlobalHotKeyConfig::is_valid("ctrl+a+b"));
-        assert_eq!(GlobalHotKeyConfig::parse("off").toggle, None);
-        assert_eq!(GlobalHotKeyConfig::parse("").to_storage(), "off");
+        assert_eq!(GlobalHotKeyConfig::normalized("space"), None);
+        assert_eq!(GlobalHotKeyConfig::normalized("ctrl+unknown"), None);
+        assert_eq!(GlobalHotKeyConfig::normalized("ctrl+a+b"), None);
+        assert_eq!(GlobalHotKeyConfig::normalized("off"), Some("off".into()));
+        assert_eq!(GlobalHotKeyConfig::normalized(""), Some("off".into()));
+        assert_eq!(
+            GlobalHotKeyConfig::normalized("ctrl+alt+space"),
+            Some("ctrl+alt+space".into())
+        );
+        assert_eq!(GlobalHotKeyConfig::normalized("CTRL+ALT+SPACE"), None);
     }
 }

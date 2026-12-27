@@ -22,8 +22,9 @@ pub(crate) use placement::{capture_position, restore_position, WindowPosition};
 pub(crate) use screens::cursor_position;
 pub(crate) use screens::enumerate_screens;
 pub(crate) use single_instance::{
-    is_foreground, manager_hwnd, notify_existing, recall_with_window, register_global_hotkey,
-    register_saved_hotkey, GlobalHotKey,
+    foreground_window, foreground_window_target, is_foreground, is_manager_window, is_valid_window,
+    manager_hwnd, notify_existing, recall_with_window, register_global_hotkey,
+    register_saved_hotkey, set_foreground, GlobalHotKey,
 };
 pub(crate) use windows::{enumerate_windows, is_current, window_placement};
 

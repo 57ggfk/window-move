@@ -1,5 +1,7 @@
-use super::{global_toggle::ToggleMessage, App, Message, ViewMode};
-use crate::global_hotkey::GlobalHotKeyConfig;
+use super::{
+    foreground_move::ForegroundMoveMessage, global_toggle::ToggleMessage, App, Message, ViewMode,
+};
+use crate::global_hotkey::{MOVE_FOREGROUND_ID, TOGGLE_ID};
 use iced::{Size, Task};
 
 impl App {
@@ -27,37 +29,32 @@ impl App {
                 return self.capture_previews();
             }
             Message::GlobalHotKey(ToggleMessage::Pressed) => return self.toggle_global(),
+            Message::GlobalForegroundMove(ForegroundMoveMessage::Pressed) => {
+                return self.move_foreground_global()
+            }
             Message::HotKeyInput(value) => {
                 self.menu.cancel();
                 self.hotkey_setting = value;
             }
+            Message::ForegroundHotKeyInput(value) => {
+                self.menu.cancel();
+                self.foreground_hotkey_setting = value;
+            }
             Message::SaveHotKey => {
                 self.menu.cancel();
-                let raw = self.hotkey_setting.trim();
-                if !GlobalHotKeyConfig::is_valid(raw) {
-                    self.status = "快捷键格式无效，示例 ctrl+alt+space 或 off".into();
-                    return Task::none();
-                }
-                let config = GlobalHotKeyConfig::parse(raw);
-                let raw_config = GlobalHotKeyConfig::parse(raw);
-                if raw != raw_config.to_storage() && raw_config.toggle.is_some() {
-                    self.status = "快捷键格式无效，示例 ctrl+alt+space 或 off".into();
-                    return Task::none();
-                }
-                let hotkey = config.toggle;
-                if let Err(error) = crate::win32::register_global_hotkey(hotkey) {
-                    self.status = format!("快捷键 {} 被占用或不可用: {error}", config.to_storage());
-                    return Task::none();
-                }
-                if let Err(error) = crate::global_hotkey_config::save(hotkey) {
-                    self.status = format!("快捷键设置保存失败: {error}");
-                    return Task::none();
-                }
-                self.hotkey_setting = config.to_storage();
-                self.status = match config.toggle {
-                    Some(key) => format!("全局快捷键已设为 {key}"),
-                    None => "全局快捷键已停用".into(),
-                };
+                return self.save_global_hotkey(
+                    TOGGLE_ID,
+                    &self.hotkey_setting.clone(),
+                    "唤出/隐藏",
+                );
+            }
+            Message::SaveForegroundHotKey => {
+                self.menu.cancel();
+                return self.save_global_hotkey(
+                    MOVE_FOREGROUND_ID,
+                    &self.foreground_hotkey_setting.clone(),
+                    "前台窗口移屏",
+                );
             }
             Message::SettingsSection(section) => {
                 self.menu.cancel();
@@ -198,5 +195,98 @@ impl App {
         }
         self.refresh();
         self.capture_previews()
+    }
+
+    fn save_global_hotkey(&mut self, id: i32, raw: &str, name: &str) -> Task<Message> {
+        let Some(hotkey) = crate::global_hotkey_config::validate(raw, id) else {
+            self.status = format!("{name}快捷键格式无效，示例 ctrl+alt+m 或 off");
+            return Task::none();
+        };
+        if let Err(error) = crate::win32::register_global_hotkey(id, hotkey) {
+            self.status = format!("{name}快捷键被占用或不可用: {error}");
+            return Task::none();
+        }
+        let current = crate::global_hotkey_config::load();
+        let (toggle, move_foreground) = if id == TOGGLE_ID {
+            (hotkey, current.move_foreground)
+        } else {
+            (current.toggle, hotkey)
+        };
+        if let Err(error) = crate::global_hotkey_config::save(toggle, move_foreground) {
+            self.status = format!("{name}快捷键设置保存失败: {error}");
+            return Task::none();
+        }
+        if id == TOGGLE_ID {
+            self.hotkey_setting = hotkey.map_or_else(|| "off".into(), |key| key.to_storage());
+        } else {
+            self.foreground_hotkey_setting =
+                hotkey.map_or_else(|| "off".into(), |key| key.to_storage());
+        }
+        self.status = match hotkey {
+            Some(key) => format!("{name}全局快捷键已设为 {key}"),
+            None => format!("{name}全局快捷键已停用"),
+        };
+        Task::none()
+    }
+
+    fn move_foreground_global(&mut self) -> Task<Message> {
+        self.menu.cancel();
+        let hwnd = crate::win32::foreground_window();
+        if !crate::win32::is_valid_window(hwnd) {
+            self.status = "前台窗口已失效，未移动".into();
+            return Task::none();
+        }
+        if crate::win32::is_manager_window(hwnd) {
+            self.status = "前台是管理器窗口，未移动".into();
+            return Task::none();
+        }
+        let screens = match crate::win32::enumerate_screens() {
+            Ok(screens) => screens,
+            Err(error) => {
+                self.status = format!("读取屏幕失败: {error}");
+                return Task::none();
+            }
+        };
+        let cursor = match crate::win32::cursor_position() {
+            Ok(cursor) => cursor,
+            Err(error) => {
+                self.status = format!("读取鼠标位置失败: {error}");
+                return Task::none();
+            }
+        };
+        let Some((index, _)) = super::commands::screen_at_cursor(&screens, cursor) else {
+            self.status = "鼠标不在任何屏幕上，未移动".into();
+            return Task::none();
+        };
+        let target = match crate::win32::foreground_window_target() {
+            Some(target) => target,
+            None => {
+                self.status = "无法识别前台窗口，未移动".into();
+                return Task::none();
+            }
+        };
+        let before = match crate::win32::capture_position(target, &screens) {
+            Ok(before) => before,
+            Err(error) => {
+                self.status = format!("前台窗口不可移动: {error}");
+                return Task::none();
+            }
+        };
+        if let Err(error) = crate::win32::move_window_to_screen(hwnd, index, &screens) {
+            self.status = format!("前台窗口移屏失败: {error}");
+            return Task::none();
+        }
+        let after =
+            crate::win32::window_placement(hwnd).filter(|_| crate::win32::is_current(target));
+        if after.map(|placement| placement.monitor) != Some(screens[index].monitor) {
+            self.status = "窗口没有移到鼠标所在屏幕".into();
+            return Task::none();
+        }
+        if before.changed(after.unwrap()) {
+            self.last_move = Some(before);
+        }
+        crate::win32::set_foreground(hwnd);
+        self.status = format!("已将前台窗口移到屏幕 {}", index + 1);
+        Task::none()
     }
 }

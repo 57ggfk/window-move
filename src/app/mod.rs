@@ -1,6 +1,7 @@
 mod canvas;
 mod commands;
 mod drag;
+mod foreground_move;
 mod global_toggle;
 mod input;
 mod list;
@@ -24,6 +25,7 @@ use crate::layout::LayoutDirection;
 use crate::model::{Screen, WindowInfo, WindowPlacement, WindowTarget};
 use commands::Command;
 use drag::Drag;
+use foreground_move::ForegroundMoveMessage;
 use global_toggle::ToggleMessage;
 use iced::Size;
 use iced_cube::{context_menu, toggle_group};
@@ -74,8 +76,11 @@ enum Message {
     SearchSubmitted,
     Refresh,
     GlobalHotKey(ToggleMessage),
+    GlobalForegroundMove(ForegroundMoveMessage),
     HotKeyInput(String),
+    ForegroundHotKeyInput(String),
     SaveHotKey,
+    SaveForegroundHotKey,
     SettingsSection(Option<view::Section>),
     ViewChanged(toggle_group::Event<ViewMode>),
     Direction(LayoutDirection),
@@ -120,6 +125,7 @@ struct App {
     manager_window_id: Option<iced::window::Id>,
     previews: PreviewCache,
     hotkey_setting: String,
+    foreground_hotkey_setting: String,
     settings: Option<view::Section>,
 }
 
@@ -129,6 +135,9 @@ impl App {
             display_scale: 1.0,
             manager_topmost: true,
             hotkey_setting: crate::global_hotkey_config::load().to_storage(),
+            foreground_hotkey_setting: crate::global_hotkey_config::load()
+                .move_foreground
+                .map_or_else(|| "off".into(), |key| key.to_storage()),
             ..Self::default()
         };
         if args.iter().any(|arg| arg == "layout") {
@@ -175,6 +184,7 @@ pub(crate) fn run(args: Vec<String>, _toggle: crate::win32::GlobalHotKey) -> ice
         iced::Subscription::batch([
             display,
             global_toggle::subscription().map(Message::GlobalHotKey),
+            foreground_move::subscription().map(Message::GlobalForegroundMove),
             shortcuts::subscription(app.menu.state.is_open()),
             iced::Subscription::run_with(handles, |handles| tracking::watch_windows(handles)),
         ])
