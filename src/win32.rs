@@ -8,6 +8,7 @@ mod actions;
 mod capture;
 mod ffi;
 mod manager_icon;
+mod placement;
 mod screens;
 mod windows;
 
@@ -16,7 +17,8 @@ pub(crate) use actions::{
 };
 pub(crate) use capture::{capture_window, window_icon, ICON_SIZE};
 pub(crate) use manager_icon::set_manager_icons;
-pub(crate) use screens::enumerate_screens;
+pub(crate) use placement::{capture_position, restore_position, WindowPosition};
+pub(crate) use screens::{cursor_position, enumerate_screens};
 pub(crate) use windows::{enumerate_windows, is_current, window_placement};
 
 pub(crate) fn attach_parent_console() {

@@ -5,11 +5,30 @@ pub(super) type HMONITOR = *mut c_void;
 pub(super) type HDC = *mut c_void;
 
 #[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct RawRect {
     pub(super) left: i32,
     pub(super) top: i32,
     pub(super) right: i32,
     pub(super) bottom: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct RawPoint {
+    pub(super) x: i32,
+    pub(super) y: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct NativePlacement {
+    pub(super) length: u32,
+    pub(super) flags: u32,
+    pub(super) show_cmd: u32,
+    pub(super) min_position: RawPoint,
+    pub(super) max_position: RawPoint,
+    pub(super) normal_position: RawRect,
 }
 
 #[repr(C)]
@@ -22,6 +41,9 @@ pub(super) struct MonitorInfo {
 
 #[link(name = "user32")]
 extern "system" {
+    pub(super) fn GetCursorPos(point: *mut RawPoint) -> i32;
+    pub(super) fn GetWindowPlacement(hwnd: HWND, placement: *mut NativePlacement) -> i32;
+    pub(super) fn SetWindowPlacement(hwnd: HWND, placement: *const NativePlacement) -> i32;
     pub(super) fn EnumDisplayMonitors(
         dc: HDC,
         clip: *const RawRect,

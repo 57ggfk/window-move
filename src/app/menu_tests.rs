@@ -9,6 +9,7 @@ use iced_cube::dropdown_menu;
 
 mod batch;
 mod layout_menu;
+mod movement;
 
 fn sample() -> App {
     let rect = Rect {
@@ -182,7 +183,7 @@ fn scrolling_closes_the_screen_submenu_and_invalidates_its_commands() {
     assert_eq!(app.selected, Some(22));
     key(&mut app, Named::ArrowDown);
     key(&mut app, Named::ArrowRight);
-    let stale = activate(&app, Command::MoveToScreen(0));
+    let stale = activate(&app, Command::MoveToScreen(app.screens[0].target()));
     let generation = app.menu.generation;
 
     // Already at the top. An unchanged viewport must not dismiss the menu.
@@ -356,12 +357,15 @@ fn queued_shortcuts_cannot_change_a_new_menu_target() {
 fn screen_submenu_tracks_snapshot_and_keyboard_cancel_rejects_late_choices() {
     use iced::keyboard::key::Named;
     let mut app = sample();
+    let screens = app.screens.clone();
     for count in [2, 1, 0] {
         app.screens.truncate(count);
         press_row(&mut app, 0, Button::Right);
         let menu = app.menu.state.menu();
         for i in 0..2 {
-            let item = menu.item(MenuItem::Command(Command::MoveToScreen(i)));
+            let item = menu.item(MenuItem::Command(Command::MoveToScreen(
+                screens[i].target(),
+            )));
             assert_eq!(item.is_some(), i < count);
             if let Some(item) = item {
                 assert!(item.label.contains(&format!("屏幕 {}", i + 1)));
@@ -395,7 +399,7 @@ fn changing_context_discards_stale_commands_even_after_reopening() {
     ] {
         let mut app = sample();
         press_row(&mut app, 0, Button::Right);
-        let stale = activate(&app, Command::MoveToScreen(0));
+        let stale = activate(&app, Command::MoveToScreen(app.screens[0].target()));
         let _ = app.update(change);
         assert!(!app.menu.state.is_open());
         let status = app.status.clone();
@@ -449,7 +453,7 @@ fn changed_owner_and_missing_handle_fail_visibly() {
     assert!(!app.menu.state.is_open());
     let mut app = sample();
     press_row(&mut app, 1, Button::Right);
-    let stale = activate(&app, Command::MoveToScreen(0));
+    let stale = activate(&app, Command::MoveToScreen(app.screens[0].target()));
     app.windows[1].pid += 1;
     let _ = app.update(stale);
     assert!(app.status.contains("失效"));

@@ -38,7 +38,12 @@ impl App {
         } else {
             text(&self.status)
         };
-        let status_bar = container(status).padding(6).width(Length::Fill);
+        let undo = button("撤销上次移动 (Ctrl+Z)").on_press_maybe(
+            (self.last_move.is_some() && self.drag.is_none() && !self.menu.state.is_open())
+                .then_some(Message::UndoMove),
+        );
+        let status_bar =
+            row![container(status).padding(6).width(Length::Fill), undo].align_y(Alignment::Center);
         let view = column![toolbar, content, status_bar].padding(8).spacing(6);
         self.route_input(view.into())
     }
@@ -66,16 +71,20 @@ impl App {
         ]
         .spacing(4);
         let target = win.target();
-        for i in 0..self.screens.len() {
+        for (index, screen) in self.screens.iter().enumerate() {
             menu = menu.push(
-                button(text(format!("移动到屏幕 {}", i + 1)))
-                    .on_press(Message::Run(target, Command::MoveToScreen(i)))
+                button(text(format!("移动到屏幕 {}", index + 1)))
+                    .on_press(Message::Run(target, Command::MoveToScreen(screen.target())))
                     .width(Length::Fill),
             );
         }
         for (label, command) in ACTIONS {
             menu = menu.push(button(label).on_press(Message::Run(target, command)));
         }
+        menu = menu.push(
+            button("移到鼠标所在屏幕 (Ctrl+Shift+M)")
+                .on_press(Message::Run(target, Command::MoveToCursor)),
+        );
         container(scrollable(menu))
             .padding(10)
             .width(220)
