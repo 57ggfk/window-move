@@ -22,7 +22,7 @@ mod shortcut_tests;
 mod view_tests;
 
 use crate::layout::LayoutDirection;
-use crate::model::{Screen, WindowInfo, WindowPlacement, WindowTarget};
+use crate::model::{is_offscreen, Screen, WindowInfo, WindowPlacement, WindowState, WindowTarget};
 use commands::Command;
 use drag::Drag;
 use foreground_move::ForegroundMoveMessage;
@@ -82,6 +82,7 @@ enum Message {
     SaveHotKey,
     SaveForegroundHotKey,
     SettingsSection(Option<view::Section>),
+    ShowOffscreenPanel(bool),
     ViewChanged(toggle_group::Event<ViewMode>),
     Direction(LayoutDirection),
     ThumbnailMode(ThumbnailMode),
@@ -127,6 +128,7 @@ struct App {
     hotkey_setting: String,
     foreground_hotkey_setting: String,
     settings: Option<view::Section>,
+    offscreen_panel: bool,
 }
 
 impl App {
@@ -151,6 +153,16 @@ impl App {
     fn selected_window(&self) -> Option<&WindowInfo> {
         self.selected
             .and_then(|sel| self.windows.iter().find(|w| w.hwnd == sel))
+    }
+
+    fn offscreen_candidates(&self) -> Vec<WindowInfo> {
+        self.windows
+            .iter()
+            .filter(|win| {
+                win.state == WindowState::Normal && is_offscreen(&win.rect, &self.screens)
+            })
+            .cloned()
+            .collect()
     }
 }
 

@@ -32,6 +32,7 @@ impl App {
         };
         let side: Element<'_, Message> = match self.settings {
             Some(_) => self.settings_panel(),
+            None if self.offscreen_panel => self.offscreen_panel_view(),
             None => self.side_panel(),
         };
         let content: Element<'_, Message> = row![main, side].spacing(8).width(Length::Fill).into();
@@ -159,6 +160,7 @@ impl App {
             iced::widget::toggler(self.manager_topmost)
                 .label("本工具置顶")
                 .on_toggle(|_| Message::ToggleManagerTopmost),
+            button("找回屏外窗口").on_press(Message::ShowOffscreenPanel(!self.offscreen_panel)),
             button("设置").on_press(Message::SettingsSection(Some(Section::ForegroundHotKey))),
             button("刷新").on_press(Message::Refresh),
         ]
@@ -166,5 +168,35 @@ impl App {
         .align_y(Alignment::Center)
         .wrap()
         .into()
+    }
+
+    fn offscreen_panel_view(&self) -> Element<'_, Message> {
+        let mut content = column![text("屏外窗口").size(16)];
+        if self.offscreen_candidates().is_empty() {
+            content = content.push(text("当前没有屏外普通窗口").size(12));
+        } else {
+            for win in &self.windows {
+                if win.state != crate::model::WindowState::Normal
+                    || !crate::model::is_offscreen(&win.rect, &self.screens)
+                {
+                    continue;
+                }
+                content = content.push(
+                    button(column![
+                        text(truncate_title(&win.title, 24)).size(12),
+                        text(&win.program).size(11),
+                    ])
+                    .on_press(Message::Run(win.target(), Command::RecoverOffscreen))
+                    .width(Length::Fill),
+                );
+            }
+        }
+        content = content.push(button("返回").on_press(Message::ShowOffscreenPanel(false)));
+        container(scrollable(content))
+            .padding(10)
+            .width(220)
+            .height(Length::Fill)
+            .style(container::rounded_box)
+            .into()
     }
 }

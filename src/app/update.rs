@@ -58,7 +58,13 @@ impl App {
             }
             Message::SettingsSection(section) => {
                 self.menu.cancel();
+                self.offscreen_panel = false;
                 self.settings = section;
+            }
+            Message::ShowOffscreenPanel(open) => {
+                self.menu.cancel();
+                self.settings = None;
+                self.offscreen_panel = open;
             }
             Message::ViewChanged(event) => {
                 drop(self.drag_end());

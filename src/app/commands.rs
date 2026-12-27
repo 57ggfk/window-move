@@ -1,5 +1,5 @@
 use super::{App, Message};
-use crate::model::{Screen, ScreenTarget, WindowAction, WindowTarget};
+use crate::model::{is_offscreen, Screen, ScreenTarget, WindowAction, WindowState, WindowTarget};
 use crate::win32;
 use iced::Task;
 
@@ -7,6 +7,7 @@ use iced::Task;
 pub(super) enum Command {
     MoveToScreen(ScreenTarget),
     MoveToCursor,
+    RecoverOffscreen,
     Center,
     Action(WindowAction),
 }
@@ -48,6 +49,14 @@ impl App {
             self.status = "目标窗口已失效，请刷新后重新选择".into();
             return Task::none();
         };
+        if command == Command::RecoverOffscreen {
+            let rect = win.rect;
+            let state = win.state;
+            if state != WindowState::Normal || !is_offscreen(&rect, &self.screens) {
+                self.status = "窗口已可见或状态改变，无需找回".into();
+                return Task::none();
+            }
+        }
         if let Command::Action(action) = command {
             return self.perform_action(win.hwnd, action);
         }
@@ -70,6 +79,9 @@ impl App {
         let destination = match command {
             Command::MoveToScreen(screen) => Some(screen),
             Command::MoveToCursor => {
+                screen_at_cursor(&screens, win32::cursor_position()?).map(|(_, screen)| screen)
+            }
+            Command::RecoverOffscreen => {
                 screen_at_cursor(&screens, win32::cursor_position()?).map(|(_, screen)| screen)
             }
             Command::Center => Some(before.screen()),
