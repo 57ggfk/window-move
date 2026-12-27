@@ -1,6 +1,5 @@
 use super::commands::{Command, ACTIONS};
 use super::{shortcuts, App, Message, ThumbnailMode, ViewMode};
-use crate::global_hotkey::GlobalHotKeyConfig;
 use crate::layout::LayoutDirection;
 use iced::widget::{button, column, container, row, scrollable, text, text_input};
 use iced::{Alignment, Element, Length};
@@ -21,7 +20,7 @@ pub(super) fn truncate_title(title: &str, max_chars: usize) -> String {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Section {
-    HotKey,
+    ForegroundHotKey,
 }
 
 impl App {
@@ -105,13 +104,18 @@ impl App {
             .on_input(Message::HotKeyInput)
             .on_submit(Message::SaveHotKey)
             .padding(4);
-        let configured = GlobalHotKeyConfig::parse(&self.hotkey_setting).to_storage();
+        let foreground = text_input("如 ctrl+alt+m 或 off", &self.foreground_hotkey_setting)
+            .on_input(Message::ForegroundHotKeyInput)
+            .on_submit(Message::SaveForegroundHotKey)
+            .padding(4);
         column![
             text("设置中心").size(16),
             text("唤出/隐藏全局快捷键"),
             binding,
             button("保存快捷键").on_press(Message::SaveHotKey),
-            text(format!("当前: {configured}")),
+            text("前台窗口移屏全局快捷键"),
+            foreground,
+            button("保存前台移屏快捷键").on_press(Message::SaveForegroundHotKey),
             button("返回").on_press(Message::SettingsSection(None)),
         ]
         .spacing(6)
@@ -155,7 +159,7 @@ impl App {
             iced::widget::toggler(self.manager_topmost)
                 .label("本工具置顶")
                 .on_toggle(|_| Message::ToggleManagerTopmost),
-            button("设置").on_press(Message::SettingsSection(Some(Section::HotKey))),
+            button("设置").on_press(Message::SettingsSection(Some(Section::ForegroundHotKey))),
             button("刷新").on_press(Message::Refresh),
         ]
         .spacing(6)

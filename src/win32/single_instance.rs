@@ -1,12 +1,12 @@
 use super::ffi::{
     raw_to_rect, CreateMutexW, CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowW,
-    GetCursorPos, GetForegroundWindow, GetModuleHandleW, GetWindowRect, IsIconic, IsWindow,
-    IsWindowVisible, RawPoint, RawRect, RegisterClassW, RegisterHotKey, ReleaseMutex,
-    SetForegroundWindow, SetWindowPos, ShowWindow, UnregisterHotKey, WndClassW,
-    ERROR_ALREADY_EXISTS, ERROR_HOTKEY_ALREADY_EXISTS, HWND_MESSAGE, WM_HOTKEY,
+    GetForegroundWindow, GetModuleHandleW, GetWindowRect, IsIconic, IsWindow, IsWindowVisible,
+    RawRect, RegisterClassW, RegisterHotKey, ReleaseMutex, SetForegroundWindow, SetWindowPos,
+    ShowWindow, UnregisterHotKey, WndClassW, ERROR_ALREADY_EXISTS, ERROR_HOTKEY_ALREADY_EXISTS,
+    HWND_MESSAGE, WM_HOTKEY,
 };
-use super::screens::enumerate_screens;
-use crate::global_hotkey::{HotKey, TOGGLE_ID};
+use super::screens::{cursor_position, enumerate_screens};
+use crate::global_hotkey::{HotKey, MOVE_FOREGROUND_ID, TOGGLE_ID};
 use crate::model::Rect;
 use std::ffi::c_void;
 use std::io;
@@ -66,6 +66,12 @@ unsafe extern "system" fn hotkey_proc(
     match message {
         WM_HOTKEY if wparam == TOGGLE_ID as usize => {
             if let Some(mut sender) = crate::global_hotkey::take_sender() {
+                let _ = sender.try_send(());
+            }
+            0
+        }
+        WM_HOTKEY if wparam == MOVE_FOREGROUND_ID as usize => {
+            if let Some(mut sender) = crate::global_hotkey::take_move_foreground_sender() {
                 let _ = sender.try_send(());
             }
             0
@@ -131,12 +137,12 @@ impl GlobalHotKey {
         self.singleton.is_some()
     }
 
-    pub fn register(&self, hotkey: Option<HotKey>) -> io::Result<()> {
-        unsafe { UnregisterHotKey(self.hwnd, TOGGLE_ID) };
+    pub fn register(&self, id: i32, hotkey: Option<HotKey>) -> io::Result<()> {
+        unsafe { UnregisterHotKey(self.hwnd, id) };
         let Some(hotkey) = hotkey else {
             return Ok(());
         };
-        if unsafe { RegisterHotKey(self.hwnd, TOGGLE_ID, hotkey.flags(), hotkey.key) } == 0 {
+        if unsafe { RegisterHotKey(self.hwnd, id, hotkey.flags(), hotkey.key) } == 0 {
             return Err(io::Error::last_os_error());
         }
         Ok(())
@@ -145,33 +151,43 @@ impl GlobalHotKey {
 
 pub fn register_saved_hotkey(toggle: &GlobalHotKey) -> io::Result<()> {
     let config = crate::global_hotkey_config::load();
-    match config.toggle {
-        Some(hotkey) => match toggle.register(Some(hotkey)) {
-            Ok(()) => Ok(()),
-            Err(error) if error.raw_os_error() == Some(ERROR_HOTKEY_ALREADY_EXISTS as i32) => {
-                let _ = toggle.register(None);
-                eprintln!("全局快捷键 {} 已被占用，已停用", hotkey);
-                Ok(())
-            }
-            Err(error) => Err(error),
-        },
-        None => {
-            toggle.register(None)?;
-            Ok(())
+    let mut error = None;
+    for (id, hotkey, name) in [
+        (TOGGLE_ID, config.toggle, "唤出/隐藏"),
+        (MOVE_FOREGROUND_ID, config.move_foreground, "前台窗口移屏"),
+    ] {
+        let result = match hotkey {
+            Some(hotkey) => match toggle.register(id, Some(hotkey)) {
+                Ok(()) => Ok(()),
+                Err(error) if error.raw_os_error() == Some(ERROR_HOTKEY_ALREADY_EXISTS as i32) => {
+                    let _ = toggle.register(id, None);
+                    eprintln!("{name}全局快捷键 {} 已被占用，已停用", hotkey);
+                    Ok(())
+                }
+                Err(error) => Err(error),
+            },
+            None => toggle.register(id, None),
+        };
+        if let Err(failure) = result {
+            error = Some(failure);
         }
+    }
+    match error {
+        Some(error) => Err(error),
+        None => Ok(()),
     }
 }
 
-pub fn register_global_hotkey(hotkey: Option<HotKey>) -> io::Result<()> {
+pub fn register_global_hotkey(id: i32, hotkey: Option<HotKey>) -> io::Result<()> {
     let hwnd = ACTIVATION_WINDOW.load(Ordering::SeqCst);
     if hwnd == 0 || unsafe { IsWindow(hwnd) } == 0 {
         return Err(io::Error::other("全局快捷键窗口不可用"));
     }
-    unsafe { UnregisterHotKey(hwnd, TOGGLE_ID) };
+    unsafe { UnregisterHotKey(hwnd, id) };
     let Some(hotkey) = hotkey else {
         return Ok(());
     };
-    if unsafe { RegisterHotKey(hwnd, TOGGLE_ID, hotkey.flags(), hotkey.key) } == 0 {
+    if unsafe { RegisterHotKey(hwnd, id, hotkey.flags(), hotkey.key) } == 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(())
@@ -181,6 +197,7 @@ impl Drop for GlobalHotKey {
     fn drop(&mut self) {
         unsafe {
             UnregisterHotKey(self.hwnd, TOGGLE_ID);
+            UnregisterHotKey(self.hwnd, MOVE_FOREGROUND_ID);
             if ACTIVATION_WINDOW
                 .compare_exchange(self.hwnd, 0, Ordering::SeqCst, Ordering::SeqCst)
                 .is_ok()
@@ -192,14 +209,11 @@ impl Drop for GlobalHotKey {
 }
 
 pub fn recall_with_window(hwnd: usize) -> io::Result<()> {
-    let mut point = RawPoint { x: 0, y: 0 };
-    if unsafe { GetCursorPos(&mut point) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
+    let point = cursor_position()?;
     let screens = enumerate_screens()?;
     let screen = screens
         .iter()
-        .find(|screen| screen.rect.contains(point.x, point.y))
+        .find(|screen| screen.rect.contains(point.0, point.1))
         .or_else(|| screens.iter().find(|screen| screen.primary))
         .or_else(|| screens.first())
         .ok_or_else(|| io::Error::other("no display available"))?;
@@ -265,4 +279,33 @@ pub unsafe fn manager_hwnd() -> usize {
 
 pub fn is_foreground(hwnd: usize) -> bool {
     unsafe { GetForegroundWindow() == hwnd }
+}
+
+pub fn is_manager_window(hwnd: usize) -> bool {
+    let title = unsafe { super::windows::window_title(hwnd) }.to_lowercase();
+    title.starts_with("window move")
+        || title.starts_with("window-move")
+        || title.starts_with("window_move")
+}
+
+pub fn foreground_window_target() -> Option<crate::model::WindowTarget> {
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd == 0 || unsafe { IsWindow(hwnd) } == 0 {
+        return None;
+    }
+    let mut pid = 0u32;
+    unsafe { super::ffi::GetWindowThreadProcessId(hwnd, &mut pid) };
+    Some(crate::model::WindowTarget { hwnd, pid })
+}
+
+pub fn foreground_window() -> usize {
+    unsafe { GetForegroundWindow() }
+}
+
+pub fn is_valid_window(hwnd: usize) -> bool {
+    hwnd != 0 && unsafe { IsWindow(hwnd) } != 0
+}
+
+pub fn set_foreground(hwnd: usize) {
+    unsafe { SetForegroundWindow(hwnd) };
 }
