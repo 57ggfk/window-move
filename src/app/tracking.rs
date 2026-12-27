@@ -1,40 +1,101 @@
 use super::{App, Message, ViewMode};
-use crate::model::{WindowInfo, WindowPlacement};
+use crate::model::{Screen, WindowInfo, WindowPlacement};
 use crate::win32;
 use iced::Task;
 
 #[derive(Default)]
-struct PlacementWatch {
-    previous: Option<Option<WindowPlacement>>,
-    reported: bool,
+struct DesktopSnapshot {
+    screens: Vec<Screen>,
+    placements: Vec<(usize, Option<WindowPlacement>)>,
 }
 
-impl PlacementWatch {
-    fn observe(&mut self, placement: Option<WindowPlacement>) -> bool {
-        if self.previous != Some(placement) {
-            self.previous = Some(placement);
-            self.reported = false;
-            return false;
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum DesktopChange {
+    None,
+    ScreensChanged {
+        moved: Vec<(usize, Option<WindowPlacement>)>,
+    },
+    WindowListChanged,
+    PlacementsChanged(Vec<usize>),
+}
+
+impl DesktopSnapshot {
+    pub(super) fn observe(
+        &mut self,
+        screens: Vec<Screen>,
+        placements: Vec<(usize, Option<WindowPlacement>)>,
+    ) -> DesktopChange {
+        if self.screens != screens {
+            self.screens = screens;
+            self.placements = placements;
+            return DesktopChange::ScreensChanged { moved: Vec::new() };
         }
-        !self.reported
+        let old_ids: Vec<usize> = self.placements.iter().map(|(hwnd, _)| *hwnd).collect();
+        let new_ids: Vec<usize> = placements.iter().map(|(hwnd, _)| *hwnd).collect();
+        if old_ids != new_ids {
+            self.placements = placements;
+            return DesktopChange::WindowListChanged;
+        }
+        let changed: Vec<usize> = self
+            .placements
+            .iter()
+            .zip(placements.iter())
+            .filter(|((_, old), (_, new))| old != new)
+            .map(|((hwnd, _), _)| *hwnd)
+            .collect();
+        self.placements = placements;
+        if changed.is_empty() {
+            DesktopChange::None
+        } else {
+            DesktopChange::PlacementsChanged(changed)
+        }
     }
 }
 
-pub(super) fn watch_windows(handles: &[usize]) -> iced::futures::channel::mpsc::Receiver<Message> {
+pub(super) fn watch_desktop() -> iced::futures::channel::mpsc::Receiver<Message> {
     let (mut sender, receiver) = iced::futures::channel::mpsc::channel(16);
-    let mut watches: Vec<_> = handles
-        .iter()
-        .map(|&hwnd| (hwnd, PlacementWatch::default()))
-        .collect();
     std::thread::spawn(move || {
-        while !watches.is_empty() && !sender.is_closed() {
+        let mut snapshot = DesktopSnapshot::default();
+        while !sender.is_closed() {
             std::thread::sleep(std::time::Duration::from_millis(150));
-            for (hwnd, watch) in &mut watches {
-                let placement = win32::window_placement(*hwnd);
-                if watch.observe(placement) {
-                    watch.reported = sender
-                        .try_send(Message::WindowSettled(*hwnd, placement))
-                        .is_ok();
+            let Ok(screens) = win32::enumerate_screens() else {
+                continue;
+            };
+            let windows = win32::enumerate_windows(0, &screens);
+            let placements = windows
+                .iter()
+                .map(|win| (win.hwnd, win32::window_placement(win.hwnd)))
+                .collect();
+            match snapshot.observe(screens.clone(), placements) {
+                DesktopChange::None => {}
+                DesktopChange::ScreensChanged { .. } => {
+                    if sender
+                        .try_send(Message::DesktopScreensChanged(screens))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                DesktopChange::WindowListChanged => {
+                    if sender.try_send(Message::DesktopWindowListChanged).is_err() {
+                        break;
+                    }
+                }
+                DesktopChange::PlacementsChanged(changed) => {
+                    let mut failed = false;
+                    for hwnd in changed {
+                        let placement = win32::window_placement(hwnd);
+                        if sender
+                            .try_send(Message::DesktopWindowPlacement(hwnd, placement))
+                            .is_err()
+                        {
+                            failed = true;
+                            break;
+                        }
+                    }
+                    if failed {
+                        break;
+                    }
                 }
             }
         }
@@ -119,6 +180,67 @@ mod preview_tests {
     use crate::model::{Rect, WindowState};
     use iced::widget::image;
 
+    fn screen(monitor: usize) -> Screen {
+        Screen {
+            monitor,
+            rect: Rect {
+                right: 1920,
+                bottom: 1080,
+                ..Rect::default()
+            },
+            primary: monitor == 1,
+            dpi: 96,
+        }
+    }
+
+    #[test]
+    fn desktop_snapshot_distinguishes_screens_list_and_placements() {
+        let mut snapshot = DesktopSnapshot::default();
+        assert!(matches!(
+            snapshot.observe(vec![screen(1)], vec![]),
+            DesktopChange::ScreensChanged { .. }
+        ));
+        let first = vec![screen(1)];
+        let placement = WindowPlacement {
+            rect: Rect {
+                right: 800,
+                bottom: 600,
+                ..Rect::default()
+            },
+            monitor: 1,
+            state: WindowState::Normal,
+            topmost: false,
+        };
+        assert_eq!(
+            snapshot.observe(first.clone(), vec![(11, Some(placement))]),
+            DesktopChange::WindowListChanged
+        );
+        assert_eq!(
+            snapshot.observe(first.clone(), vec![(11, Some(placement))]),
+            DesktopChange::None
+        );
+        let restored = WindowPlacement {
+            state: WindowState::Maximized,
+            ..placement
+        };
+        assert_eq!(
+            snapshot.observe(first.clone(), vec![(11, Some(restored))]),
+            DesktopChange::PlacementsChanged(vec![11])
+        );
+        assert_eq!(
+            snapshot.observe(first.clone(), vec![(11, None)]),
+            DesktopChange::PlacementsChanged(vec![11])
+        );
+        assert_eq!(
+            snapshot.observe(first.clone(), vec![(11, Some(placement)), (22, None)]),
+            DesktopChange::WindowListChanged
+        );
+        assert!(matches!(
+            snapshot.observe(vec![screen(1), screen(2)], vec![(11, Some(placement))]),
+            DesktopChange::ScreensChanged { .. }
+        ));
+    }
+
     fn placement(width: i32, state: WindowState) -> WindowPlacement {
         WindowPlacement {
             rect: Rect {
@@ -134,17 +256,32 @@ mod preview_tests {
 
     #[test]
     fn resize_waits_for_stable_bounds_and_reports_once() {
-        let mut watch = PlacementWatch::default();
+        let mut snapshot = DesktopSnapshot::default();
         for width in [800, 1010, 1280] {
-            assert!(!watch.observe(Some(placement(width, WindowState::Normal))));
+            let change = snapshot.observe(
+                vec![screen(1)],
+                vec![(11, Some(placement(width, WindowState::Normal)))],
+            );
+            assert_ne!(change, DesktopChange::None);
         }
-        let maximized = Some(placement(1280, WindowState::Maximized));
-        assert!(!watch.observe(maximized));
-        assert!(watch.observe(maximized));
-        watch.reported = true;
-        assert!(!watch.observe(maximized));
-        assert!(!watch.observe(None));
-        assert!(watch.observe(None));
+        assert_eq!(
+            snapshot.observe(
+                vec![screen(1)],
+                vec![(11, Some(placement(1280, WindowState::Normal)))]
+            ),
+            DesktopChange::None
+        );
+        assert_eq!(
+            snapshot.observe(
+                vec![screen(1)],
+                vec![(11, Some(placement(1280, WindowState::Maximized)))]
+            ),
+            DesktopChange::PlacementsChanged(vec![11])
+        );
+        assert_eq!(
+            snapshot.observe(vec![screen(1)], vec![(11, None)]),
+            DesktopChange::PlacementsChanged(vec![11])
+        );
     }
 
     #[test]
