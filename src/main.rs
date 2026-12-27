@@ -8,6 +8,7 @@ mod layout;
 mod model;
 mod search;
 mod settings;
+mod theme;
 mod win32;
 
 fn main() -> iced::Result {

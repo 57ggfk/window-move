@@ -12,6 +12,7 @@ mod manager_icon;
 mod placement;
 mod screens;
 mod single_instance;
+mod theme;
 mod windows;
 
 pub(crate) use actions::{
@@ -23,11 +24,13 @@ pub(crate) use manager_icon::set_manager_icons;
 pub(crate) use placement::{capture_position, restore_position, WindowPosition};
 pub(crate) use screens::cursor_position;
 pub(crate) use screens::enumerate_screens;
+pub(crate) use single_instance::set_system_theme_sender;
 pub(crate) use single_instance::{
     foreground_window, foreground_window_target, is_foreground, is_manager_window, is_valid_window,
     manager_hwnd, notify_existing, recall_with_window, register_global_hotkey,
     register_saved_hotkey, set_foreground, GlobalHotKey,
 };
+pub(crate) use theme::system_uses_dark;
 pub(crate) use windows::{enumerate_windows, is_current, window_placement};
 
 pub(crate) fn attach_parent_console() {

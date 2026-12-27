@@ -12,6 +12,7 @@ use std::ffi::c_void;
 use std::io;
 use std::mem;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 fn utf16(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
@@ -19,7 +20,23 @@ fn utf16(text: &str) -> Vec<u16> {
 
 const WM_USER: u32 = 0x0400;
 const WM_ACTIVATE_MANAGER: u32 = WM_USER + 1;
+const WM_SETTINGCHANGE: u32 = 0x001A;
 static ACTIVATION_WINDOW: AtomicUsize = AtomicUsize::new(0);
+static SYSTEM_THEME_SENDER: Mutex<Option<iced::futures::channel::mpsc::Sender<()>>> =
+    Mutex::new(None);
+
+pub fn set_system_theme_sender(sender: iced::futures::channel::mpsc::Sender<()>) {
+    if let Ok(mut guard) = SYSTEM_THEME_SENDER.lock() {
+        *guard = Some(sender);
+    }
+}
+
+fn take_system_theme_sender() -> Option<iced::futures::channel::mpsc::Sender<()>> {
+    SYSTEM_THEME_SENDER
+        .lock()
+        .ok()
+        .and_then(|mut guard| guard.take())
+}
 
 struct Singleton {
     handle: *mut c_void,
@@ -78,6 +95,12 @@ unsafe extern "system" fn hotkey_proc(
         }
         WM_ACTIVATE_MANAGER => {
             if let Some(mut sender) = crate::global_hotkey::take_sender() {
+                let _ = sender.try_send(());
+            }
+            0
+        }
+        WM_SETTINGCHANGE => {
+            if let Some(mut sender) = take_system_theme_sender() {
                 let _ = sender.try_send(());
             }
             0

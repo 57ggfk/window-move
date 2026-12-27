@@ -142,6 +142,11 @@ impl App {
                     crate::settings::LanguageMode::English => crate::settings::LanguageMode::System,
                 }
             )),
+            button(self.tr("theme")).on_press(Message::ThemeModeSelected(match self.theme_mode {
+                crate::settings::ThemeMode::System => crate::settings::ThemeMode::Light,
+                crate::settings::ThemeMode::Light => crate::settings::ThemeMode::Dark,
+                crate::settings::ThemeMode::Dark => crate::settings::ThemeMode::System,
+            })),
             button(self.tr("back")).on_press(Message::SettingsSection(None)),
         ]
         .spacing(6)

@@ -1,5 +1,6 @@
 use super::{
-    foreground_move::ForegroundMoveMessage, global_toggle::ToggleMessage, App, Message, ViewMode,
+    foreground_move::ForegroundMoveMessage, global_toggle::ToggleMessage,
+    system_theme::SystemThemeMessage, App, Message, ViewMode,
 };
 use crate::global_hotkey::{MOVE_FOREGROUND_ID, TOGGLE_ID};
 use crate::settings::{self, Settings, ThumbnailMode as SavedThumbnailMode};
@@ -32,6 +33,22 @@ impl App {
             Message::GlobalHotKey(ToggleMessage::Pressed) => return self.toggle_global(),
             Message::GlobalForegroundMove(ForegroundMoveMessage::Pressed) => {
                 return self.move_foreground_global()
+            }
+            Message::SystemThemeChanged(SystemThemeMessage::Changed) => {
+                if self.theme_mode == crate::settings::ThemeMode::System {
+                    self.system_dark = crate::win32::system_uses_dark();
+                }
+            }
+            Message::ThemeModeSelected(mode) => {
+                self.menu.cancel();
+                self.theme_mode = mode;
+                let mut current = settings::load();
+                current.theme = mode;
+                if let Err(error) = settings::save(&current) {
+                    self.status = format!("主题设置保存失败: {error}");
+                } else {
+                    self.status = "主题设置已保存".into();
+                }
             }
             Message::HotKeyInput(value) => {
                 self.menu.cancel();
@@ -131,6 +148,8 @@ impl App {
                 self.foreground_hotkey_setting = defaults
                     .move_foreground
                     .map_or_else(|| "off".into(), |key| key.to_storage());
+                self.theme_mode = defaults.theme;
+                self.system_dark = crate::win32::system_uses_dark();
                 self.thumb = super::ThumbnailMode::Large;
                 self.direction = defaults.direction;
                 self.status = "已恢复默认设置".into();

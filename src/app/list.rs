@@ -73,6 +73,7 @@ impl App {
             .spacing(10)
             .align_y(Alignment::Center);
         let selected = self.selected == Some(win.hwnd);
+        let palette = self.palette();
         let card =
             container(body)
                 .padding(8)
@@ -80,14 +81,19 @@ impl App {
                 .style(move |_theme: &iced::Theme| {
                     let mut style = container::rounded_box(_theme);
                     if selected {
-                        style.background = Some(iced::Color::from_rgb(0.80, 0.89, 1.0).into());
+                        style.background = Some(palette.selected_bg.into());
                         style.border = iced::Border {
-                            color: iced::Color::from_rgb(0.16, 0.45, 0.90),
+                            color: palette.selected_border,
                             width: 2.0,
                             radius: 4.0.into(),
                         };
                         style.shadow = iced::Shadow {
-                            color: iced::Color::from_rgba(0.16, 0.45, 0.90, 0.35),
+                            color: iced::Color::from_rgba(
+                                palette.selected_border.r,
+                                palette.selected_border.g,
+                                palette.selected_border.b,
+                                0.35,
+                            ),
                             offset: iced::Vector::new(0.0, 1.0),
                             blur_radius: 4.0,
                         };
