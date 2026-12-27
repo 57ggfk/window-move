@@ -85,6 +85,7 @@ enum Message {
     ForegroundHotKeyInput(String),
     SaveHotKey,
     SaveForegroundHotKey,
+    LanguageSelected(crate::settings::LanguageMode),
     ThumbnailModeSelected(ThumbnailMode),
     LayoutDirectionSelected(LayoutDirection),
     RestoreDefaults,
@@ -134,6 +135,8 @@ struct App {
     previews: PreviewCache,
     hotkey_setting: String,
     foreground_hotkey_setting: String,
+    language_mode: crate::settings::LanguageMode,
+    language: crate::i18n::Language,
     theme_mode: crate::settings::ThemeMode,
     system_dark: bool,
     settings: Option<view::Section>,
@@ -152,6 +155,11 @@ impl App {
             foreground_hotkey_setting: settings
                 .move_foreground
                 .map_or_else(|| "off".into(), |key| key.to_storage()),
+            language_mode: settings.language,
+            language: crate::i18n::Language::resolve(
+                settings.language,
+                crate::win32::user_default_ui_language(),
+            ),
             theme_mode: settings.theme,
             system_dark: crate::win32::system_uses_dark(),
             thumb: match settings.thumb {
@@ -173,6 +181,10 @@ impl App {
     fn selected_window(&self) -> Option<&WindowInfo> {
         self.selected
             .and_then(|sel| self.windows.iter().find(|w| w.hwnd == sel))
+    }
+
+    fn tr(&self, key: &str) -> &'static str {
+        crate::i18n::tr(self.language, key)
     }
 
     fn palette(&self) -> crate::theme::ThemePalette {

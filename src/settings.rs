@@ -29,8 +29,9 @@ impl ThemeMode {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum LanguageMode {
+    #[default]
     System,
     SimplifiedChinese,
     TraditionalChinese,

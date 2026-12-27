@@ -7,6 +7,7 @@
 mod actions;
 mod capture;
 mod ffi;
+mod language;
 mod manager_icon;
 mod placement;
 mod screens;
@@ -18,6 +19,7 @@ pub(crate) use actions::{
     apply_window_action, manager_focused, move_window, move_window_to_screen, move_window_with,
 };
 pub(crate) use capture::{capture_window, window_icon, ICON_SIZE};
+pub(crate) use language::user_default_ui_language;
 pub(crate) use manager_icon::set_manager_icons;
 pub(crate) use placement::{capture_position, restore_position, WindowPosition};
 pub(crate) use screens::cursor_position;

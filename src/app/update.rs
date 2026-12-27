@@ -110,6 +110,19 @@ impl App {
                 self.save_view_preferences();
                 self.status = "视图偏好已保存".into();
             }
+            Message::LanguageSelected(mode) => {
+                self.menu.cancel();
+                self.language_mode = mode;
+                self.language =
+                    crate::i18n::Language::resolve(mode, crate::win32::user_default_ui_language());
+                let mut current = settings::load();
+                current.language = mode;
+                if let Err(error) = settings::save(&current) {
+                    self.status = format!("语言设置保存失败: {error}");
+                } else {
+                    self.status = "语言设置已保存".into();
+                }
+            }
             Message::LayoutDirectionSelected(dir) => {
                 self.menu.cancel();
                 self.direction = dir;
