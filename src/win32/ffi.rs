@@ -5,11 +5,30 @@ pub(super) type HMONITOR = *mut c_void;
 pub(super) type HDC = *mut c_void;
 
 #[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct RawRect {
     pub(super) left: i32,
     pub(super) top: i32,
     pub(super) right: i32,
     pub(super) bottom: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct RawPoint {
+    pub(super) x: i32,
+    pub(super) y: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct NativePlacement {
+    pub(super) length: u32,
+    pub(super) flags: u32,
+    pub(super) show_cmd: u32,
+    pub(super) min_position: RawPoint,
+    pub(super) max_position: RawPoint,
+    pub(super) normal_position: RawRect,
 }
 
 #[repr(C)]
@@ -37,6 +56,9 @@ pub(super) struct WndClassW {
 
 #[link(name = "user32")]
 extern "system" {
+    pub(super) fn GetCursorPos(point: *mut RawPoint) -> i32;
+    pub(super) fn GetWindowPlacement(hwnd: HWND, placement: *mut NativePlacement) -> i32;
+    pub(super) fn SetWindowPlacement(hwnd: HWND, placement: *const NativePlacement) -> i32;
     pub(super) fn EnumDisplayMonitors(
         dc: HDC,
         clip: *const RawRect,
@@ -88,7 +110,6 @@ extern "system" {
     pub(super) fn DefWindowProcW(hwnd: HWND, message: u32, wparam: usize, lparam: isize) -> isize;
     pub(super) fn RegisterHotKey(hwnd: HWND, id: i32, modifiers: u32, vk: u16) -> i32;
     pub(super) fn UnregisterHotKey(hwnd: HWND, id: i32) -> i32;
-    pub(super) fn GetCursorPos(point: *mut RawPoint) -> i32;
     pub(super) fn GetWindowLongPtrW(hwnd: HWND, index: i32) -> isize;
     pub(super) fn SetForegroundWindow(hwnd: HWND) -> i32;
     pub(super) fn GetForegroundWindow() -> HWND;
@@ -221,13 +242,6 @@ pub(super) const ERROR_ALREADY_EXISTS: u32 = 183;
 pub(super) const ERROR_HOTKEY_ALREADY_EXISTS: u32 = 1418;
 pub(super) const HWND_MESSAGE: HWND = -3isize as HWND;
 pub(super) const WM_HOTKEY: u32 = 0x0312;
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct RawPoint {
-    pub(super) x: i32,
-    pub(super) y: i32,
-}
 
 pub(super) fn raw_to_rect(r: RawRect) -> Rect {
     Rect {
