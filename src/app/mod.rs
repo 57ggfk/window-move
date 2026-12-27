@@ -81,6 +81,9 @@ enum Message {
     ForegroundHotKeyInput(String),
     SaveHotKey,
     SaveForegroundHotKey,
+    ThumbnailModeSelected(ThumbnailMode),
+    LayoutDirectionSelected(LayoutDirection),
+    RestoreDefaults,
     SettingsSection(Option<view::Section>),
     ShowOffscreenPanel(bool),
     ViewChanged(toggle_group::Event<ViewMode>),
@@ -133,13 +136,22 @@ struct App {
 
 impl App {
     fn new(args: &[String]) -> Self {
+        let settings = crate::settings::load();
         let mut app = Self {
             display_scale: 1.0,
             manager_topmost: true,
-            hotkey_setting: crate::global_hotkey_config::load().to_storage(),
-            foreground_hotkey_setting: crate::global_hotkey_config::load()
+            hotkey_setting: settings
+                .toggle
+                .map_or_else(|| "off".into(), |key| key.to_storage()),
+            foreground_hotkey_setting: settings
                 .move_foreground
                 .map_or_else(|| "off".into(), |key| key.to_storage()),
+            thumb: match settings.thumb {
+                crate::settings::ThumbnailMode::Large => ThumbnailMode::Large,
+                crate::settings::ThumbnailMode::Small => ThumbnailMode::Small,
+                crate::settings::ThumbnailMode::Compact => ThumbnailMode::Compact,
+            },
+            direction: settings.direction,
             ..Self::default()
         };
         if args.iter().any(|arg| arg == "layout") {

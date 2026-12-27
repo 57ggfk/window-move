@@ -3,10 +3,10 @@
 mod app;
 mod cli;
 mod global_hotkey;
-mod global_hotkey_config;
 mod layout;
 mod model;
 mod search;
+mod settings;
 mod win32;
 
 fn main() -> iced::Result {

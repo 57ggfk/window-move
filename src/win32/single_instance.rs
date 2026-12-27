@@ -150,7 +150,7 @@ impl GlobalHotKey {
 }
 
 pub fn register_saved_hotkey(toggle: &GlobalHotKey) -> io::Result<()> {
-    let config = crate::global_hotkey_config::load();
+    let config = crate::settings::load();
     let mut error = None;
     for (id, hotkey, name) in [
         (TOGGLE_ID, config.toggle, "唤出/隐藏"),
