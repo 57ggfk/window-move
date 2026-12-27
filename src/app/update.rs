@@ -221,11 +221,26 @@ impl App {
                     return startup;
                 }
             }
-            Message::WindowSettled(hwnd, placement) => {
+            Message::DesktopScreensChanged(screens) => {
+                if self.screens != screens {
+                    self.menu.cancel();
+                    self.offscreen_panel = false;
+                    self.last_move = None;
+                    self.status = "屏幕配置已变化，已刷新".into();
+                    self.refresh();
+                    return self.capture_previews();
+                }
+            }
+            Message::DesktopWindowListChanged => {
+                self.refresh();
+                return self.capture_previews();
+            }
+            Message::DesktopWindowPlacement(hwnd, placement) => {
                 if !self.drag.as_ref().is_some_and(|drag| drag.hwnd == hwnd)
                     && crate::win32::window_placement(hwnd) == placement
                 {
-                    return self.sync_window(hwnd, placement);
+                    let task = self.sync_window(hwnd, placement);
+                    return iced::Task::batch([task, self.request_previews(Some(hwnd))]);
                 }
             }
             Message::PreviewReady(hwnd, generation, preview) => {

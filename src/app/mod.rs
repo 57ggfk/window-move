@@ -108,7 +108,9 @@ enum Message {
     UndoMove,
     ToggleManagerTopmost,
     WindowId(Option<iced::window::Id>),
-    WindowSettled(usize, Option<WindowPlacement>),
+    DesktopScreensChanged(Vec<crate::model::Screen>),
+    DesktopWindowListChanged,
+    DesktopWindowPlacement(usize, Option<WindowPlacement>),
     PreviewReady(usize, u64, Preview),
 }
 
@@ -223,7 +225,6 @@ pub(crate) fn run(args: Vec<String>, _toggle: crate::win32::GlobalHotKey) -> ice
     })
     .centered()
     .subscription(|app| {
-        let handles: Vec<_> = app.windows.iter().map(|win| win.hwnd).collect();
         let display = iced::event::listen_with(|event, _, _| match event {
             iced::Event::Window(iced::window::Event::Rescaled(scale)) => {
                 Some(Message::DisplayScale(scale))
@@ -236,7 +237,7 @@ pub(crate) fn run(args: Vec<String>, _toggle: crate::win32::GlobalHotKey) -> ice
             foreground_move::subscription().map(Message::GlobalForegroundMove),
             system_theme::subscription().map(Message::SystemThemeChanged),
             shortcuts::subscription(app.menu.state.is_open()),
-            iced::Subscription::run_with(handles, |handles| tracking::watch_windows(handles)),
+            iced::Subscription::run(tracking::watch_desktop),
         ])
     })
     .window_size(iced::Size::new(1080.0, 760.0))
