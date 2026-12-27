@@ -116,6 +116,21 @@ impl App {
             text("前台窗口移屏全局快捷键"),
             foreground,
             button("保存前台移屏快捷键").on_press(Message::SaveForegroundHotKey),
+            text("视图偏好"),
+            button("缩略图：大/小/紧凑").on_press(Message::ThumbnailModeSelected(
+                match self.thumb {
+                    super::ThumbnailMode::Large => super::ThumbnailMode::Small,
+                    super::ThumbnailMode::Small => super::ThumbnailMode::Compact,
+                    super::ThumbnailMode::Compact => super::ThumbnailMode::Large,
+                }
+            )),
+            button("布局方向：自动/竖向").on_press(Message::LayoutDirectionSelected(
+                match self.direction {
+                    LayoutDirection::Auto => LayoutDirection::Portrait,
+                    LayoutDirection::Portrait => LayoutDirection::Auto,
+                }
+            )),
+            button("恢复默认设置").on_press(Message::RestoreDefaults),
             button("返回").on_press(Message::SettingsSection(None)),
         ]
         .spacing(6)

@@ -2,6 +2,7 @@ use super::{
     foreground_move::ForegroundMoveMessage, global_toggle::ToggleMessage, App, Message, ViewMode,
 };
 use crate::global_hotkey::{MOVE_FOREGROUND_ID, TOGGLE_ID};
+use crate::settings::{self, Settings, ThumbnailMode as SavedThumbnailMode};
 use iced::{Size, Task};
 
 impl App {
@@ -72,11 +73,49 @@ impl App {
             Message::Direction(dir) => {
                 self.menu.cancel();
                 self.direction = dir;
+                self.save_view_preferences();
                 return self.capture_previews();
             }
             Message::ThumbnailMode(mode) => {
                 self.menu.cancel();
                 self.thumb = mode;
+                self.save_view_preferences();
+            }
+            Message::ThumbnailModeSelected(mode) => {
+                self.menu.cancel();
+                self.thumb = mode;
+                self.save_view_preferences();
+                self.status = "视图偏好已保存".into();
+            }
+            Message::LayoutDirectionSelected(dir) => {
+                self.menu.cancel();
+                self.direction = dir;
+                self.save_view_preferences();
+                self.status = "视图偏好已保存".into();
+                return self.capture_previews();
+            }
+            Message::RestoreDefaults => {
+                self.menu.cancel();
+                let defaults = Settings::default();
+                let _ = crate::win32::register_global_hotkey(TOGGLE_ID, defaults.toggle);
+                let _ = crate::win32::register_global_hotkey(
+                    MOVE_FOREGROUND_ID,
+                    defaults.move_foreground,
+                );
+                if let Err(error) = settings::save(&defaults) {
+                    self.status = format!("恢复默认失败: {error}");
+                    return Task::none();
+                }
+                self.hotkey_setting = defaults
+                    .toggle
+                    .map_or_else(|| "off".into(), |key| key.to_storage());
+                self.foreground_hotkey_setting = defaults
+                    .move_foreground
+                    .map_or_else(|| "off".into(), |key| key.to_storage());
+                self.thumb = super::ThumbnailMode::Large;
+                self.direction = defaults.direction;
+                self.status = "已恢复默认设置".into();
+                return self.capture_previews();
             }
             Message::ListScrolled(y) => {
                 // iced also reports the initial viewport and changes in its size.
@@ -198,7 +237,7 @@ impl App {
     }
 
     fn save_global_hotkey(&mut self, id: i32, raw: &str, name: &str) -> Task<Message> {
-        let Some(hotkey) = crate::global_hotkey_config::validate(raw, id) else {
+        let Some(hotkey) = settings::validate(raw, id) else {
             self.status = format!("{name}快捷键格式无效，示例 ctrl+alt+m 或 off");
             return Task::none();
         };
@@ -206,13 +245,15 @@ impl App {
             self.status = format!("{name}快捷键被占用或不可用: {error}");
             return Task::none();
         }
-        let current = crate::global_hotkey_config::load();
+        let mut current = settings::load();
         let (toggle, move_foreground) = if id == TOGGLE_ID {
             (hotkey, current.move_foreground)
         } else {
             (current.toggle, hotkey)
         };
-        if let Err(error) = crate::global_hotkey_config::save(toggle, move_foreground) {
+        current.toggle = toggle;
+        current.move_foreground = move_foreground;
+        if let Err(error) = settings::save(&current) {
             self.status = format!("{name}快捷键设置保存失败: {error}");
             return Task::none();
         }
@@ -227,6 +268,19 @@ impl App {
             None => format!("{name}全局快捷键已停用"),
         };
         Task::none()
+    }
+
+    fn save_view_preferences(&mut self) {
+        let mut current = settings::load();
+        current.thumb = match self.thumb {
+            super::ThumbnailMode::Large => SavedThumbnailMode::Large,
+            super::ThumbnailMode::Small => SavedThumbnailMode::Small,
+            super::ThumbnailMode::Compact => SavedThumbnailMode::Compact,
+        };
+        current.direction = self.direction;
+        if let Err(error) = settings::save(&current) {
+            self.status = format!("视图偏好保存失败: {error}");
+        }
     }
 
     fn move_foreground_global(&mut self) -> Task<Message> {

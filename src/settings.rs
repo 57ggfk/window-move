@@ -1,0 +1,306 @@
+use crate::global_hotkey::{GlobalHotKeyConfig, HotKey, MOVE_FOREGROUND_ID, TOGGLE_ID};
+use crate::layout::LayoutDirection;
+use std::io;
+use std::path::PathBuf;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThemeMode {
+    System,
+    Light,
+    Dark,
+}
+
+impl ThemeMode {
+    fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "light" => Self::Light,
+            "dark" => Self::Dark,
+            _ => Self::System,
+        }
+    }
+
+    fn storage(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LanguageMode {
+    System,
+    SimplifiedChinese,
+    TraditionalChinese,
+    English,
+}
+
+impl LanguageMode {
+    fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "zh-cn" => Self::SimplifiedChinese,
+            "zh-tw" => Self::TraditionalChinese,
+            "en" => Self::English,
+            _ => Self::System,
+        }
+    }
+
+    fn storage(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::SimplifiedChinese => "zh-cn",
+            Self::TraditionalChinese => "zh-tw",
+            Self::English => "en",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartupMode {
+    Manual,
+    Auto,
+}
+
+impl StartupMode {
+    fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Self::Auto,
+            _ => Self::Manual,
+        }
+    }
+
+    fn storage(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Auto => "auto",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThumbnailMode {
+    Large,
+    Small,
+    Compact,
+}
+
+impl ThumbnailMode {
+    fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "small" => Self::Small,
+            "compact" => Self::Compact,
+            _ => Self::Large,
+        }
+    }
+
+    fn storage(self) -> &'static str {
+        match self {
+            Self::Large => "large",
+            Self::Small => "small",
+            Self::Compact => "compact",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settings {
+    pub toggle: Option<HotKey>,
+    pub move_foreground: Option<HotKey>,
+    pub theme: ThemeMode,
+    pub language: LanguageMode,
+    pub startup: StartupMode,
+    pub exclude_rules: Vec<String>,
+    pub thumb: ThumbnailMode,
+    pub direction: LayoutDirection,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        let hotkeys = GlobalHotKeyConfig::default();
+        Self {
+            toggle: hotkeys.toggle,
+            move_foreground: hotkeys.move_foreground,
+            theme: ThemeMode::System,
+            language: LanguageMode::System,
+            startup: StartupMode::Manual,
+            exclude_rules: Vec::new(),
+            thumb: ThumbnailMode::Large,
+            direction: LayoutDirection::Auto,
+        }
+    }
+}
+
+impl Settings {
+    pub fn parse(text: &str) -> Self {
+        let mut settings = Self::default();
+        for line in text.lines() {
+            let line = line.trim();
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let value = value.trim();
+            match key.trim() {
+                "toggle" => {
+                    if let Some(parsed) = parse_hotkey(value, TOGGLE_ID) {
+                        settings.toggle = parsed;
+                    }
+                }
+                "move_foreground" => {
+                    if let Some(parsed) = parse_hotkey(value, MOVE_FOREGROUND_ID) {
+                        settings.move_foreground = parsed;
+                    }
+                }
+                "theme" => settings.theme = ThemeMode::parse(value),
+                "language" => settings.language = LanguageMode::parse(value),
+                "startup" => settings.startup = StartupMode::parse(value),
+                "exclude_rules" => {
+                    settings.exclude_rules = value
+                        .split(';')
+                        .map(str::trim)
+                        .filter(|entry| !entry.is_empty())
+                        .map(str::to_owned)
+                        .collect();
+                }
+                "thumb_mode" => settings.thumb = ThumbnailMode::parse(value),
+                "layout_direction" => {
+                    settings.direction = match value.to_ascii_lowercase().as_str() {
+                        "portrait" => LayoutDirection::Portrait,
+                        _ => LayoutDirection::Auto,
+                    };
+                }
+                _ => {}
+            }
+        }
+        settings
+    }
+
+    pub fn serialize(&self) -> String {
+        let hotkeys = GlobalHotKeyConfig {
+            toggle: self.toggle,
+            move_foreground: self.move_foreground,
+        };
+        format!(
+            "toggle={}\nmove_foreground={}\ntheme={}\nlanguage={}\nstartup={}\nexclude_rules={}\nthumb_mode={}\nlayout_direction={}\n",
+            hotkeys.to_storage(),
+            self.move_foreground
+                .map_or_else(|| "off".into(), HotKey::to_storage),
+            self.theme.storage(),
+            self.language.storage(),
+            self.startup.storage(),
+            self.exclude_rules.join(";"),
+            self.thumb.storage(),
+            match self.direction {
+                LayoutDirection::Auto => "auto",
+                LayoutDirection::Portrait => "portrait",
+            },
+        )
+    }
+}
+
+fn parse_hotkey(raw: &str, id: i32) -> Option<Option<HotKey>> {
+    let normalized = GlobalHotKeyConfig::normalized(raw)?;
+    let parsed = if normalized == "off" {
+        None
+    } else {
+        HotKey::parse(&normalized)
+    };
+    (id == TOGGLE_ID || id == MOVE_FOREGROUND_ID).then_some(parsed)
+}
+
+pub fn path() -> PathBuf {
+    let root = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    root.join("Window Move").join("settings.txt")
+}
+
+pub fn load() -> Settings {
+    let Ok(text) = std::fs::read_to_string(path()) else {
+        return Settings::default();
+    };
+    Settings::parse(&text)
+}
+
+pub fn save(settings: &Settings) -> io::Result<()> {
+    let file = path();
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let temp = file.with_extension("txt.tmp");
+    if let Err(error) = std::fs::write(&temp, settings.serialize()) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error);
+    }
+    if let Err(error) = std::fs::rename(&temp, &file) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error);
+    }
+    Ok(())
+}
+
+pub fn validate(raw: &str, id: i32) -> Option<Option<HotKey>> {
+    let normalized = GlobalHotKeyConfig::normalized(raw)?;
+    let hotkey = if normalized == "off" {
+        None
+    } else {
+        HotKey::parse(&normalized)
+    };
+    (id == TOGGLE_ID || id == MOVE_FOREGROUND_ID).then_some(hotkey)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_are_stable_and_round_trip() {
+        let defaults = Settings::default();
+        assert_eq!(defaults.toggle, HotKey::parse("ctrl+alt+space"));
+        assert_eq!(defaults.move_foreground, HotKey::parse("ctrl+alt+m"));
+        assert_eq!(defaults.theme, ThemeMode::System);
+        assert_eq!(defaults.language, LanguageMode::System);
+        assert_eq!(defaults.startup, StartupMode::Manual);
+        assert_eq!(defaults.thumb, ThumbnailMode::Large);
+        assert_eq!(defaults.direction, LayoutDirection::Auto);
+        assert_eq!(Settings::parse(&defaults.serialize()), defaults);
+        assert!(!defaults.serialize().contains("rect="));
+        assert!(!defaults.serialize().contains("preview"));
+    }
+
+    #[test]
+    fn invalid_and_unknown_values_fall_back_to_defaults() {
+        let text = "toggle=invalid\nmove_foreground=ctrl+alt+m\ntheme=neon\nlanguage=ja\nstartup=always\nexclude_rules=notepad; ; calc\nthumb_mode=huge\nlayout_direction=grid\nunknown=ignored\n";
+        let parsed = Settings::parse(text);
+        assert_eq!(parsed.toggle, HotKey::parse("ctrl+alt+space"));
+        assert_eq!(parsed.theme, ThemeMode::System);
+        assert_eq!(parsed.language, LanguageMode::System);
+        assert_eq!(parsed.startup, StartupMode::Manual);
+        assert_eq!(parsed.exclude_rules, vec!["notepad", "calc"]);
+        assert_eq!(parsed.thumb, ThumbnailMode::Large);
+        assert_eq!(parsed.direction, LayoutDirection::Auto);
+    }
+
+    #[test]
+    fn parses_custom_preferences() {
+        let text = "theme=dark\nlanguage=zh-tw\nstartup=auto\nthumb_mode=compact\nlayout_direction=portrait\n";
+        let parsed = Settings::parse(text);
+        assert_eq!(parsed.theme, ThemeMode::Dark);
+        assert_eq!(parsed.language, LanguageMode::TraditionalChinese);
+        assert_eq!(parsed.startup, StartupMode::Auto);
+        assert_eq!(parsed.thumb, ThumbnailMode::Compact);
+        assert_eq!(parsed.direction, LayoutDirection::Portrait);
+        assert_eq!(Settings::parse(&parsed.serialize()), parsed);
+    }
+
+    #[test]
+    fn validation_accepts_disabled_and_normalized_bindings() {
+        assert_eq!(validate("off", TOGGLE_ID), Some(None));
+        assert_eq!(
+            validate("ctrl+alt+m", MOVE_FOREGROUND_ID),
+            Some(HotKey::parse("ctrl+alt+m"))
+        );
+        assert_eq!(validate("ctrl+unknown", MOVE_FOREGROUND_ID), None);
+        assert_eq!(validate("CTRL+ALT+M", MOVE_FOREGROUND_ID), None);
+    }
+}
