@@ -195,6 +195,26 @@ extern "system" {
     ) -> i32;
 }
 
+#[link(name = "advapi32")]
+extern "system" {
+    pub(super) fn RegOpenKeyExW(
+        key: *mut c_void,
+        sub_key: *const u16,
+        options: u32,
+        access: u32,
+        result: *mut *mut c_void,
+    ) -> i32;
+    pub(super) fn RegQueryValueExW(
+        key: *mut c_void,
+        value_name: *const u16,
+        reserved: *mut u32,
+        kind: *mut u32,
+        data: *mut u8,
+        size: *mut u32,
+    ) -> i32;
+    pub(super) fn RegCloseKey(key: *mut c_void) -> i32;
+}
+
 #[repr(C)]
 pub(super) struct BitmapInfoHeader {
     pub(super) size: u32,

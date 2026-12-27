@@ -8,6 +8,7 @@ mod list;
 mod menu;
 mod preview;
 mod shortcuts;
+mod system_theme;
 mod tracking;
 mod update;
 mod view;
@@ -31,6 +32,7 @@ use iced::Size;
 use iced_cube::{context_menu, toggle_group};
 use menu::{MenuItem, WindowMenu};
 use preview::{Preview, PreviewCache};
+use system_theme::SystemThemeMessage;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ViewMode {
@@ -77,6 +79,8 @@ enum Message {
     Refresh,
     GlobalHotKey(ToggleMessage),
     GlobalForegroundMove(ForegroundMoveMessage),
+    SystemThemeChanged(SystemThemeMessage),
+    ThemeModeSelected(crate::settings::ThemeMode),
     HotKeyInput(String),
     ForegroundHotKeyInput(String),
     SaveHotKey,
@@ -130,6 +134,8 @@ struct App {
     previews: PreviewCache,
     hotkey_setting: String,
     foreground_hotkey_setting: String,
+    theme_mode: crate::settings::ThemeMode,
+    system_dark: bool,
     settings: Option<view::Section>,
     offscreen_panel: bool,
 }
@@ -146,6 +152,8 @@ impl App {
             foreground_hotkey_setting: settings
                 .move_foreground
                 .map_or_else(|| "off".into(), |key| key.to_storage()),
+            theme_mode: settings.theme,
+            system_dark: crate::win32::system_uses_dark(),
             thumb: match settings.thumb {
                 crate::settings::ThumbnailMode::Large => ThumbnailMode::Large,
                 crate::settings::ThumbnailMode::Small => ThumbnailMode::Small,
@@ -165,6 +173,10 @@ impl App {
     fn selected_window(&self) -> Option<&WindowInfo> {
         self.selected
             .and_then(|sel| self.windows.iter().find(|w| w.hwnd == sel))
+    }
+
+    fn palette(&self) -> crate::theme::ThemePalette {
+        crate::theme::ThemePalette::resolve(self.theme_mode, self.system_dark).1
     }
 
     fn offscreen_candidates(&self) -> Vec<WindowInfo> {
@@ -192,6 +204,7 @@ pub(crate) fn run(args: Vec<String>, _toggle: crate::win32::GlobalHotKey) -> ice
         App::update,
         App::view,
     )
+    .theme(|app: &App| app.palette().iced_theme())
     .window(iced::window::Settings {
         min_size: Some(Size::new(480.0, 320.0)),
         ..Default::default()
@@ -209,6 +222,7 @@ pub(crate) fn run(args: Vec<String>, _toggle: crate::win32::GlobalHotKey) -> ice
             display,
             global_toggle::subscription().map(Message::GlobalHotKey),
             foreground_move::subscription().map(Message::GlobalForegroundMove),
+            system_theme::subscription().map(Message::SystemThemeChanged),
             shortcuts::subscription(app.menu.state.is_open()),
             iced::Subscription::run_with(handles, |handles| tracking::watch_windows(handles)),
         ])

@@ -131,6 +131,13 @@ impl App {
                     LayoutDirection::Portrait => LayoutDirection::Auto,
                 }
             )),
+            button("主题：跟随系统/浅色/深色").on_press(Message::ThemeModeSelected(
+                match self.theme_mode {
+                    crate::settings::ThemeMode::System => crate::settings::ThemeMode::Light,
+                    crate::settings::ThemeMode::Light => crate::settings::ThemeMode::Dark,
+                    crate::settings::ThemeMode::Dark => crate::settings::ThemeMode::System,
+                }
+            )),
             button("恢复默认设置").on_press(Message::RestoreDefaults),
             button("返回").on_press(Message::SettingsSection(None)),
         ]

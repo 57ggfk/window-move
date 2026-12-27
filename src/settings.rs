@@ -3,8 +3,9 @@ use crate::layout::LayoutDirection;
 use std::io;
 use std::path::PathBuf;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum ThemeMode {
+    #[default]
     System,
     Light,
     Dark,

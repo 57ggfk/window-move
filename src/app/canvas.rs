@@ -49,6 +49,7 @@ impl App {
             selected: self.selected,
             query: self.query.clone(),
             direction: self.direction,
+            palette: self.palette(),
             previews: self.previews.frames.clone(),
             preview_revision: self.previews.revision,
             scroll: self.layout_scroll,
@@ -66,6 +67,7 @@ pub(super) struct LayoutCanvas {
     selected: Option<usize>,
     query: String,
     direction: LayoutDirection,
+    palette: crate::theme::ThemePalette,
     previews: HashMap<usize, Preview>,
     preview_revision: u64,
     scroll: i32,
@@ -180,6 +182,7 @@ impl canvas::Program<Message> for LayoutCanvas {
             *version_cell = Some(version);
         }
         let draw = |frame: &mut canvas::Frame| {
+            let palette = self.palette;
             for s in &self.screens {
                 let idx = self
                     .screens
@@ -194,13 +197,13 @@ impl canvas::Program<Message> for LayoutCanvas {
                 frame.fill_rectangle(
                     Point::new(rect.left as f32, rect.top as f32),
                     size,
-                    iced::Color::from_rgb(0.93, 0.95, 0.97),
+                    palette.screen_bg,
                 );
                 frame.stroke_rectangle(
                     Point::new(rect.left as f32, rect.top as f32),
                     size,
                     canvas::Stroke::default()
-                        .with_color(iced::Color::from_rgb(0.5, 0.6, 0.75))
+                        .with_color(palette.screen_border)
                         .with_width(1.5),
                 );
                 let label = self.screen_label(s);
@@ -208,7 +211,7 @@ impl canvas::Program<Message> for LayoutCanvas {
                     content: label,
                     position: Point::new(rect.left as f32 + 4.0, rect.top as f32 + 2.0),
                     size: iced::Pixels(13.0),
-                    color: iced::Color::from_rgb(0.25, 0.3, 0.4),
+                    color: palette.screen_label,
                     ..Default::default()
                 });
             }
@@ -219,14 +222,27 @@ impl canvas::Program<Message> for LayoutCanvas {
                 }
                 let alpha = layout_dim_alpha(win, &self.query) as f32 / 255.0;
                 let is_selected = self.selected == Some(win.hwnd);
+                let card_bg = palette.card_bg;
+                let selected_bg = palette.selected_bg;
+                let dimmed_text = palette.dimmed_text;
                 let is_dragging = self
                     .drag
                     .as_ref()
                     .is_some_and(|d| d.hwnd == win.hwnd && d.moved);
                 let fill = if is_selected {
-                    iced::Color::from_rgba(0.45, 0.68, 0.95, (0.32 * alpha).min(1.0))
+                    iced::Color::from_rgba(
+                        selected_bg.r,
+                        selected_bg.g,
+                        selected_bg.b,
+                        (selected_bg.a * alpha).min(1.0),
+                    )
                 } else {
-                    iced::Color::from_rgba(0.98, 0.99, 1.0, (0.85 * alpha).min(1.0))
+                    iced::Color::from_rgba(
+                        card_bg.r,
+                        card_bg.g,
+                        card_bg.b,
+                        (card_bg.a * alpha).min(1.0),
+                    )
                 };
                 let top_left = Point::new(card.left as f32, card.top as f32);
                 let size = Size::new(card.width() as f32, card.height() as f32);
@@ -251,12 +267,21 @@ impl canvas::Program<Message> for LayoutCanvas {
                     Rectangle::new(origin, fitted),
                     canvas::Image::new(handle).opacity(alpha),
                 );
+                if alpha < 1.0 {
+                    frame.stroke_rectangle(
+                        top_left,
+                        size,
+                        canvas::Stroke::default()
+                            .with_color(dimmed_text)
+                            .with_width(0.5),
+                    );
+                }
                 let (stroke_color, stroke_width) = if is_dragging {
-                    (iced::Color::from_rgb(0.15, 0.42, 0.90), 2.5)
+                    (palette.drag_border, 2.5)
                 } else if is_selected {
-                    (iced::Color::from_rgb(0.12, 0.38, 0.88), 2.0)
+                    (palette.selected_border, 2.0)
                 } else {
-                    (iced::Color::from_rgb(0.40, 0.50, 0.65), 1.0)
+                    (palette.card_border, 1.0)
                 };
                 frame.stroke_rectangle(
                     top_left,
@@ -272,7 +297,7 @@ impl canvas::Program<Message> for LayoutCanvas {
                 frame.fill_rectangle(
                     Point::new(track_x, 0.0),
                     Size::new(6.0, track_h),
-                    iced::Color::from_rgba(0.2, 0.25, 0.35, 0.12),
+                    palette.scroll_track,
                 );
                 let content_h = track_h + max_scroll as f32;
                 let thumb_h = (track_h * track_h / content_h).clamp(30.0, track_h);
@@ -280,7 +305,7 @@ impl canvas::Program<Message> for LayoutCanvas {
                 frame.fill_rectangle(
                     Point::new(track_x, thumb_y),
                     Size::new(6.0, thumb_h),
-                    iced::Color::from_rgba(0.30, 0.40, 0.55, 0.75),
+                    palette.scroll_thumb,
                 );
             }
         };
@@ -297,6 +322,7 @@ struct CanvasKey {
     axis: LayoutAxis,
     screen_count: usize,
     window_count: usize,
+    dark: bool,
     selected: Option<usize>,
     query: String,
     drag: Option<(usize, bool)>,
@@ -319,6 +345,7 @@ impl LayoutCanvas {
             axis,
             screen_count: self.screens.len(),
             window_count: self.windows.len(),
+            dark: self.palette.screen_bg.r < 0.5,
             selected: self.selected,
             query: self.query.clone(),
             drag: self.drag.as_ref().map(|drag| (drag.hwnd, drag.moved)),
