@@ -4,6 +4,7 @@ use super::ffi::{
     MonitorFromWindow, OpenProcess, QueryFullProcessImageNameW, RawRect, GWL_EXSTYLE,
     WS_EX_TOPMOST,
 };
+use crate::exclusion::{is_excluded, ExclusionRule};
 use crate::model::{Screen, WindowInfo, WindowPlacement, WindowState, WindowTarget, HWND};
 use std::ffi::OsString;
 use std::mem;
@@ -72,7 +73,7 @@ pub fn window_placement(hwnd: HWND) -> Option<WindowPlacement> {
 }
 
 unsafe extern "system" fn window_cb(hwnd: HWND, data: isize) -> i32 {
-    let ctx = &mut *(data as *mut (Vec<Screen>, HWND, Vec<WindowInfo>));
+    let ctx = &mut *(data as *mut (Vec<Screen>, HWND, Vec<WindowInfo>, Vec<ExclusionRule>));
     if hwnd == ctx.1 || GetWindowTextLengthW(hwnd) <= 0 {
         return 1;
     }
@@ -127,9 +128,22 @@ unsafe extern "system" fn window_cb(hwnd: HWND, data: isize) -> i32 {
 
 /// Enumerate visible top-level windows, excluding `exclude` (the manager itself).
 pub fn enumerate_windows(exclude: HWND, screens: &[Screen]) -> Vec<WindowInfo> {
-    let mut ctx: (Vec<Screen>, HWND, Vec<WindowInfo>) = (screens.to_vec(), exclude, Vec::new());
+    enumerate_windows_excluding(exclude, screens, &[])
+}
+
+/// Enumerate visible top-level windows, omitting those matched by `rules`.
+pub fn enumerate_windows_excluding(
+    exclude: HWND,
+    screens: &[Screen],
+    rules: &[ExclusionRule],
+) -> Vec<WindowInfo> {
+    let mut ctx: (Vec<Screen>, HWND, Vec<WindowInfo>, Vec<ExclusionRule>) =
+        (screens.to_vec(), exclude, Vec::new(), rules.to_vec());
     unsafe {
         EnumWindows(Some(window_cb), &mut ctx as *mut _ as isize);
     }
     ctx.2
+        .into_iter()
+        .filter(|win| !is_excluded(win, rules))
+        .collect()
 }

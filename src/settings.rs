@@ -113,6 +113,7 @@ pub struct Settings {
     pub language: LanguageMode,
     pub startup: StartupMode,
     pub exclude_rules: Vec<String>,
+    pub privacy_mode: bool,
     pub thumb: ThumbnailMode,
     pub direction: LayoutDirection,
 }
@@ -127,6 +128,7 @@ impl Default for Settings {
             language: LanguageMode::System,
             startup: StartupMode::Manual,
             exclude_rules: Vec::new(),
+            privacy_mode: false,
             thumb: ThumbnailMode::Large,
             direction: LayoutDirection::Auto,
         }
@@ -157,12 +159,20 @@ impl Settings {
                 "language" => settings.language = LanguageMode::parse(value),
                 "startup" => settings.startup = StartupMode::parse(value),
                 "exclude_rules" => {
-                    settings.exclude_rules = value
-                        .split(';')
-                        .map(str::trim)
-                        .filter(|entry| !entry.is_empty())
-                        .map(str::to_owned)
+                    settings.exclude_rules = crate::exclusion::parse_rules(value)
+                        .into_iter()
+                        .map(|rule| match rule {
+                            crate::exclusion::ExclusionRule::Program(value) => {
+                                format!("program:{value}")
+                            }
+                            crate::exclusion::ExclusionRule::Title(value) => {
+                                format!("title:{value}")
+                            }
+                        })
                         .collect();
+                }
+                "privacy_mode" => {
+                    settings.privacy_mode = value.trim().eq_ignore_ascii_case("true");
                 }
                 "thumb_mode" => settings.thumb = ThumbnailMode::parse(value),
                 "layout_direction" => {
@@ -183,7 +193,7 @@ impl Settings {
             move_foreground: self.move_foreground,
         };
         format!(
-            "toggle={}\nmove_foreground={}\ntheme={}\nlanguage={}\nstartup={}\nexclude_rules={}\nthumb_mode={}\nlayout_direction={}\n",
+            "toggle={}\nmove_foreground={}\ntheme={}\nlanguage={}\nstartup={}\nexclude_rules={}\nprivacy_mode={}\nthumb_mode={}\nlayout_direction={}\n",
             hotkeys.to_storage(),
             self.move_foreground
                 .map_or_else(|| "off".into(), HotKey::to_storage),
@@ -191,6 +201,7 @@ impl Settings {
             self.language.storage(),
             self.startup.storage(),
             self.exclude_rules.join(";"),
+            self.privacy_mode,
             self.thumb.storage(),
             match self.direction {
                 LayoutDirection::Auto => "auto",
@@ -263,6 +274,7 @@ mod tests {
         assert_eq!(defaults.theme, ThemeMode::System);
         assert_eq!(defaults.language, LanguageMode::System);
         assert_eq!(defaults.startup, StartupMode::Manual);
+        assert!(!defaults.privacy_mode);
         assert_eq!(defaults.thumb, ThumbnailMode::Large);
         assert_eq!(defaults.direction, LayoutDirection::Auto);
         assert_eq!(Settings::parse(&defaults.serialize()), defaults);
@@ -278,18 +290,23 @@ mod tests {
         assert_eq!(parsed.theme, ThemeMode::System);
         assert_eq!(parsed.language, LanguageMode::System);
         assert_eq!(parsed.startup, StartupMode::Manual);
-        assert_eq!(parsed.exclude_rules, vec!["notepad", "calc"]);
+        assert!(parsed.exclude_rules.is_empty());
         assert_eq!(parsed.thumb, ThumbnailMode::Large);
         assert_eq!(parsed.direction, LayoutDirection::Auto);
     }
 
     #[test]
     fn parses_custom_preferences() {
-        let text = "theme=dark\nlanguage=zh-tw\nstartup=auto\nthumb_mode=compact\nlayout_direction=portrait\n";
+        let text = "theme=dark\nlanguage=zh-tw\nstartup=auto\nexclude_rules=PROGRAM:Notepad.EXE; title:Secret; invalid\nprivacy_mode=true\nthumb_mode=compact\nlayout_direction=portrait\n";
         let parsed = Settings::parse(text);
         assert_eq!(parsed.theme, ThemeMode::Dark);
         assert_eq!(parsed.language, LanguageMode::TraditionalChinese);
         assert_eq!(parsed.startup, StartupMode::Auto);
+        assert_eq!(
+            parsed.exclude_rules,
+            vec!["program:notepad.exe", "title:secret"]
+        );
+        assert!(parsed.privacy_mode);
         assert_eq!(parsed.thumb, ThumbnailMode::Compact);
         assert_eq!(parsed.direction, LayoutDirection::Portrait);
         assert_eq!(Settings::parse(&parsed.serialize()), parsed);

@@ -52,55 +52,67 @@ impl DesktopSnapshot {
     }
 }
 
-pub(super) fn watch_desktop() -> iced::futures::channel::mpsc::Receiver<Message> {
-    let (mut sender, receiver) = iced::futures::channel::mpsc::channel(16);
-    std::thread::spawn(move || {
-        let mut snapshot = DesktopSnapshot::default();
-        while !sender.is_closed() {
-            std::thread::sleep(std::time::Duration::from_millis(150));
-            let Ok(screens) = win32::enumerate_screens() else {
-                continue;
-            };
-            let windows = win32::enumerate_windows(0, &screens);
-            let placements = windows
-                .iter()
-                .map(|win| (win.hwnd, win32::window_placement(win.hwnd)))
-                .collect();
-            match snapshot.observe(screens.clone(), placements) {
-                DesktopChange::None => {}
-                DesktopChange::ScreensChanged { .. } => {
-                    if sender
-                        .try_send(Message::DesktopScreensChanged(screens))
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-                DesktopChange::WindowListChanged => {
-                    if sender.try_send(Message::DesktopWindowListChanged).is_err() {
-                        break;
-                    }
-                }
-                DesktopChange::PlacementsChanged(changed) => {
-                    let mut failed = false;
-                    for hwnd in changed {
-                        let placement = win32::window_placement(hwnd);
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct WatchDesktop {
+    rules: Vec<crate::exclusion::ExclusionRule>,
+}
+
+impl WatchDesktop {
+    pub(super) fn new(rules: Vec<crate::exclusion::ExclusionRule>) -> Self {
+        Self { rules }
+    }
+
+    pub(super) fn run(&self) -> iced::futures::channel::mpsc::Receiver<Message> {
+        let (mut sender, receiver) = iced::futures::channel::mpsc::channel(16);
+        let rules = self.rules.clone();
+        std::thread::spawn(move || {
+            let mut snapshot = DesktopSnapshot::default();
+            while !sender.is_closed() {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                let Ok(screens) = win32::enumerate_screens() else {
+                    continue;
+                };
+                let windows = win32::enumerate_windows_excluding(0, &screens, &rules);
+                let placements = windows
+                    .iter()
+                    .map(|win| (win.hwnd, win32::window_placement(win.hwnd)))
+                    .collect();
+                match snapshot.observe(screens.clone(), placements) {
+                    DesktopChange::None => {}
+                    DesktopChange::ScreensChanged { .. } => {
                         if sender
-                            .try_send(Message::DesktopWindowPlacement(hwnd, placement))
+                            .try_send(Message::DesktopScreensChanged(screens))
                             .is_err()
                         {
-                            failed = true;
                             break;
                         }
                     }
-                    if failed {
-                        break;
+                    DesktopChange::WindowListChanged => {
+                        if sender.try_send(Message::DesktopWindowListChanged).is_err() {
+                            break;
+                        }
+                    }
+                    DesktopChange::PlacementsChanged(changed) => {
+                        let mut failed = false;
+                        for hwnd in changed {
+                            let placement = win32::window_placement(hwnd);
+                            if sender
+                                .try_send(Message::DesktopWindowPlacement(hwnd, placement))
+                                .is_err()
+                            {
+                                failed = true;
+                                break;
+                            }
+                        }
+                        if failed {
+                            break;
+                        }
                     }
                 }
             }
-        }
-    });
-    receiver
+        });
+        receiver
+    }
 }
 
 impl App {
@@ -112,7 +124,8 @@ impl App {
             Ok(screens) => {
                 let screens_changed = self.screens != screens;
                 self.screens = screens;
-                self.windows = win32::enumerate_windows(0, &self.screens);
+                self.windows =
+                    win32::enumerate_windows_excluding(0, &self.screens, &self.exclude_rules);
                 if screens_changed {
                     self.offscreen_panel = false;
                 }
@@ -195,6 +208,14 @@ mod preview_tests {
 
     #[test]
     fn desktop_snapshot_distinguishes_screens_list_and_placements() {
+        assert_eq!(
+            WatchDesktop::new(vec![crate::exclusion::ExclusionRule::Program(
+                "notepad.exe".into()
+            )]),
+            WatchDesktop::new(vec![crate::exclusion::ExclusionRule::Program(
+                "notepad.exe".into()
+            )])
+        );
         let mut snapshot = DesktopSnapshot::default();
         assert!(matches!(
             snapshot.observe(vec![screen(1)], vec![]),

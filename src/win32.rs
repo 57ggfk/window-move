@@ -31,7 +31,9 @@ pub(crate) use single_instance::{
     register_saved_hotkey, set_foreground, GlobalHotKey,
 };
 pub(crate) use theme::system_uses_dark;
-pub(crate) use windows::{enumerate_windows, is_current, window_placement};
+pub(crate) use windows::{
+    enumerate_windows, enumerate_windows_excluding, is_current, window_placement,
+};
 
 pub(crate) fn attach_parent_console() {
     const ATTACH_PARENT_PROCESS: u32 = u32::MAX;

@@ -58,6 +58,56 @@ impl App {
                 self.menu.cancel();
                 self.foreground_hotkey_setting = value;
             }
+            Message::ExclusionInput(value) => {
+                self.menu.cancel();
+                self.exclusion_input = value;
+            }
+            Message::SaveExclusionRules => {
+                self.menu.cancel();
+                let mut current = settings::load();
+                let rules = crate::exclusion::parse_rules(&self.exclusion_input);
+                current.exclude_rules = rules
+                    .iter()
+                    .map(|rule| match rule {
+                        crate::exclusion::ExclusionRule::Program(value) => {
+                            format!("program:{value}")
+                        }
+                        crate::exclusion::ExclusionRule::Title(value) => format!("title:{value}"),
+                    })
+                    .collect();
+                if let Err(error) = settings::save(&current) {
+                    self.status = format!("排除规则保存失败: {error}");
+                } else {
+                    self.save_privacy_settings(&current);
+                    self.status = format!("已保存 {} 条排除规则", self.exclude_rules.len());
+                }
+            }
+            Message::ClearExclusionRules => {
+                self.menu.cancel();
+                let mut current = settings::load();
+                current.exclude_rules.clear();
+                if let Err(error) = settings::save(&current) {
+                    self.status = format!("清空排除规则失败: {error}");
+                } else {
+                    self.save_privacy_settings(&current);
+                    self.status = "已清空排除规则".into();
+                }
+            }
+            Message::TogglePrivacyMode => {
+                self.menu.cancel();
+                let mut current = settings::load();
+                current.privacy_mode = !current.privacy_mode;
+                if let Err(error) = settings::save(&current) {
+                    self.status = format!("隐私模式保存失败: {error}");
+                } else {
+                    self.save_privacy_settings(&current);
+                    self.status = if self.privacy_mode {
+                        "隐私模式已开启，已清理预览缓存".into()
+                    } else {
+                        "隐私模式已关闭，恢复缩略图抓取".into()
+                    };
+                }
+            }
             Message::SaveHotKey => {
                 self.menu.cancel();
                 return self.save_global_hotkey(
@@ -150,10 +200,11 @@ impl App {
                     .map_or_else(|| "off".into(), |key| key.to_storage());
                 self.theme_mode = defaults.theme;
                 self.system_dark = crate::win32::system_uses_dark();
+                self.save_privacy_settings(&defaults);
                 self.thumb = super::ThumbnailMode::Large;
                 self.direction = defaults.direction;
                 self.status = "已恢复默认设置".into();
-                return self.capture_previews();
+                return Task::none();
             }
             Message::ListScrolled(y) => {
                 // iced also reports the initial viewport and changes in its size.

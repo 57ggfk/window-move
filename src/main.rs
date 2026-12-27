@@ -2,6 +2,7 @@
 
 mod app;
 mod cli;
+mod exclusion;
 mod global_hotkey;
 mod i18n;
 mod layout;
