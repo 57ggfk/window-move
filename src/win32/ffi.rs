@@ -39,6 +39,21 @@ pub(super) struct MonitorInfo {
     pub(super) flags: u32,
 }
 
+#[repr(C)]
+pub(super) struct WndClassW {
+    pub(super) style: u32,
+    pub(super) wnd_proc: Option<unsafe extern "system" fn(HWND, u32, usize, isize) -> isize>,
+    pub(super) cls_extra: i32,
+    pub(super) wnd_extra: i32,
+    pub(super) instance: usize,
+    pub(super) icon: usize,
+    pub(super) cursor: usize,
+    pub(super) background: usize,
+    pub(super) menu_name: *const u16,
+    pub(super) class_name: *const u16,
+    pub(super) small_icon: usize,
+}
+
 #[link(name = "user32")]
 extern "system" {
     pub(super) fn GetCursorPos(point: *mut RawPoint) -> i32;
@@ -75,6 +90,26 @@ extern "system" {
     ) -> i32;
     pub(super) fn ShowWindow(hwnd: HWND, command: i32) -> i32;
     pub(super) fn PostMessageW(hwnd: HWND, message: u32, wparam: usize, lparam: isize) -> i32;
+    pub(super) fn RegisterClassW(class: *const WndClassW) -> i16;
+    pub(super) fn CreateWindowExW(
+        ex_style: u32,
+        class_name: *const u16,
+        window_name: *const u16,
+        style: u32,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        parent: HWND,
+        menu: usize,
+        instance: usize,
+        param: *mut c_void,
+    ) -> HWND;
+    pub(super) fn FindWindowW(class_name: *const u16, window_name: *const u16) -> HWND;
+    pub(super) fn DestroyWindow(hwnd: HWND) -> i32;
+    pub(super) fn DefWindowProcW(hwnd: HWND, message: u32, wparam: usize, lparam: isize) -> isize;
+    pub(super) fn RegisterHotKey(hwnd: HWND, id: i32, modifiers: u32, vk: u16) -> i32;
+    pub(super) fn UnregisterHotKey(hwnd: HWND, id: i32) -> i32;
     pub(super) fn GetWindowLongPtrW(hwnd: HWND, index: i32) -> isize;
     pub(super) fn SetForegroundWindow(hwnd: HWND) -> i32;
     pub(super) fn GetForegroundWindow() -> HWND;
@@ -179,6 +214,12 @@ pub(super) struct BitmapInfoHeader {
 extern "system" {
     pub(super) fn AttachConsole(process_id: u32) -> i32;
     pub(super) fn GetModuleHandleW(name: *const u16) -> usize;
+    pub(super) fn CreateMutexW(
+        attributes: *const c_void,
+        initial_owner: i32,
+        name: *const u16,
+    ) -> *mut c_void;
+    pub(super) fn ReleaseMutex(mutex: *mut c_void) -> i32;
     pub(super) fn GetProcAddress(module: usize, name: *const std::ffi::c_char) -> *const c_void;
     pub(super) fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
     pub(super) fn CloseHandle(handle: *mut c_void) -> i32;
@@ -197,6 +238,10 @@ extern "system" {
 
 pub(super) const GWL_EXSTYLE: i32 = -20;
 pub(super) const WS_EX_TOPMOST: isize = 0x00000008;
+pub(super) const ERROR_ALREADY_EXISTS: u32 = 183;
+pub(super) const ERROR_HOTKEY_ALREADY_EXISTS: u32 = 1418;
+pub(super) const HWND_MESSAGE: HWND = -3isize as HWND;
+pub(super) const WM_HOTKEY: u32 = 0x0312;
 
 pub(super) fn raw_to_rect(r: RawRect) -> Rect {
     Rect {
