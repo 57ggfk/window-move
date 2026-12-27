@@ -3,6 +3,7 @@
 mod app;
 mod cli;
 mod global_hotkey;
+mod i18n;
 mod layout;
 mod model;
 mod search;

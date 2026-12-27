@@ -146,8 +146,10 @@ impl App {
         let recapture = result.is_ok()
             && matches!(action, WindowAction::ToggleTopmost | WindowAction::Activate);
         self.status = match result {
-            Ok(()) => "操作成功".into(),
-            Err(error) => format!("操作失败: {error}"),
+            Ok(()) => self.tr("action_success").into(),
+            Err(error) => self
+                .tr("action_failed")
+                .replace("{error}", &error.to_string()),
         };
         if recapture {
             self.request_previews(Some(hwnd))

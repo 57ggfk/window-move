@@ -75,7 +75,7 @@ impl App {
             let screens = self.screens.iter().enumerate().map(|(index, screen)| {
                 let label = self.screen_label(index);
                 let label = if cursor.is_some_and(|(current, _)| current == index) {
-                    format!("{label}（鼠标所在屏幕）")
+                    format!("{label}{}", self.tr("cursor_screen"))
                 } else {
                     label
                 };
@@ -84,7 +84,11 @@ impl App {
                     label,
                 )
             });
-            entries.push(submenu(MenuItem::Screens, "移动到屏幕", screens));
+            entries.push(submenu(
+                MenuItem::Screens,
+                self.tr("move_to_screen"),
+                screens,
+            ));
         }
         for (label, command) in ACTIONS {
             let close = command == Command::Action(WindowAction::Close);
@@ -119,7 +123,7 @@ impl App {
                     win.target() == target && (layout || window_matches_query(win, &self.query))
                 }) else {
                     self.menu.cancel();
-                    self.status = "目标窗口已失效，请重新选择".into();
+                    self.status = self.tr("target_stale").into();
                     return Task::none();
                 };
                 self.selected = Some(target.hwnd);

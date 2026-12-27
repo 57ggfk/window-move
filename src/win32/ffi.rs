@@ -213,6 +213,7 @@ pub(super) struct BitmapInfoHeader {
 #[link(name = "kernel32")]
 extern "system" {
     pub(super) fn AttachConsole(process_id: u32) -> i32;
+    pub(super) fn GetUserDefaultUILanguage() -> u16;
     pub(super) fn GetModuleHandleW(name: *const u16) -> usize;
     pub(super) fn CreateMutexW(
         attributes: *const c_void,

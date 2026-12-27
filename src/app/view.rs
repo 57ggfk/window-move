@@ -37,15 +37,15 @@ impl App {
         };
         let content: Element<'_, Message> = row![main, side].spacing(8).width(Length::Fill).into();
         let status = if self.status.is_empty() {
-            text(format!(
-                "{} 屏幕 · {} 窗口",
-                self.screens.len(),
-                self.windows.len()
-            ))
+            text(
+                self.tr("screen_status")
+                    .replacen("{}", &self.screens.len().to_string(), 1)
+                    .replacen("{}", &self.windows.len().to_string(), 1),
+            )
         } else {
             text(&self.status)
         };
-        let undo = button("撤销上次移动 (Ctrl+Z)").on_press_maybe(
+        let undo = button(self.tr("undo")).on_press_maybe(
             (self.last_move.is_some() && self.drag.is_none() && !self.menu.state.is_open())
                 .then_some(Message::UndoMove),
         );
@@ -59,9 +59,9 @@ impl App {
         let Some(win) = self.selected_window() else {
             return container(
                 column![
-                    text("窗口操作").size(16),
-                    text("未选中窗口").size(12),
-                    text("点击列表或布局中的窗口卡片").size(11),
+                    text(self.tr("window_actions")).size(16),
+                    text(self.tr("no_selection")).size(12),
+                    text(self.tr("select_hint")).size(11),
                 ]
                 .spacing(6),
             )
@@ -72,7 +72,7 @@ impl App {
             .into();
         };
         let mut menu = column![
-            text("窗口操作").size(16),
+            text(self.tr("window_actions")).size(16),
             text(truncate_title(&win.title, 30)).size(13),
             text(&win.program).size(12),
         ]
@@ -80,7 +80,7 @@ impl App {
         let target = win.target();
         for (index, screen) in self.screens.iter().enumerate() {
             menu = menu.push(
-                button(text(format!("移动到屏幕 {}", index + 1)))
+                button(text(format!("{} {}", self.tr("move_to_screen"), index + 1)))
                     .on_press(Message::Run(target, Command::MoveToScreen(screen.target())))
                     .width(Length::Fill),
             );
@@ -89,8 +89,7 @@ impl App {
             menu = menu.push(button(label).on_press(Message::Run(target, command)));
         }
         menu = menu.push(
-            button("移到鼠标所在屏幕 (Ctrl+Shift+M)")
-                .on_press(Message::Run(target, Command::MoveToCursor)),
+            button(self.tr("move_to_cursor")).on_press(Message::Run(target, Command::MoveToCursor)),
         );
         container(scrollable(menu))
             .padding(10)
@@ -110,14 +109,14 @@ impl App {
             .on_submit(Message::SaveForegroundHotKey)
             .padding(4);
         column![
-            text("设置中心").size(16),
-            text("唤出/隐藏全局快捷键"),
+            text(self.tr("settings_center")).size(16),
+            text(self.tr("toggle_hotkey")),
             binding,
-            button("保存快捷键").on_press(Message::SaveHotKey),
-            text("前台窗口移屏全局快捷键"),
+            button(self.tr("save_hotkey")).on_press(Message::SaveHotKey),
+            text(self.tr("foreground_hotkey")),
             foreground,
-            button("保存前台移屏快捷键").on_press(Message::SaveForegroundHotKey),
-            text("视图偏好"),
+            button(self.tr("save_foreground_hotkey")).on_press(Message::SaveForegroundHotKey),
+            text(self.tr("view_prefs")),
             button("缩略图：大/小/紧凑").on_press(Message::ThumbnailModeSelected(
                 match self.thumb {
                     super::ThumbnailMode::Large => super::ThumbnailMode::Small,
@@ -131,8 +130,19 @@ impl App {
                     LayoutDirection::Portrait => LayoutDirection::Auto,
                 }
             )),
-            button("恢复默认设置").on_press(Message::RestoreDefaults),
-            button("返回").on_press(Message::SettingsSection(None)),
+            button(self.tr("restore_defaults")).on_press(Message::RestoreDefaults),
+            button(self.tr("language")).on_press(Message::LanguageSelected(
+                match self.language_mode {
+                    crate::settings::LanguageMode::System =>
+                        crate::settings::LanguageMode::SimplifiedChinese,
+                    crate::settings::LanguageMode::SimplifiedChinese =>
+                        crate::settings::LanguageMode::TraditionalChinese,
+                    crate::settings::LanguageMode::TraditionalChinese =>
+                        crate::settings::LanguageMode::English,
+                    crate::settings::LanguageMode::English => crate::settings::LanguageMode::System,
+                }
+            )),
+            button(self.tr("back")).on_press(Message::SettingsSection(None)),
         ]
         .spacing(6)
         .padding(10)
@@ -162,7 +172,7 @@ impl App {
                 button(label).on_press(Message::Direction(next))
             }
         };
-        let search = text_input("检索窗口...", &self.query)
+        let search = text_input(self.tr("search"), &self.query)
             .id(shortcuts::SEARCH)
             .on_submit(Message::SearchSubmitted)
             .on_input(Message::Query)
@@ -173,11 +183,13 @@ impl App {
             tool,
             search,
             iced::widget::toggler(self.manager_topmost)
-                .label("本工具置顶")
+                .label(self.tr("always_on_top"))
                 .on_toggle(|_| Message::ToggleManagerTopmost),
-            button("找回屏外窗口").on_press(Message::ShowOffscreenPanel(!self.offscreen_panel)),
-            button("设置").on_press(Message::SettingsSection(Some(Section::ForegroundHotKey))),
-            button("刷新").on_press(Message::Refresh),
+            button(self.tr("offscreen"))
+                .on_press(Message::ShowOffscreenPanel(!self.offscreen_panel)),
+            button(self.tr("settings"))
+                .on_press(Message::SettingsSection(Some(Section::ForegroundHotKey))),
+            button(self.tr("refresh")).on_press(Message::Refresh),
         ]
         .spacing(6)
         .align_y(Alignment::Center)
@@ -186,9 +198,9 @@ impl App {
     }
 
     fn offscreen_panel_view(&self) -> Element<'_, Message> {
-        let mut content = column![text("屏外窗口").size(16)];
+        let mut content = column![text(self.tr("offscreen_title")).size(16)];
         if self.offscreen_candidates().is_empty() {
-            content = content.push(text("当前没有屏外普通窗口").size(12));
+            content = content.push(text(self.tr("offscreen_empty")).size(12));
         } else {
             for win in &self.windows {
                 if win.state != crate::model::WindowState::Normal
@@ -206,7 +218,8 @@ impl App {
                 );
             }
         }
-        content = content.push(button("返回").on_press(Message::ShowOffscreenPanel(false)));
+        content =
+            content.push(button(self.tr("back")).on_press(Message::ShowOffscreenPanel(false)));
         container(scrollable(content))
             .padding(10)
             .width(220)
