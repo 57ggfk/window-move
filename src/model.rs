@@ -25,6 +25,85 @@ impl Rect {
     pub fn contains(&self, x: i32, y: i32) -> bool {
         x >= self.left && x < self.right && y >= self.top && y < self.bottom
     }
+    pub fn intersects(&self, other: &Rect) -> bool {
+        self.left < other.right
+            && other.left < self.right
+            && self.top < other.bottom
+            && other.top < self.bottom
+    }
+}
+
+pub fn is_offscreen(rect: &Rect, screens: &[Screen]) -> bool {
+    !screens.iter().any(|screen| rect.intersects(&screen.rect))
+}
+
+#[cfg(test)]
+mod offscreen_tests {
+    use super::*;
+
+    fn screen(left: i32, top: i32, right: i32, bottom: i32) -> Screen {
+        Screen {
+            monitor: 1,
+            rect: Rect {
+                left,
+                top,
+                right,
+                bottom,
+            },
+            primary: true,
+            dpi: 96,
+        }
+    }
+
+    #[test]
+    fn detects_offscreen_and_overlapping_windows() {
+        let screens = [screen(0, 0, 1920, 1080), screen(1920, 0, 3840, 1080)];
+        assert!(is_offscreen(
+            &Rect {
+                left: 5000,
+                top: 100,
+                right: 5600,
+                bottom: 600,
+            },
+            &screens
+        ));
+        assert!(is_offscreen(
+            &Rect {
+                left: -800,
+                top: 100,
+                right: -100,
+                bottom: 600,
+            },
+            &screens
+        ));
+        assert!(!is_offscreen(
+            &Rect {
+                left: -100,
+                top: 100,
+                right: 200,
+                bottom: 600,
+            },
+            &screens
+        ));
+        assert!(!is_offscreen(
+            &Rect {
+                left: 1910,
+                top: 100,
+                right: 2000,
+                bottom: 600,
+            },
+            &screens
+        ));
+        assert!(is_offscreen(
+            &Rect {
+                left: 0,
+                top: 0,
+                right: 100,
+                bottom: 100,
+            },
+            &[]
+        ));
+    }
 }
 
 /// A physical display (monitor). 屏幕 = physical display, never a virtual desktop.

@@ -11,6 +11,67 @@ mod batch;
 mod layout_menu;
 mod movement;
 
+#[test]
+fn offscreen_candidates_only_include_normal_non_intersecting_windows() {
+    let mut app = sample();
+    app.screens = vec![Screen {
+        monitor: 1,
+        rect: Rect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        },
+        primary: true,
+        dpi: 96,
+    }];
+    let offscreen = Rect {
+        left: 2400,
+        top: 100,
+        right: 2800,
+        bottom: 600,
+    };
+    app.windows = vec![
+        WindowInfo {
+            hwnd: 1,
+            rect: offscreen,
+            state: WindowState::Normal,
+            ..app.windows[0].clone()
+        },
+        WindowInfo {
+            hwnd: 2,
+            rect: offscreen,
+            state: WindowState::Minimized,
+            ..app.windows[0].clone()
+        },
+        WindowInfo {
+            hwnd: 3,
+            rect: Rect {
+                left: 1900,
+                top: 100,
+                right: 2400,
+                bottom: 600,
+            },
+            state: WindowState::Normal,
+            ..app.windows[0].clone()
+        },
+        WindowInfo {
+            hwnd: 4,
+            rect: Rect {
+                left: 100,
+                top: 100,
+                right: 600,
+                bottom: 600,
+            },
+            state: WindowState::Normal,
+            ..app.windows[0].clone()
+        },
+    ];
+    let candidates = app.offscreen_candidates();
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].hwnd, 1);
+}
+
 fn sample() -> App {
     let rect = Rect {
         left: 0,

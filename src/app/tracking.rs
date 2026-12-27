@@ -49,8 +49,12 @@ impl App {
         let selected = self.selected_window().map(WindowInfo::target);
         match win32::enumerate_screens() {
             Ok(screens) => {
+                let screens_changed = self.screens != screens;
                 self.screens = screens;
                 self.windows = win32::enumerate_windows(0, &self.screens);
+                if screens_changed {
+                    self.offscreen_panel = false;
+                }
                 self.status.clear();
             }
             Err(error) => {
