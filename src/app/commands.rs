@@ -189,7 +189,7 @@ impl App {
                 self.last_move = Some(batch.clone());
                 self.status = self
                     .tr("template_applied")
-                    .replace("{name}", self.tr(template.label_key()));
+                    .replace("{template}", self.tr(template.label_key()));
                 let mut task = Task::none();
                 for (win_target, _) in &batch.entries {
                     let placement = win32::window_placement(win_target.hwnd)

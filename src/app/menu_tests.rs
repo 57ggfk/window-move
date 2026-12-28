@@ -560,7 +560,14 @@ fn desktop_template_moves_the_selected_window_and_undoes_it() {
         target,
         crate::templates::LayoutTemplate::LeftHalf,
     ));
-    assert!(app.status.starts_with("已应用"), "{}", app.status);
+    let expected = crate::i18n::tr(app.language, "template_applied").replace(
+        "{template}",
+        crate::i18n::tr(
+            app.language,
+            crate::templates::LayoutTemplate::LeftHalf.label_key(),
+        ),
+    );
+    assert_eq!(app.status, expected);
     let moved = win32::window_placement(second).unwrap();
     assert_ne!(moved.rect, before.rect);
     assert_eq!(
