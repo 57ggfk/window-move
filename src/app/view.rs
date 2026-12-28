@@ -138,12 +138,10 @@ impl App {
                     super::ThumbnailMode::Compact => super::ThumbnailMode::Large,
                 }
             )),
-            button("布局方向：自动/竖向").on_press(Message::LayoutDirectionSelected(
-                match self.direction {
-                    LayoutDirection::Auto => LayoutDirection::Portrait,
-                    LayoutDirection::Portrait => LayoutDirection::Auto,
-                }
-            )),
+            button("两种视图排列：自动/竖向").on_press(Message::Direction(match self.direction {
+                LayoutDirection::Auto => LayoutDirection::Portrait,
+                LayoutDirection::Portrait => LayoutDirection::Auto,
+            })),
             button(self.tr("restore_defaults")).on_press(Message::RestoreDefaults),
             button(self.tr("language")).on_press(Message::LanguageSelected(
                 match self.language_mode {

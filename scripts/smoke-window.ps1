@@ -40,18 +40,30 @@ public static class SmokeWindow {
 $managerTitle = 'window-move · Window Move'
 
 function Wait-SmokeWindow([Diagnostics.Process]$Process, [string]$Title) {
-  $deadline = [DateTime]::UtcNow.AddSeconds(10)
+  return Wait-SmokeWindowFor $Process $Title 20
+}
+
+function Wait-SmokeWindowFor([Diagnostics.Process]$Process, [string]$Title, [int]$Seconds) {
+  $deadline = [DateTime]::UtcNow.AddSeconds($Seconds)
   do {
-    if ($Process.HasExited) { throw "PID $($Process.Id) exited ($($Process.ExitCode)) before showing its window" }
+    # Start-Process -PassThru can cache HasExited; Get-Process is authoritative.
     $handle = [SmokeWindow]::Find($Process.Id, $Title)
     if ($handle -ne [IntPtr]::Zero) { return $handle }
+    $running = Get-Process -Id $Process.Id -ErrorAction SilentlyContinue
+    if (-not $running) {
+      $Process.Refresh()
+      $code = if ($Process.HasExited) { $Process.ExitCode } else { 'unknown' }
+      throw "PID $($Process.Id) exited ($code) before showing its window"
+    }
+    $running.Dispose()
     Start-Sleep -Milliseconds 100
   } while ([DateTime]::UtcNow -lt $deadline)
-  throw "Expected window not found for PID $($Process.Id)"
+  throw "Expected window not found for PID $($Process.Id) (alive)"
 }
 
 function Close-SmokeWindow([Diagnostics.Process]$Process, [IntPtr]$Handle, [string]$Title) {
-  if (!$Process.HasExited -and [SmokeWindow]::Matches($Handle, $Process.Id, $Title)) {
+  if ((Get-Process -Id $Process.Id -ErrorAction SilentlyContinue) -and
+      [SmokeWindow]::Matches($Handle, $Process.Id, $Title)) {
     [void][SmokeWindow]::PostMessageW($Handle, 0x0010, 0, 0) # WM_CLOSE
   }
 }

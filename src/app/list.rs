@@ -1,19 +1,76 @@
 use super::preview::pending_preview;
 use super::view::truncate_title;
 use super::{shortcuts, App, Message, ThumbnailMode};
-use crate::model::WindowInfo;
+use crate::layout::LayoutDirection;
+use crate::model::{Screen, WindowInfo};
 use crate::search::window_matches_query;
-use iced::widget::{column, container, image, row, scrollable, text, Column};
+use iced::widget::{column, container, image, mouse_area, row, scrollable, text, Column};
 use iced::{Alignment, Element, Length};
 
-impl App {
-    fn filtered(&self) -> Vec<&WindowInfo> {
-        self.windows
-            .iter()
-            .filter(|w| window_matches_query(w, &self.query))
-            .collect()
-    }
+pub(super) const LIST_COLUMN_WIDTH: f32 = 370.0;
+pub(super) const LIST_HEADER_HEIGHT: f32 = 30.0;
+pub(super) const LIST_CARD_HEIGHT: f32 = 88.0;
+pub(super) const LIST_EMPTY_HEIGHT: f32 = 60.0;
+pub(super) const LIST_GROUP_GAP: f32 = 6.0;
+pub(super) const LIST_SPACING: f32 = 4.0;
 
+pub(super) fn list_group_height(wins: usize) -> f32 {
+    LIST_HEADER_HEIGHT
+        + wins as f32 * LIST_CARD_HEIGHT
+        + if wins == 0 {
+            LIST_EMPTY_HEIGHT
+        } else {
+            LIST_GROUP_GAP
+        }
+}
+
+pub(super) fn list_group_heights(
+    screens: &[Screen],
+    groups: &[(usize, Vec<&WindowInfo>)],
+) -> Vec<f32> {
+    (0..screens.len())
+        .map(|screen| {
+            let wins = groups
+                .iter()
+                .find(|(index, _)| *index == screen)
+                .map(|(_, wins)| wins.len())
+                .unwrap_or(0);
+            list_group_height(wins)
+        })
+        .collect()
+}
+
+pub(super) fn list_drop_screen(
+    screens: &[Screen],
+    groups: &[(usize, Vec<&WindowInfo>)],
+    direction: LayoutDirection,
+    x: f32,
+    y: f32,
+) -> Option<usize> {
+    let heights = list_group_heights(screens, groups);
+    match direction {
+        LayoutDirection::Auto => {
+            let column = (x / LIST_COLUMN_WIDTH) as usize;
+            (column < heights.len()
+                && x >= column as f32 * LIST_COLUMN_WIDTH
+                && y >= 0.0
+                && y < heights[column])
+                .then_some(column)
+        }
+        LayoutDirection::Portrait => {
+            let mut offset = 0.0;
+            for (screen, &height) in heights.iter().enumerate() {
+                if x >= 0.0 && x < LIST_COLUMN_WIDTH && y >= offset && y < offset + height {
+                    return Some(screen);
+                }
+                offset += height + LIST_SPACING;
+            }
+            None
+        }
+    }
+}
+
+impl App {
     pub(super) fn list_view(&self) -> Element<'_, Message> {
         scrollable(self.grouped_list())
             .id(shortcuts::LIST)
@@ -35,7 +92,82 @@ impl App {
         groups
     }
 
-    fn grouped_list(&self) -> Column<'_, Message> {
+    fn filtered(&self) -> Vec<&WindowInfo> {
+        self.windows
+            .iter()
+            .filter(|w| window_matches_query(w, &self.query))
+            .collect()
+    }
+
+    pub(super) fn grouped_list(&self) -> Column<'_, Message> {
+        if self.drag.is_none() {
+            return self.base_grouped_list();
+        }
+        let drag_hint = self.drag.as_ref().and_then(|drag| {
+            let groups: Vec<_> = self
+                .window_groups()
+                .into_iter()
+                .map(|(screen, wins)| {
+                    (
+                        screen,
+                        wins.into_iter()
+                            .filter(|win| win.hwnd != drag.hwnd)
+                            .collect(),
+                    )
+                })
+                .collect();
+            list_drop_screen(
+                &self.screens,
+                &groups,
+                self.direction,
+                drag.cursor.0,
+                drag.cursor.1,
+            )
+        });
+        let mut col = column![].spacing(LIST_SPACING);
+        let groups = self.window_groups();
+        let columns = match self.direction {
+            LayoutDirection::Portrait => 1,
+            LayoutDirection::Auto => self.screens.len().max(1),
+        };
+        for column_index in 0..columns {
+            let screen = column_index.min(self.screens.len().saturating_sub(1));
+            let wins = groups
+                .iter()
+                .find(|(index, _)| *index == screen)
+                .map(|(_, wins)| wins.as_slice())
+                .unwrap_or(&[]);
+            let mut group = column![text(self.screen_label(screen)).size(18)];
+            for win in wins {
+                let card = container(self.window_card(win)).id(shortcuts::row_id(win.hwnd));
+                group = group.push(card);
+            }
+            let highlighted = drag_hint == Some(screen);
+            if wins.is_empty() {
+                group = group.push(self.empty_screen_card(screen, highlighted));
+            } else if highlighted {
+                group = group.push(container(text("松开以移动到此屏幕").size(12)));
+            }
+            let palette = self.palette();
+            col = col.push(container(group.width(LIST_COLUMN_WIDTH)).padding(4).style(
+                move |theme: &iced::Theme| {
+                    let mut style = container::rounded_box(theme);
+                    if highlighted {
+                        style.background = Some(palette.selected_bg.into());
+                        style.border = iced::Border {
+                            color: palette.selected_border,
+                            width: 2.0,
+                            radius: 4.0.into(),
+                        };
+                    }
+                    style
+                },
+            ));
+        }
+        col
+    }
+
+    fn base_grouped_list(&self) -> Column<'_, Message> {
         let mut col = column![].spacing(4);
         for (screen, wins) in self.window_groups() {
             let title = self.screen_label(screen);
@@ -47,7 +179,31 @@ impl App {
         col
     }
 
+    fn empty_screen_card(&self, screen: usize, hovered: bool) -> Element<'_, Message> {
+        let palette = self.palette();
+        let drop = container(text("拖放到此屏幕").size(14))
+            .padding(12)
+            .width(Length::Fill)
+            .height(LIST_EMPTY_HEIGHT)
+            .style(move |theme: &iced::Theme| {
+                let mut style = container::rounded_box(theme);
+                if hovered {
+                    style.background = Some(palette.selected_bg.into());
+                    style.border = iced::Border {
+                        color: palette.selected_border,
+                        width: 2.0,
+                        radius: 4.0.into(),
+                    };
+                }
+                style
+            });
+        mouse_area(drop)
+            .on_release(Message::ListDropTarget(screen))
+            .into()
+    }
+
     fn window_card<'a>(&'a self, win: &'a WindowInfo) -> Element<'a, Message> {
+        let hwnd = win.hwnd;
         let thumb_size = match self.thumb {
             ThumbnailMode::Large => (120, 68),
             ThumbnailMode::Small => (80, 46),
@@ -100,8 +256,9 @@ impl App {
                     }
                     style
                 });
-        let area = iced::widget::mouse_area(card).on_press(Message::Select(win.hwnd));
-        self.menu.row(win.target(), area.into())
+        let area = mouse_area(card).on_press(Message::ListPress(hwnd));
+        let drag = mouse_area(area).on_press(Message::ListDragStart(hwnd, 0.0, 0.0));
+        self.menu.row(win.target(), drag.into())
     }
 
     fn window_meta(&self, win: &WindowInfo) -> String {

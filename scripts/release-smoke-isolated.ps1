@@ -35,7 +35,7 @@ try {
     if ($p.ExitCode -ne 0) { throw "default GUI exited nonzero: $($p.ExitCode)" }
     Write-Host 'PASS: default GUI closed cleanly (exit=0)'
   } finally {
-    if (-not $p.HasExited) { $p.Kill() }
+    if (Get-Process -Id $p.Id -ErrorAction SilentlyContinue) { $p.Kill() }
   }
 
   Write-Host '=== 3. layout GUI launch + exit ==='
@@ -50,7 +50,7 @@ try {
     if ($p2.ExitCode -ne 0) { throw "layout GUI exited nonzero: $($p2.ExitCode)" }
     Write-Host 'PASS: layout GUI closed cleanly (exit=0)'
   } finally {
-    if (-not $p2.HasExited) { $p2.Kill() }
+    if (Get-Process -Id $p2.Id -ErrorAction SilentlyContinue) { $p2.Kill() }
   }
 
   Write-Host '=== SMOKE ISOLATED OK ==='
