@@ -9,6 +9,8 @@ use iced::Point;
 use iced_cube::dropdown_menu;
 
 mod batch;
+mod batch_desktop;
+mod batch_select;
 mod layout_menu;
 mod movement;
 

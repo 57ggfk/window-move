@@ -82,6 +82,9 @@ pub(super) fn composition(event: &Event) -> Option<bool> {
 
 pub(super) fn listen(event: Event, status: Status, _: iced::window::Id) -> Option<Message> {
     match event {
+        Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+            Some(Message::ControlPressed(modifiers.control()))
+        }
         Event::Keyboard(keyboard::Event::KeyPressed {
             key,
             modifiers,
@@ -95,7 +98,12 @@ pub(super) fn listen(event: Event, status: Status, _: iced::window::Id) -> Optio
 
 impl App {
     pub(super) fn handle_shortcut(&mut self, key: Shortcut, focused: bool) -> Task<Message> {
-        if !focused || self.composing || self.drag.is_some() || self.menu.state.is_open() {
+        if !focused
+            || self.composing
+            || self.drag.is_some()
+            || self.menu.state.is_open()
+            || (self.multi_select.preview.is_some() && key != Shortcut::Escape)
+        {
             return Task::none();
         }
 
@@ -112,6 +120,10 @@ impl App {
             }
             Shortcut::Find => iced::widget::operation::focus(SEARCH),
             Shortcut::Escape => {
+                if self.multi_select.preview.is_some() {
+                    self.cancel_batch();
+                    return Task::none();
+                }
                 self.query.clear();
                 Task::none()
             }

@@ -5,6 +5,7 @@
 //! reused without pulling a GUI runtime into the CLI path.
 
 mod actions;
+mod batch;
 mod capture;
 mod ffi;
 mod language;
@@ -19,6 +20,7 @@ mod windows;
 pub(crate) use actions::{
     apply_window_action, manager_focused, move_window, move_window_to_screen, move_window_with,
 };
+pub(crate) use batch::{execute_batch, BatchMove};
 pub(crate) use capture::{capture_window, window_icon, ICON_SIZE};
 pub(crate) use language::user_default_ui_language;
 pub(crate) use manager_icon::set_manager_icons;

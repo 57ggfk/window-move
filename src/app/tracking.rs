@@ -140,6 +140,7 @@ impl App {
         self.selected = selected
             .filter(|target| self.windows.iter().any(|win| win.target() == *target))
             .map(|target| target.hwnd);
+        self.refresh_multi_select();
     }
 
     pub(super) fn sync_window(
@@ -158,6 +159,7 @@ impl App {
             if self.selected == Some(hwnd) {
                 self.selected = None;
             }
+            self.multi_select.selected.retains_existing(&self.windows);
             if lost_target {
                 self.status = "目标窗口已失效，请重新选择".into();
             }

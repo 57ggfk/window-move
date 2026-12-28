@@ -57,6 +57,9 @@ impl App {
     }
 
     fn side_panel(&self) -> Element<'_, Message> {
+        if self.is_batch_selection() {
+            return self.batch_panel();
+        }
         let Some(win) = self.selected_window() else {
             return container(
                 column![
@@ -143,6 +146,132 @@ impl App {
             button(self.tr("move_to_cursor")).on_press(Message::Run(target, Command::MoveToCursor)),
         );
         container(scrollable(menu))
+            .padding(10)
+            .width(220)
+            .height(Length::Fill)
+            .style(container::rounded_box)
+            .into()
+    }
+
+    /// Sidebar for two or more selected windows. Every action shows a preview
+    /// first; nothing moves until the user confirms it.
+    fn batch_panel(&self) -> Element<'_, Message> {
+        let count = self.multi_select().count();
+        let mut panel = column![
+            text(self.tr("batch_title")).size(16),
+            text(
+                self.tr("batch_selected_count")
+                    .replace("{count}", &count.to_string())
+            )
+            .size(12),
+        ]
+        .spacing(6);
+        if let Some(preview) = self.batch_preview() {
+            return self.batch_preview_panel(preview);
+        }
+        for win in &self.windows {
+            if !self.multi_select().is_selected(win.hwnd) {
+                continue;
+            }
+            panel = panel.push(text(format!("• {}", truncate_title(&win.title, 26))).size(12));
+        }
+        panel = panel.push(text(self.tr("move_to_screen")).size(12));
+        for index in 0..self.screens.len() {
+            panel = panel.push(
+                button(text(format!("{} {}", self.tr("move_to_screen"), index + 1)))
+                    .on_press(Message::BatchMovePreview(index))
+                    .width(Length::Fill),
+            );
+        }
+        panel = panel.push(text(self.tr("layout_templates")).size(12));
+        for template in LayoutTemplate::ALL
+            .iter()
+            .filter(|template| !template.is_arrangement())
+        {
+            panel = panel.push(
+                button(self.tr(template.label_key()))
+                    .on_press(Message::BatchTemplatePreview(*template))
+                    .width(Length::Fill),
+            );
+        }
+        panel =
+            panel.push(button(self.tr("batch_save_layout")).on_press(Message::SaveLayoutPreview));
+        panel = panel
+            .push(button(self.tr("batch_restore_layout")).on_press(Message::RestoreLayoutPreview));
+        container(scrollable(panel))
+            .padding(10)
+            .width(220)
+            .height(Length::Fill)
+            .style(container::rounded_box)
+            .into()
+    }
+
+    fn batch_preview_panel(
+        &self,
+        preview: &super::multi_select::BatchPreview,
+    ) -> Element<'_, Message> {
+        use super::multi_select::BatchKind;
+        let heading = match preview.kind {
+            BatchKind::Move => self.tr("batch_preview_move").to_string(),
+            BatchKind::Template(template) => self
+                .tr("batch_preview_template")
+                .replace("{template}", self.tr(template.label_key())),
+            BatchKind::Restore => self.tr("batch_preview_restore").to_string(),
+        };
+        let heading = if matches!(preview.kind, BatchKind::Restore) {
+            heading
+        } else {
+            format!(
+                "{heading} {}",
+                self.tr("batch_preview_screen")
+                    .replace("{screen}", &(preview.screen + 1).to_string())
+            )
+        };
+        let mut panel = column![
+            text(heading).size(14),
+            text(self.tr("batch_preview_hint")).size(11),
+        ]
+        .spacing(6);
+        for win in &preview.windows {
+            panel = panel.push(text(format!("• {}", truncate_title(&win.title, 26))).size(12));
+        }
+        for item in &preview.unresolved {
+            let mut line = column![text(format!(
+                "? {} ({})",
+                truncate_title(&item.saved.title, 24),
+                self.tr(if item.ambiguous.is_empty() {
+                    "layout_restore_missing_item"
+                } else {
+                    "layout_restore_ambiguous_item"
+                })
+            ))
+            .size(12)];
+            if !item.ambiguous.is_empty() {
+                for hwnd in &item.ambiguous {
+                    let title = self
+                        .windows
+                        .iter()
+                        .find(|win| win.hwnd == *hwnd)
+                        .map(|win| truncate_title(&win.title, 22))
+                        .unwrap_or_default();
+                    line = line.push(
+                        button(text(format!("↦ {title}")).size(11))
+                            .on_press(Message::ResolveRestoreMatch(item.saved.hwnd, *hwnd)),
+                    );
+                }
+            }
+            panel = panel.push(line.spacing(2));
+        }
+        let unresolved_blocks = preview
+            .unresolved
+            .iter()
+            .any(|item| !item.ambiguous.is_empty());
+        panel = panel.push(
+            button(self.tr("batch_confirm"))
+                .on_press_maybe((!unresolved_blocks).then_some(Message::ConfirmBatch)),
+        );
+        panel = panel.push(button(self.tr("batch_cancel")).on_press(Message::CancelBatch));
+        container(scrollable(panel))
             .padding(10)
             .width(220)
             .height(Length::Fill)

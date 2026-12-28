@@ -55,6 +55,7 @@ impl App {
             .filter(|w| w.target() == target && win32::is_current(target))
         else {
             self.selected = None;
+            self.multi_select.selected.retains_existing(&[]);
             self.status = "目标窗口已失效，请刷新后重新选择".into();
             return Task::none();
         };
@@ -176,6 +177,7 @@ impl App {
         self.menu.cancel();
         if !win32::is_current(target) {
             self.selected = None;
+            self.multi_select.selected.retains_existing(&[]);
             self.status = self.tr("target_stale").into();
             return Task::none();
         }
