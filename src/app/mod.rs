@@ -25,6 +25,7 @@ mod view_tests;
 use crate::exclusion::{parse_rules, ExclusionRule};
 use crate::layout::LayoutDirection;
 use crate::model::{is_offscreen, Screen, WindowInfo, WindowPlacement, WindowState, WindowTarget};
+use crate::templates::{LayoutTemplate, UndoBatch};
 use commands::Command;
 use drag::Drag;
 use foreground_move::ForegroundMoveMessage;
@@ -112,8 +113,11 @@ enum Message {
     DragMove(f32, f32, f32, f32),
     DragEnd,
     Menu(u64, context_menu::Event<MenuItem, WindowTarget>),
+    TemplateMenu(u64, iced_cube::dropdown_menu::Event<menu::TemplateMenuItem>),
+    TemplateMenuToggle,
     Run(WindowTarget, Command),
     UndoMove,
+    Template(WindowTarget, LayoutTemplate),
     ToggleManagerTopmost,
     WindowId(Option<iced::window::Id>),
     DesktopScreensChanged(Vec<crate::model::Screen>),
@@ -129,9 +133,10 @@ struct App {
     windows: Vec<WindowInfo>,
     view: ViewSelector,
     menu: WindowMenu,
+    template_menu: menu::TemplateMenu,
     selected: Option<usize>,
     drag: Option<Drag>,
-    last_move: Option<crate::win32::WindowPosition>,
+    last_move: Option<UndoBatch>,
     thumb: ThumbnailMode,
     direction: LayoutDirection,
     query: String,
@@ -194,7 +199,7 @@ impl App {
         app
     }
 
-    fn selected_window(&self) -> Option<&WindowInfo> {
+    pub(super) fn selected_window(&self) -> Option<&WindowInfo> {
         self.selected
             .and_then(|sel| self.windows.iter().find(|w| w.hwnd == sel))
     }

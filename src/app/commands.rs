@@ -1,5 +1,6 @@
 use super::{App, Message};
 use crate::model::{is_offscreen, Screen, ScreenTarget, WindowAction, WindowState, WindowTarget};
+use crate::templates::{LayoutTemplate, UndoBatch};
 use crate::win32;
 use iced::Task;
 
@@ -10,20 +11,28 @@ pub(super) enum Command {
     RecoverOffscreen,
     Center,
     Action(WindowAction),
+    Template(LayoutTemplate),
 }
 
 pub(super) const ACTIONS: [(&str, Command); 7] = [
-    ("居中到当前屏幕", Command::Center),
-    ("激活到前台", Command::Action(WindowAction::Activate)),
+    ("center", Command::Center),
+    ("activate", Command::Action(WindowAction::Activate)),
     ("最大化", Command::Action(WindowAction::Maximize)),
     ("最小化", Command::Action(WindowAction::Minimize)),
     ("还原", Command::Action(WindowAction::Restore)),
-    (
-        "置顶/取消置顶",
-        Command::Action(WindowAction::ToggleTopmost),
-    ),
-    ("关闭", Command::Action(WindowAction::Close)),
+    ("topmost", Command::Action(WindowAction::ToggleTopmost)),
+    ("close", Command::Action(WindowAction::Close)),
 ];
+
+pub(super) fn action_label(key: &str) -> &'static str {
+    match key {
+        "center" => "居中到当前屏幕",
+        "activate" => "激活到前台",
+        "topmost" => "置顶/取消置顶",
+        "close" => "关闭",
+        _ => "",
+    }
+}
 
 pub(super) fn screen_at_cursor(
     screens: &[Screen],
@@ -60,6 +69,9 @@ impl App {
         if let Command::Action(action) = command {
             return self.perform_action(win.hwnd, action);
         }
+        if let Command::Template(template) = command {
+            return self.apply_template(target, template);
+        }
         match self.move_selected(target, command) {
             Ok(position) => self.sync_window(target.hwnd, Some(position)),
             Err(error) => {
@@ -85,7 +97,7 @@ impl App {
                 screen_at_cursor(&screens, win32::cursor_position()?).map(|(_, screen)| screen)
             }
             Command::Center => Some(before.screen()),
-            Command::Action(_) => unreachable!(),
+            Command::Action(_) | Command::Template(_) => unreachable!(),
         };
         let screen = destination
             .and_then(|screen| screen.index_in(&screens))
@@ -101,7 +113,7 @@ impl App {
             return Err(std::io::Error::other("窗口没有移到指定屏幕"));
         }
         if before.changed(after) {
-            self.last_move = Some(before);
+            self.last_move = Some(UndoBatch::single(before));
         }
         self.status = self
             .screens
@@ -118,24 +130,78 @@ impl App {
         if self.drag.is_some() || self.menu.state.is_open() {
             return Task::none();
         }
-        let Some(previous) = self.last_move else {
+        let Some(previous) = self.last_move.clone() else {
             return Task::none();
         };
-        if !win32::is_current(previous.target) {
+        if previous
+            .entries
+            .iter()
+            .any(|(target, _)| !win32::is_current(*target))
+        {
             self.last_move = None;
             self.status = "撤销失败: 目标窗口已失效".into();
             return Task::none();
         }
-        match win32::enumerate_screens()
-            .and_then(|screens| win32::restore_position(previous, &screens))
-        {
-            Ok(placement) => {
+        match win32::enumerate_screens().and_then(|screens| {
+            let mut placements = Vec::new();
+            for &(_, position) in &previous.entries {
+                placements.push((
+                    position.target.hwnd,
+                    win32::restore_position(position, &screens)?,
+                ));
+            }
+            Ok(placements)
+        }) {
+            Ok(placements) => {
                 self.last_move = None;
                 self.status = "已撤销上次移动".into();
-                self.sync_window(previous.target.hwnd, Some(placement))
+                let mut task = Task::none();
+                for (hwnd, placement) in placements {
+                    task = Task::batch([task, self.sync_window(hwnd, Some(placement))]);
+                }
+                task
             }
             Err(error) => {
                 self.status = format!("撤销失败: {error}");
+                Task::none()
+            }
+        }
+    }
+
+    pub(super) fn apply_template(
+        &mut self,
+        target: WindowTarget,
+        template: LayoutTemplate,
+    ) -> Task<Message> {
+        self.menu.cancel();
+        if !win32::is_current(target) {
+            self.selected = None;
+            self.status = self.tr("target_stale").into();
+            return Task::none();
+        }
+        let pointer_screen = win32::cursor_position()
+            .ok()
+            .and_then(|point| screen_at_cursor(&self.screens, point))
+            .map(|(index, _)| index);
+        let selected_hwnd = Some(target.hwnd);
+        match win32::apply_template(template, target, selected_hwnd, pointer_screen) {
+            Ok((batch, _)) => {
+                self.last_move = Some(batch.clone());
+                self.status = self
+                    .tr("template_applied")
+                    .replace("{name}", self.tr(template.label_key()));
+                let mut task = Task::none();
+                for (win_target, _) in &batch.entries {
+                    let placement = win32::window_placement(win_target.hwnd)
+                        .filter(|_| win32::is_current(*win_target));
+                    task = Task::batch([task, self.sync_window(win_target.hwnd, placement)]);
+                }
+                task
+            }
+            Err(error) => {
+                self.status = self
+                    .tr("template_failed")
+                    .replace("{error}", &error.to_string());
                 Task::none()
             }
         }

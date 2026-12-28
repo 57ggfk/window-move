@@ -64,6 +64,21 @@ pub fn tr(language: Language, key: &str) -> &'static str {
             "undo_done" => "已撤销上次移动",
             "undo_failed" => "撤销失败: {error}",
             "target_stale" => "目标窗口已失效，请重新选择",
+            "layout_templates" => "布局模板",
+            "quick_arrange" => "快速排列",
+            "template_screen" => "目标：屏幕 {screen}（鼠标所在）",
+            "template_applied" => "已应用{template}（可撤销）",
+            "template_failed" => "模板失败: {error}",
+            "template_left_half" => "左半屏",
+            "template_right_half" => "右半屏",
+            "template_quadrant_top_left" => "左上四分之一",
+            "template_quadrant_top_right" => "右上四分之一",
+            "template_quadrant_bottom_left" => "左下四分之一",
+            "template_quadrant_bottom_right" => "右下四分之一",
+            "template_center" => "居中",
+            "template_cascade" => "层叠",
+            "template_stack" => "堆叠",
+            "template_tile" => "并排",
             _ => tr(Language::En, key),
         },
         Language::ZhTw => match key {
@@ -105,6 +120,21 @@ pub fn tr(language: Language, key: &str) -> &'static str {
             "undo_done" => "已復原上次移動",
             "undo_failed" => "復原失敗: {error}",
             "target_stale" => "目標視窗已失效，請重新選取",
+            "layout_templates" => "版面範本",
+            "quick_arrange" => "快速排列",
+            "template_screen" => "目標：螢幕 {screen}（滑鼠所在）",
+            "template_applied" => "已套用{template}（可復原）",
+            "template_failed" => "範本失敗: {error}",
+            "template_left_half" => "左半螢幕",
+            "template_right_half" => "右半螢幕",
+            "template_quadrant_top_left" => "左上四分之一",
+            "template_quadrant_top_right" => "右上四分之一",
+            "template_quadrant_bottom_left" => "左下四分之一",
+            "template_quadrant_bottom_right" => "右下四分之一",
+            "template_center" => "置中",
+            "template_cascade" => "層疊",
+            "template_stack" => "堆疊",
+            "template_tile" => "並排",
             _ => tr(Language::En, key),
         },
         Language::En => match key {
@@ -146,6 +176,21 @@ pub fn tr(language: Language, key: &str) -> &'static str {
             "undo_done" => "Undid last move",
             "undo_failed" => "Undo failed: {error}",
             "target_stale" => "Target window is gone; please reselect",
+            "layout_templates" => "Layout templates",
+            "quick_arrange" => "Quick arrange",
+            "template_screen" => "Target: screen {screen} (pointer)",
+            "template_applied" => "Applied {template} (undoable)",
+            "template_failed" => "Template failed: {error}",
+            "template_left_half" => "Left half",
+            "template_right_half" => "Right half",
+            "template_quadrant_top_left" => "Top-left quarter",
+            "template_quadrant_top_right" => "Top-right quarter",
+            "template_quadrant_bottom_left" => "Bottom-left quarter",
+            "template_quadrant_bottom_right" => "Bottom-right quarter",
+            "template_center" => "Center",
+            "template_cascade" => "Cascade",
+            "template_stack" => "Stack",
+            "template_tile" => "Tile",
             _ => "",
         },
     }
@@ -195,5 +240,33 @@ mod tests {
         );
         assert_ne!(tr(Language::ZhCn, "settings"), tr(Language::En, "settings"));
         assert_ne!(tr(Language::ZhTw, "settings"), tr(Language::En, "settings"));
+    }
+
+    #[test]
+    fn all_template_keys_have_three_translations() {
+        for template in crate::templates::LayoutTemplate::ALL {
+            let key = template.label_key();
+            let zh_cn = tr(Language::ZhCn, key);
+            let zh_tw = tr(Language::ZhTw, key);
+            let en = tr(Language::En, key);
+            assert!(!zh_cn.is_empty());
+            assert!(!zh_tw.is_empty());
+            assert!(!en.is_empty());
+            assert_ne!(zh_cn, en, "missing zh-CN for {key}");
+            assert_ne!(zh_tw, en, "missing zh-TW for {key}");
+        }
+        for key in [
+            "layout_templates",
+            "quick_arrange",
+            "template_screen",
+            "template_applied",
+            "template_failed",
+        ] {
+            assert!(!tr(Language::ZhCn, key).is_empty());
+            assert!(!tr(Language::ZhTw, key).is_empty());
+            assert!(!tr(Language::En, key).is_empty());
+            assert_ne!(tr(Language::ZhCn, key), tr(Language::En, key));
+            assert_ne!(tr(Language::ZhTw, key), tr(Language::En, key));
+        }
     }
 }

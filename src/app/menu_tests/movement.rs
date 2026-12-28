@@ -39,7 +39,7 @@ fn desktop_undo_restores_native_position_and_state() {
         assert_ne!(win32::window_placement(second), Some(original));
         let mut disconnected = app.screens.clone();
         disconnected.retain(|screen| screen.monitor != original.monitor);
-        let saved = app.last_move.unwrap();
+        let saved = app.last_move.as_ref().unwrap().entries[0].1;
         let moved = win32::window_placement(second).unwrap();
         assert!(win32::restore_position(saved, &disconnected).is_err());
         assert_eq!(win32::window_placement(second), Some(moved));

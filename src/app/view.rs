@@ -1,6 +1,7 @@
-use super::commands::{Command, ACTIONS};
+use super::commands::{action_label, Command, ACTIONS};
 use super::{shortcuts, App, Message, ThumbnailMode, ViewMode};
 use crate::layout::LayoutDirection;
+use crate::templates::{target_screen_index, LayoutTemplate};
 use iced::widget::{button, column, container, row, scrollable, text, text_input};
 use iced::{Alignment, Element, Length};
 use iced_cube::toggle_group::{self, toggle_group};
@@ -78,6 +79,29 @@ impl App {
         ]
         .spacing(4);
         let target = win.target();
+        let cursor = crate::win32::cursor_position()
+            .ok()
+            .and_then(|point| super::commands::screen_at_cursor(&self.screens, point))
+            .map(|(index, _)| index);
+        let selected_screen = self.screens.get(win.screen).map(|screen| screen.monitor);
+        let screen_index = target_screen_index(
+            &self.screens,
+            cursor,
+            selected_screen.and_then(|monitor| {
+                self.screens
+                    .iter()
+                    .position(|screen| screen.monitor == monitor)
+            }),
+        );
+        if let Some(index) = screen_index {
+            menu = menu.push(
+                text(
+                    self.tr("template_screen")
+                        .replace("{screen}", &(index + 1).to_string()),
+                )
+                .size(11),
+            );
+        }
         for (index, screen) in self.screens.iter().enumerate() {
             menu = menu.push(
                 button(text(format!("{} {}", self.tr("move_to_screen"), index + 1)))
@@ -85,7 +109,34 @@ impl App {
                     .width(Length::Fill),
             );
         }
+        menu = menu.push(text(self.tr("layout_templates")).size(12));
+        for template in LayoutTemplate::ALL
+            .iter()
+            .filter(|template| !template.is_arrangement())
+        {
+            menu = menu.push(
+                button(self.tr(template.label_key()))
+                    .on_press(Message::Template(target, *template))
+                    .width(Length::Fill),
+            );
+        }
+        menu = menu.push(text(self.tr("quick_arrange")).size(12));
+        for template in LayoutTemplate::ALL
+            .iter()
+            .filter(|template| template.is_arrangement())
+        {
+            menu = menu.push(
+                button(self.tr(template.label_key()))
+                    .on_press(Message::Template(target, *template))
+                    .width(Length::Fill),
+            );
+        }
         for (label, command) in ACTIONS {
+            let label = if label == "center" {
+                self.tr("template_center")
+            } else {
+                action_label(label)
+            };
             menu = menu.push(button(label).on_press(Message::Run(target, command)));
         }
         menu = menu.push(
@@ -195,7 +246,7 @@ impl App {
             .on_input(Message::Query)
             .padding(4)
             .width(180);
-        row![
+        let mut toolbar = row![
             view_switch,
             tool,
             search,
@@ -211,7 +262,17 @@ impl App {
         .spacing(6)
         .align_y(Alignment::Center)
         .wrap()
-        .into()
+        .into();
+        if self.selected_window().is_some() {
+            let template_button =
+                button(self.tr("layout_templates")).on_press(Message::TemplateMenuToggle);
+            toolbar = row![toolbar, self.template_menu.view(template_button),]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .wrap()
+                .into();
+        }
+        toolbar
     }
 
     fn offscreen_panel_view(&self) -> Element<'_, Message> {
