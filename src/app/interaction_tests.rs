@@ -787,3 +787,50 @@ fn desktop_drag_fixture() {
     }
     assert_ne!(unsafe { DestroyWindow(hwnd) }, 0);
 }
+
+#[test]
+fn update_check_request_guards_against_reentry_and_finishes_cleanly() {
+    let mut app = App::default();
+    let _ = app.update(Message::CheckUpdate);
+    assert!(app.update_checking);
+    assert!(!app.status.is_empty());
+    let first = app.status.clone();
+    let _ = app.update(Message::Tray(crate::win32::tray::TrayEvent::CheckUpdate));
+    assert!(app.update_checking);
+    assert_eq!(app.status, first);
+    let _ = app.update(Message::UpdateChecked(
+        crate::update_check::UpdateOutcome::NoRelease,
+    ));
+    assert!(!app.update_checking);
+    assert_eq!(app.status, "No release has been published yet");
+}
+
+#[test]
+fn update_results_render_in_the_selected_language() {
+    let mut app = App::default();
+    app.language = crate::i18n::Language::ZhCn;
+    let _ = app.update(Message::UpdateChecked(
+        crate::update_check::UpdateOutcome::Available {
+            latest: "0.1.1".into(),
+            current: "0.1.0".into(),
+        },
+    ));
+    assert!(app.status.contains("v0.1.1"));
+    assert!(app.status.contains("v0.1.0"));
+    assert!(app.status.contains("GitHub Releases"));
+
+    app.language = crate::i18n::Language::ZhTw;
+    let _ = app.update(Message::UpdateChecked(
+        crate::update_check::UpdateOutcome::UpToDate {
+            version: "0.1.0".into(),
+        },
+    ));
+    assert_eq!(app.status, "已是最新版本 v0.1.0");
+
+    app.language = crate::i18n::Language::En;
+    let _ = app.update(Message::UpdateChecked(
+        crate::update_check::UpdateOutcome::Failed("offline".into()),
+    ));
+    assert!(app.status.contains("offline"));
+    assert!(app.status.contains("no popup"));
+}

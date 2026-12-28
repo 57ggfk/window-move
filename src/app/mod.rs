@@ -100,6 +100,10 @@ enum Message {
     ClearExclusionRules,
     TogglePrivacyMode,
     LanguageSelected(crate::settings::LanguageMode),
+    ToggleStartup,
+    CheckUpdate,
+    UpdateChecked(crate::update_check::UpdateOutcome),
+    Tray(crate::win32::tray::TrayEvent),
     ThumbnailModeSelected(ThumbnailMode),
     RestoreDefaults,
     SettingsSection(Option<view::Section>),
@@ -167,6 +171,8 @@ struct App {
     privacy_mode: bool,
     language_mode: crate::settings::LanguageMode,
     language: crate::i18n::Language,
+    startup_mode: crate::settings::StartupMode,
+    update_checking: bool,
     theme_mode: crate::settings::ThemeMode,
     system_dark: bool,
     settings: Option<view::Section>,
@@ -193,6 +199,12 @@ impl App {
                 settings.language,
                 crate::win32::user_default_ui_language(),
             ),
+            startup_mode: if crate::win32::autostart_enabled() {
+                crate::settings::StartupMode::Auto
+            } else {
+                crate::settings::StartupMode::Manual
+            },
+            update_checking: false,
             theme_mode: settings.theme,
             system_dark: crate::win32::system_uses_dark(),
             thumb: match settings.thumb {
@@ -244,7 +256,11 @@ impl App {
     }
 }
 
-pub(crate) fn run(args: Vec<String>, _toggle: crate::win32::GlobalHotKey) -> iced::Result {
+pub(crate) fn run(
+    args: Vec<String>,
+    _toggle: crate::win32::GlobalHotKey,
+    _tray: crate::win32::tray::Tray,
+) -> iced::Result {
     iced::application(
         move || {
             let mut app = App::new(&args);
@@ -281,6 +297,8 @@ pub(crate) fn run(args: Vec<String>, _toggle: crate::win32::GlobalHotKey) -> ice
             global_toggle::subscription().map(Message::GlobalHotKey),
             foreground_move::subscription().map(Message::GlobalForegroundMove),
             system_theme::subscription().map(Message::SystemThemeChanged),
+            crate::win32::tray_subscription().map(Message::Tray),
+            crate::update_check::subscription().map(Message::UpdateChecked),
             shortcuts::subscription(app.menu.state.is_open()),
             iced::Subscription::run_with(
                 tracking::WatchDesktop::new(app.exclude_rules.clone()),

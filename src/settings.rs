@@ -58,8 +58,9 @@ impl LanguageMode {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum StartupMode {
+    #[default]
     Manual,
     Auto,
 }
