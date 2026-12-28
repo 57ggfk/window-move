@@ -55,7 +55,9 @@ try {
   $fixtureHandle = Wait-SmokeWindow $fixture $title
   $hwnd = '0x{0:x}' -f $fixtureHandle.ToInt64()
   function Get-FixtureRow {
-    if ($fixture.HasExited) { throw "Fixture exited ($($fixture.ExitCode))" }
+    $alive = Get-Process -Id $fixture.Id -ErrorAction SilentlyContinue
+    if (-not $alive) { throw "Fixture exited" }
+    $alive.Dispose()
     if (![SmokeWindow]::Matches($fixtureHandle, $fixture.Id, $title)) {
       throw "Lost test window (PID $($fixture.Id), HWND $hwnd)"
     }
@@ -78,14 +80,15 @@ try {
       $null = Get-FixtureRow
       $actual = Test-Topmost $fixtureHandle
       if ($actual -ne $expected) { throw "Fixture WS_EX_TOPMOST expected $expected, got $actual" }
-      if ($manager.HasExited -or ![SmokeWindow]::Matches($managerHandle, $manager.Id, $managerTitle)) {
+      if (!(Get-Process -Id $manager.Id -ErrorAction SilentlyContinue) -or
+          ![SmokeWindow]::Matches($managerHandle, $manager.Id, $managerTitle)) {
         throw 'Lost manager window'
       }
       if (!(Test-Topmost $managerHandle)) { throw 'Manager lost topmost' }
       Write-Host "PASS: fixture WS_EX_TOPMOST=$actual, manager WS_EX_TOPMOST=True"
     }
   } finally {
-    if (!$manager.HasExited) {
+    if (Get-Process -Id $manager.Id -ErrorAction SilentlyContinue) {
       Close-SmokeWindow $manager $managerHandle $managerTitle
       if (!$manager.WaitForExit(4000)) { $manager.Kill() }
     }
@@ -105,7 +108,7 @@ try {
   Invoke-Manager --window-action $hwnd close
   if (!$fixture.WaitForExit(4000)) { throw 'Fixture did not close' }
 } finally {
-  if (!$fixture.HasExited) {
+  if (Get-Process -Id $fixture.Id -ErrorAction SilentlyContinue) {
     Close-SmokeWindow $fixture $fixtureHandle $title
     if (!$fixture.WaitForExit(2000)) { $fixture.Kill() }
   }

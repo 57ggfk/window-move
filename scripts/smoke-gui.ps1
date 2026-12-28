@@ -28,20 +28,19 @@ if ($Layout) { $args += 'layout' }
 Write-Host "launching: $exe $($args -join ' ')"
 $proc = Start-Process -FilePath $exe -ArgumentList $args -PassThru
 try {
-  Start-Sleep -Seconds $WaitSeconds
-  $handle = [SmokeWindow]::Find($proc.Id, $managerTitle)
-  if ($proc.HasExited -or $handle -eq [IntPtr]::Zero) { throw 'Manager window not ready' }
+  $handle = Wait-SmokeWindowFor $proc $managerTitle ([Math]::Max(10, $WaitSeconds))
   Write-Host "PASS: window alive with title '$managerTitle' (pid $($proc.Id))"
 
   Start-Sleep -Seconds 1
-  if ($proc.HasExited -or ![SmokeWindow]::Matches($handle, $proc.Id, $managerTitle)) {
+  if (!(Get-Process -Id $proc.Id -ErrorAction SilentlyContinue) -or
+      ![SmokeWindow]::Matches($handle, $proc.Id, $managerTitle)) {
     throw 'Manager window lost during alive check'
   }
   Close-SmokeWindow $proc $handle $managerTitle
   if (!$proc.WaitForExit(2000)) { throw 'Manager did not close on WM_CLOSE' }
   Write-Host "PASS: window closed cleanly on WM_CLOSE"
 } finally {
-  if (!$proc.HasExited) { $proc.Kill() }
+  if (Get-Process -Id $proc.Id -ErrorAction SilentlyContinue) { $proc.Kill() }
   $proc.Dispose()
 }
 exit 0
