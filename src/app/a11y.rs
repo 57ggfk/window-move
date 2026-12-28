@@ -1,0 +1,440 @@
+use super::{App, ViewMode};
+use crate::model::{WindowInfo, WindowState};
+use crate::templates::LayoutTemplate;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum A11yRole {
+    Pane,
+    Tab,
+    RadioButton,
+    Edit,
+    Group,
+    ListItem,
+    Button,
+    CheckBox,
+    Menu,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct A11yNode {
+    pub(crate) automation_id: String,
+    pub(crate) name: String,
+    pub(crate) role: A11yRole,
+    pub(crate) parent: Option<usize>,
+    pub(crate) children: Vec<usize>,
+    pub(crate) enabled: bool,
+    pub(crate) focusable: bool,
+    pub(crate) focused: bool,
+    pub(crate) selected: bool,
+    pub(crate) expanded: Option<bool>,
+    pub(crate) hwnd: Option<usize>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct A11yTree {
+    pub(crate) nodes: Vec<A11yNode>,
+}
+
+impl A11yTree {
+    pub(crate) fn placeholder() -> Self {
+        Self {
+            nodes: vec![A11yNode {
+                automation_id: "window-move:root".into(),
+                name: "Window Move".into(),
+                role: A11yRole::Pane,
+                parent: None,
+                children: Vec::new(),
+                enabled: true,
+                focusable: false,
+                focused: false,
+                selected: false,
+                expanded: None,
+                hwnd: None,
+            }],
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn root(&self) -> &A11yNode {
+        &self.nodes[0]
+    }
+
+    pub(crate) fn get(&self, index: usize) -> Option<&A11yNode> {
+        self.nodes.get(index)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn find(&self, automation_id: &str) -> Option<usize> {
+        self.nodes
+            .iter()
+            .position(|node| node.automation_id == automation_id)
+    }
+
+    fn push(
+        &mut self,
+        parent: Option<usize>,
+        automation_id: impl Into<String>,
+        name: impl Into<String>,
+        role: A11yRole,
+    ) -> usize {
+        let index = self.nodes.len();
+        self.nodes.push(A11yNode {
+            automation_id: automation_id.into(),
+            name: name.into(),
+            role,
+            parent,
+            children: Vec::new(),
+            enabled: true,
+            focusable: matches!(
+                role,
+                A11yRole::Edit
+                    | A11yRole::ListItem
+                    | A11yRole::Button
+                    | A11yRole::CheckBox
+                    | A11yRole::RadioButton
+            ),
+            focused: false,
+            selected: false,
+            expanded: None,
+            hwnd: None,
+        });
+        if let Some(parent) = parent {
+            self.nodes[parent].children.push(index);
+        }
+        index
+    }
+}
+
+impl App {
+    pub(super) fn accessibility_tree(&self) -> A11yTree {
+        let language = self.language;
+        let view_key = match self.view.mode() {
+            ViewMode::List => "a11y_view_list",
+            ViewMode::Layout => "a11y_view_layout",
+        };
+        let mut tree = A11yTree::default();
+        tree.push(
+            None,
+            "window-move:root",
+            format!(
+                "{} · {}",
+                crate::i18n::tr(language, "a11y_manager"),
+                crate::i18n::tr(language, view_key)
+            ),
+            A11yRole::Pane,
+        );
+        let root = 0;
+        let view_switch = tree.push(
+            Some(root),
+            "window-move:view-switch",
+            crate::i18n::tr(language, "a11y_view_switch"),
+            A11yRole::Tab,
+        );
+        for (mode, id, key) in [
+            (ViewMode::List, "list", "a11y_view_list"),
+            (ViewMode::Layout, "layout", "a11y_view_layout"),
+        ] {
+            let index = tree.push(
+                Some(view_switch),
+                format!("window-move:view:{id}"),
+                crate::i18n::tr(language, key),
+                A11yRole::RadioButton,
+            );
+            tree.nodes[index].selected = self.view.mode() == mode;
+        }
+        tree.push(
+            Some(root),
+            "window-move:search",
+            crate::i18n::tr(language, "a11y_search_value").replace("{query}", &self.query),
+            A11yRole::Edit,
+        );
+
+        let window_list = tree.push(
+            Some(root),
+            "window-move:window-list",
+            crate::i18n::tr(language, "a11y_window_list"),
+            A11yRole::Group,
+        );
+        let filtered: Vec<&WindowInfo> = self
+            .windows
+            .iter()
+            .filter(|win| crate::search::window_matches_query(win, &self.query))
+            .collect();
+        for (screen_index, screen) in self.screens.iter().enumerate() {
+            let screen_id = format!("window-move:screen:{:?}", screen.monitor);
+            let group = tree.push(
+                Some(window_list),
+                screen_id,
+                crate::i18n::tr(language, "a11y_screen_group")
+                    .replace("{index}", &(screen_index + 1).to_string()),
+                A11yRole::Group,
+            );
+            for win in filtered.iter().filter(|win| win.screen == screen_index) {
+                let index = tree.push(
+                    Some(group),
+                    format!("window-move:window:{}", win.hwnd),
+                    window_item_name(language, win),
+                    A11yRole::ListItem,
+                );
+                tree.nodes[index].selected = self.selected == Some(win.hwnd)
+                    || self.multi_select.selected.is_selected(win.hwnd);
+                tree.nodes[index].hwnd = Some(win.hwnd);
+            }
+        }
+
+        let toolbar = tree.push(
+            Some(root),
+            "window-move:toolbar",
+            crate::i18n::tr(language, "a11y_toolbar"),
+            A11yRole::Group,
+        );
+        let topmost = tree.push(
+            Some(toolbar),
+            "window-move:toolbar:always-on-top",
+            crate::i18n::tr(language, "always_on_top"),
+            A11yRole::CheckBox,
+        );
+        tree.nodes[topmost].selected = self.manager_topmost;
+        tree.push(
+            Some(toolbar),
+            "window-move:toolbar:offscreen",
+            crate::i18n::tr(language, "offscreen"),
+            A11yRole::Button,
+        );
+        if self.selected_window().is_some() {
+            tree.push(
+                Some(toolbar),
+                "window-move:toolbar:layout-templates",
+                crate::i18n::tr(language, "layout_templates"),
+                A11yRole::Button,
+            );
+        }
+        tree.push(
+            Some(toolbar),
+            "window-move:toolbar:settings",
+            crate::i18n::tr(language, "settings"),
+            A11yRole::Button,
+        );
+        tree.push(
+            Some(toolbar),
+            "window-move:toolbar:refresh",
+            crate::i18n::tr(language, "refresh"),
+            A11yRole::Button,
+        );
+
+        let side_panel = tree.push(
+            Some(root),
+            "window-move:side-panel",
+            crate::i18n::tr(language, "a11y_side_panel"),
+            A11yRole::Group,
+        );
+        if let Some(win) = self.selected_window() {
+            for (index, _screen) in self.screens.iter().enumerate() {
+                tree.push(
+                    Some(side_panel),
+                    format!("window-move:action:move-to-screen:{}", index + 1),
+                    format!(
+                        "{} {}",
+                        crate::i18n::tr(language, "move_to_screen"),
+                        index + 1
+                    ),
+                    A11yRole::Button,
+                );
+            }
+            for template in LayoutTemplate::ALL {
+                tree.push(
+                    Some(side_panel),
+                    format!("window-move:action:template:{}", template.label_key()),
+                    crate::i18n::tr(language, template.label_key()),
+                    A11yRole::Button,
+                );
+            }
+            tree.push(
+                Some(side_panel),
+                "window-move:action:move-to-cursor",
+                crate::i18n::tr(language, "move_to_cursor"),
+                A11yRole::Button,
+            );
+            let _ = win;
+        }
+
+        if self.menu.state.is_open() || self.template_menu.state.is_open() {
+            let menu = tree.push(
+                Some(root),
+                "window-move:menu",
+                crate::i18n::tr(language, "a11y_open_menu"),
+                A11yRole::Menu,
+            );
+            tree.nodes[menu].expanded = Some(true);
+        }
+        tree
+    }
+}
+
+fn window_item_name(language: crate::i18n::Language, win: &WindowInfo) -> String {
+    crate::i18n::tr(language, "a11y_window_item")
+        .replace("{title}", &win.title)
+        .replace("{program}", &win.program)
+        .replace("{state}", state_name(language, win.state))
+}
+
+fn state_name(language: crate::i18n::Language, state: WindowState) -> &'static str {
+    match state {
+        WindowState::Normal => crate::i18n::tr(language, "a11y_state_normal"),
+        WindowState::Minimized => crate::i18n::tr(language, "a11y_state_minimized"),
+        WindowState::Maximized => crate::i18n::tr(language, "a11y_state_maximized"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::Language;
+    use crate::model::{Rect, Screen};
+    use iced::Size;
+
+    fn screen(monitor: usize, primary: bool) -> Screen {
+        Screen {
+            monitor: monitor as _,
+            rect: Rect {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1080,
+            },
+            primary,
+            dpi: 96,
+        }
+    }
+
+    fn window(hwnd: usize, screen: usize, title: &str) -> WindowInfo {
+        WindowInfo {
+            hwnd,
+            pid: 1,
+            screen,
+            title: title.into(),
+            program: "notepad.exe".into(),
+            state: WindowState::Normal,
+            topmost: false,
+            rect: Rect {
+                left: 0,
+                top: 0,
+                right: 400,
+                bottom: 300,
+            },
+        }
+    }
+
+    fn app() -> App {
+        let mut app = App::default();
+        app.language = Language::ZhCn;
+        app.screens = vec![screen(11, true), screen(12, false)];
+        app.windows = vec![window(101, 0, "Alpha"), window(202, 1, "Beta")];
+        app.selected = Some(202);
+        app
+    }
+
+    #[test]
+    fn tree_exposes_core_controls_and_hierarchy() {
+        let tree = app().accessibility_tree();
+        let root = tree.root();
+        assert_eq!(root.automation_id, "window-move:root");
+        assert_eq!(root.role, A11yRole::Pane);
+        assert!(root.name.contains("列表视图"));
+        for id in [
+            "window-move:view-switch",
+            "window-move:search",
+            "window-move:window-list",
+            "window-move:toolbar",
+            "window-move:side-panel",
+        ] {
+            let index = tree.find(id).expect(id);
+            assert_eq!(tree.nodes[index].parent, Some(0), "{id} parent");
+        }
+        let list = tree.find("window-move:view:list").unwrap();
+        let layout = tree.find("window-move:view:layout").unwrap();
+        assert!(tree.nodes[list].selected);
+        assert!(!tree.nodes[layout].selected);
+        assert_eq!(tree.nodes[list].role, A11yRole::RadioButton);
+        let search = tree.find("window-move:search").unwrap();
+        assert_eq!(tree.nodes[search].role, A11yRole::Edit);
+        assert!(tree.nodes[search].name.contains("搜索"));
+        assert!(tree.nodes[search].focusable);
+        assert!(!tree.nodes[tree.find("window-move:window-list").unwrap()].focusable);
+    }
+
+    #[test]
+    fn window_items_report_selection_and_stable_ids() {
+        let tree = app().accessibility_tree();
+        let selected = tree.find("window-move:window:202").unwrap();
+        let other = tree.find("window-move:window:101").unwrap();
+        assert!(tree.nodes[selected].selected);
+        assert!(!tree.nodes[other].selected);
+        assert_eq!(tree.nodes[selected].role, A11yRole::ListItem);
+        assert_eq!(tree.nodes[selected].hwnd, Some(202));
+        assert_eq!(
+            tree.nodes[selected].parent,
+            tree.find("window-move:screen:12")
+        );
+        assert!(tree.nodes[selected].name.contains("Beta"));
+    }
+
+    #[test]
+    fn layout_view_reuses_logical_window_items() {
+        let mut app = app();
+        app.view
+            .group
+            .update(iced_cube::toggle_group::Event::Toggle(ViewMode::Layout));
+        let tree = app.accessibility_tree();
+        assert!(tree.root().name.contains("布局视图"));
+        assert_eq!(
+            tree.nodes
+                .iter()
+                .filter(|node| node.role == A11yRole::ListItem)
+                .count(),
+            2
+        );
+        assert_eq!(tree.find("window-move:window:202"), Some(9));
+    }
+
+    #[test]
+    fn language_changes_names_but_not_ids() {
+        let mut app = app();
+        let zh = app.accessibility_tree();
+        app.language = Language::En;
+        let en = app.accessibility_tree();
+        assert!(zh.root().name.contains("管理器"));
+        assert!(en.root().name.contains("manager"));
+        assert_eq!(zh.root().automation_id, en.root().automation_id);
+        assert_eq!(zh.find("window-move:search"), en.find("window-move:search"));
+    }
+
+    #[test]
+    fn menu_and_actions_follow_application_state() {
+        let mut app = app();
+        app.menu.generation += 1;
+        app.menu.state = iced_cube::context_menu::State::new(vec![]);
+        let _ = app.menu.state.update(iced_cube::context_menu::Event::Open(
+            app.windows[1].target(),
+            iced::Point::new(0.0, 0.0),
+        ));
+        let tree = app.accessibility_tree();
+        let menu = tree.find("window-move:menu").expect("open menu node");
+        assert_eq!(tree.nodes[menu].role, A11yRole::Menu);
+        assert_eq!(tree.nodes[menu].expanded, Some(true));
+        assert!(tree.find("window-move:action:move-to-screen:1").is_some());
+        assert!(tree
+            .find("window-move:action:template:template_left_half")
+            .is_some());
+    }
+
+    #[test]
+    fn search_query_filters_window_items() {
+        let mut app = app();
+        app.query = "Beta".into();
+        let tree = app.accessibility_tree();
+        assert!(tree.find("window-move:window:202").is_some());
+        assert!(tree.find("window-move:window:101").is_none());
+        let _ = Size::new(1.0, 1.0);
+    }
+}
