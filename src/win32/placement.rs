@@ -8,7 +8,7 @@ const SW_SHOWNOACTIVATE: u32 = 4;
 const SW_SHOWMINNOACTIVE: u32 = 7;
 const SW_SHOWMAXIMIZED: u32 = 3;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct WindowPosition {
     pub(crate) target: WindowTarget,
     screen: ScreenTarget,

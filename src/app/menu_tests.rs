@@ -1,5 +1,6 @@
 use super::commands::ACTIONS;
 use super::*;
+use crate::app::menu;
 use crate::model::{Rect, WindowAction, WindowState};
 use crate::win32::{self, enumerate_screens, enumerate_windows};
 use iced::advanced::{clipboard, layout::Limits, mouse, widget::Tree, Layout, Shell};
@@ -311,6 +312,26 @@ fn right_click_retargets_the_open_list_menu_and_outside_click_dismisses_it() {
     assert_eq!(app.selected, Some(22));
 }
 
+#[test]
+fn template_menu_exposes_single_templates_and_quick_arrange() {
+    let mut app = sample();
+    app.selected = Some(11);
+    let entries = menu::TemplateMenu::entries(&app);
+    assert_eq!(entries.len(), 9);
+    let mut menu_state = menu::TemplateMenu::default();
+    menu_state.toggle(menu::TemplateMenu::entries(&app));
+    let template = menu_state.on_event(iced_cube::dropdown_menu::Event::Activate(
+        menu::TemplateMenuItem::Single(0),
+    ));
+    assert_eq!(template, Some(crate::templates::LayoutTemplate::LeftHalf));
+    let mut menu_state = menu::TemplateMenu::default();
+    menu_state.toggle(menu::TemplateMenu::entries(&app));
+    let template = menu_state.on_event(iced_cube::dropdown_menu::Event::Activate(
+        menu::TemplateMenuItem::Arrange(0),
+    ));
+    assert_eq!(template, Some(crate::templates::LayoutTemplate::Cascade));
+}
+
 fn activate(app: &App, command: Command) -> Message {
     Message::Menu(
         app.menu.generation,
@@ -526,6 +547,37 @@ fn destroy_fixture(hwnd: usize) {
         fn DestroyWindow(hwnd: usize) -> i32;
     }
     assert_ne!(unsafe { DestroyWindow(hwnd) }, 0);
+}
+
+#[test]
+#[ignore = "requires a private Windows desktop with disposable fixtures"]
+fn desktop_template_moves_the_selected_window_and_undoes_it() {
+    let (mut app, [first, second]) = desktop_list();
+    app.selected = Some(second);
+    let before = win32::window_placement(second).unwrap();
+    let target = app.windows[1].target();
+    let _ = app.update(Message::Template(
+        target,
+        crate::templates::LayoutTemplate::LeftHalf,
+    ));
+    let expected = crate::i18n::tr(app.language, "template_applied").replace(
+        "{template}",
+        crate::i18n::tr(
+            app.language,
+            crate::templates::LayoutTemplate::LeftHalf.label_key(),
+        ),
+    );
+    assert_eq!(app.status, expected);
+    let moved = win32::window_placement(second).unwrap();
+    assert_ne!(moved.rect, before.rect);
+    assert_eq!(
+        win32::window_placement(first).unwrap().rect,
+        app.windows[0].rect
+    );
+    let _ = app.update(Message::UndoMove);
+    assert_eq!(win32::window_placement(second).unwrap(), before);
+    destroy_fixture(second);
+    destroy_fixture(first);
 }
 
 fn desktop_list<const N: usize>() -> (App, [usize; N]) {

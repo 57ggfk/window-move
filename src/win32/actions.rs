@@ -48,6 +48,32 @@ pub fn move_window(hwnd: HWND, x: i32, y: i32) -> std::io::Result<WindowPlacemen
     move_window_with(hwnd, &|_| (x, y))
 }
 
+/// Move and resize a window to an exact virtual-screen rectangle.
+pub fn move_window_rect(hwnd: HWND, rect: Rect) -> std::io::Result<WindowPlacement> {
+    if unsafe { IsWindow(hwnd) } == 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "stale window handle",
+        ));
+    }
+    let _ = restore_and_get_rect(hwnd)?;
+    unsafe {
+        if SetWindowPos(
+            hwnd,
+            0,
+            rect.left,
+            rect.top,
+            rect.width(),
+            rect.height(),
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        ) == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    window_placement(hwnd).ok_or_else(|| std::io::Error::other("cannot read window after move"))
+}
+
 /// Resolve the target against the actual restored size before positioning the window.
 pub fn move_window_with(
     hwnd: HWND,

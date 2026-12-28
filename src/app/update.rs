@@ -1,3 +1,4 @@
+use super::commands::Command;
 use super::{
     foreground_move::ForegroundMoveMessage, global_toggle::ToggleMessage,
     system_theme::SystemThemeMessage, App, Message, ViewMode,
@@ -17,11 +18,15 @@ impl App {
                     // Keep the panel visible, but retire pre-composition commands.
                     self.menu.generation += 1;
                 }
+                if active && !self.composing && self.template_menu.state.is_open() {
+                    self.template_menu.cancel();
+                }
                 self.composing = active;
             }
             Message::Blur => {
                 self.composing = false;
                 self.menu.cancel();
+                self.template_menu.cancel();
                 return self.drag_end();
             }
             Message::SearchSubmitted => {}
@@ -240,6 +245,28 @@ impl App {
                 return self.capture_previews();
             }
             Message::Run(target, command) => return self.run_command(target, command),
+            Message::TemplateMenu(generation, event) => {
+                if generation != self.template_menu.generation {
+                    return Task::none();
+                }
+                let template = self.template_menu.on_event(event);
+                if let Some(template) = template {
+                    self.template_menu.cancel();
+                    if let Some(target) =
+                        self.selected_window().map(crate::model::WindowInfo::target)
+                    {
+                        return self.run_command(target, Command::Template(template));
+                    }
+                }
+                return Task::none();
+            }
+            Message::TemplateMenuToggle => {
+                self.menu.cancel();
+                let entries = super::menu::TemplateMenu::entries(self);
+                self.template_menu.toggle(entries);
+                return Task::none();
+            }
+            Message::Template(target, template) => return self.apply_template(target, template),
             Message::UndoMove => return self.undo_move(),
             Message::WindowId(id) => {
                 self.manager_window_id = id;
@@ -440,7 +467,7 @@ impl App {
             return Task::none();
         }
         if before.changed(after.unwrap()) {
-            self.last_move = Some(before);
+            self.last_move = Some(super::UndoBatch::single(before));
         }
         crate::win32::set_foreground(hwnd);
         self.status = format!("已将前台窗口移到屏幕 {}", index + 1);

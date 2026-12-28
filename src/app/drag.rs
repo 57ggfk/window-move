@@ -184,7 +184,7 @@ impl App {
             return Task::none();
         }
         if before.changed(placement) {
-            self.last_move = Some(before);
+            self.last_move = Some(super::UndoBatch::single(before));
         }
         self.status = format!("已移动到 ({left}, {top})");
         let _ = self.sync_window(hwnd, Some(placement));
@@ -288,7 +288,7 @@ impl App {
         if let Some(drag) = self.drag.take() {
             if let (Some(before), Some(after)) = (drag.before, drag.after) {
                 if before.changed(after) {
-                    self.last_move = Some(before);
+                    self.last_move = Some(super::UndoBatch::single(before));
                 }
             }
             if let Some((vx, vy)) = drag.target {

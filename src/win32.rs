@@ -12,6 +12,7 @@ mod manager_icon;
 mod placement;
 mod screens;
 mod single_instance;
+mod templates;
 mod theme;
 mod windows;
 
@@ -30,6 +31,7 @@ pub(crate) use single_instance::{
     manager_hwnd, notify_existing, recall_with_window, register_global_hotkey,
     register_saved_hotkey, set_foreground, GlobalHotKey,
 };
+pub(crate) use templates::apply_template;
 pub(crate) use theme::system_uses_dark;
 pub(crate) use windows::{
     enumerate_windows, enumerate_windows_excluding, is_current, window_placement,
