@@ -1,3 +1,4 @@
+pub(crate) mod a11y;
 mod canvas;
 mod commands;
 mod drag;
@@ -248,13 +249,18 @@ pub(crate) fn run(args: Vec<String>, _toggle: crate::win32::GlobalHotKey) -> ice
         move || {
             let mut app = App::new(&args);
             app.refresh();
+            crate::win32::a11y::publish(app.accessibility_tree());
             let task = iced::Task::batch([
                 iced::window::latest().map(Message::WindowId),
                 app.capture_previews(),
             ]);
             (app, task)
         },
-        App::update,
+        |app: &mut App, message: Message| {
+            let task = app.update(message);
+            crate::win32::a11y::publish(app.accessibility_tree());
+            task
+        },
         App::view,
     )
     .theme(|app: &App| app.palette().iced_theme())

@@ -2,8 +2,10 @@
 //!
 //! This is the platform layer shared by the iced GUI and the CLI. It is kept
 //! dependency-free (hand-rolled `extern "system"`) so it can be unit-tested and
-//! reused without pulling a GUI runtime into the CLI path.
+//! reused without pulling a GUI runtime into the CLI path. UIA bridging is the
+//! exception and lives in `a11y`.
 
+pub(crate) mod a11y;
 mod actions;
 mod batch;
 mod capture;

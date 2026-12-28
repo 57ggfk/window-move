@@ -288,6 +288,7 @@ impl App {
                             window.window_handle().map(|handle| handle.as_raw())
                         {
                             crate::win32::set_manager_icons(handle.hwnd.get() as usize);
+                            crate::win32::a11y::attach(handle.hwnd.get() as usize);
                         }
                     });
                     let startup = Task::batch([
