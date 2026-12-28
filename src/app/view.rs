@@ -300,6 +300,19 @@ impl App {
             text(self.tr("foreground_hotkey")),
             foreground,
             button(self.tr("save_foreground_hotkey")).on_press(Message::SaveForegroundHotKey),
+            button(if self.startup_mode == crate::settings::StartupMode::Auto {
+                self.tr("autostart_on")
+            } else {
+                self.tr("autostart_off")
+            })
+            .on_press(Message::ToggleStartup),
+            button(self.tr("check_update"))
+                .on_press_maybe((!self.update_checking).then_some(Message::CheckUpdate)),
+            text(
+                self.tr("current_version")
+                    .replace("{version}", crate::update_check::CURRENT_VERSION),
+            )
+            .size(11),
             text(self.tr("exclusion_rules")),
             exclusion,
             button(self.tr("save_exclusion_rules")).on_press(Message::SaveExclusionRules),

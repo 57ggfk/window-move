@@ -47,6 +47,21 @@ pub fn tr(language: Language, key: &str) -> &'static str {
             "language" => "语言：跟随系统/简中/繁中/English",
             "theme" => "主题：跟随系统/浅色/深色",
             "language_saved" => "语言设置已保存",
+            "autostart_on" => "开机自启：已开启",
+            "autostart_off" => "开机自启：已关闭",
+            "autostart_enabled" => "开机自启已开启",
+            "autostart_disabled" => "开机自启已关闭",
+            "autostart_failed" => "开机自启设置失败: {error}",
+            "autostart_save_failed" => "开机自启偏好保存失败: {error}",
+            "check_update" => "检查更新",
+            "current_version" => "当前版本 v{version}",
+            "update_checking" => "正在检查更新...",
+            "update_available" => "发现新版本 v{latest}（当前 v{current}），请到 GitHub Releases 下载并核对 SHA256SUMS",
+            "update_uptodate" => "已是最新版本 v{version}",
+            "update_no_release" => "尚未发布正式版本",
+            "update_failed" => "检查更新失败：{error}（未弹窗，可稍后重试）",
+            "tray_open" => "唤出管理器",
+            "tray_exit" => "退出 Window Move",
             "screen_status" => "{} 屏幕 · {} 窗口",
             "window_actions" => "窗口操作",
             "a11y_manager" => "Window Move 管理器",
@@ -147,6 +162,21 @@ pub fn tr(language: Language, key: &str) -> &'static str {
             "language" => "語言：跟隨系統/簡中/繁中/English",
             "theme" => "主題：跟隨系統/淺色/深色",
             "language_saved" => "語言設定已儲存",
+            "autostart_on" => "開機自動啟動：已開啟",
+            "autostart_off" => "開機自動啟動：已關閉",
+            "autostart_enabled" => "開機自動啟動已開啟",
+            "autostart_disabled" => "開機自動啟動已關閉",
+            "autostart_failed" => "開機自動啟動設定失敗: {error}",
+            "autostart_save_failed" => "開機自動啟動偏好儲存失敗: {error}",
+            "check_update" => "檢查更新",
+            "current_version" => "目前版本 v{version}",
+            "update_checking" => "正在檢查更新...",
+            "update_available" => "發現新版本 v{latest}（目前 v{current}），請到 GitHub Releases 下載並核對 SHA256SUMS",
+            "update_uptodate" => "已是最新版本 v{version}",
+            "update_no_release" => "尚未發布正式版本",
+            "update_failed" => "檢查更新失敗：{error}（未彈出視窗，可稍後重試）",
+            "tray_open" => "喚出管理器",
+            "tray_exit" => "結束 Window Move",
             "screen_status" => "{} 螢幕 · {} 視窗",
             "window_actions" => "視窗操作",
             "a11y_manager" => "Window Move 管理器",
@@ -247,6 +277,21 @@ pub fn tr(language: Language, key: &str) -> &'static str {
             "language" => "Language: System / 简体中文 / 繁體中文 / English",
             "theme" => "Theme: System / Light / Dark",
             "language_saved" => "Language preference saved",
+            "autostart_on" => "Start with Windows: On",
+            "autostart_off" => "Start with Windows: Off",
+            "autostart_enabled" => "Start with Windows is on",
+            "autostart_disabled" => "Start with Windows is off",
+            "autostart_failed" => "Start with Windows setting failed: {error}",
+            "autostart_save_failed" => "Start with Windows preference save failed: {error}",
+            "check_update" => "Check for updates",
+            "current_version" => "Current version v{version}",
+            "update_checking" => "Checking for updates...",
+            "update_available" => "New version v{latest} is available (current v{current}); download it from GitHub Releases and verify SHA256SUMS",
+            "update_uptodate" => "You are on the latest version (v{version})",
+            "update_no_release" => "No release has been published yet",
+            "update_failed" => "Update check failed: {error} (no popup; try again later)",
+            "tray_open" => "Open manager",
+            "tray_exit" => "Exit Window Move",
             "screen_status" => "{} screens · {} windows",
             "window_actions" => "Window actions",
             "a11y_manager" => "Window Move manager",
@@ -405,6 +450,36 @@ mod tests {
             assert!(!tr(Language::En, key).is_empty());
             assert_ne!(tr(Language::ZhCn, key), tr(Language::En, key));
             assert_ne!(tr(Language::ZhTw, key), tr(Language::En, key));
+        }
+    }
+
+    #[test]
+    fn tray_autostart_and_update_keys_have_three_translations() {
+        for key in [
+            "autostart_on",
+            "autostart_off",
+            "autostart_enabled",
+            "autostart_disabled",
+            "autostart_failed",
+            "autostart_save_failed",
+            "check_update",
+            "current_version",
+            "update_checking",
+            "update_available",
+            "update_uptodate",
+            "update_no_release",
+            "update_failed",
+            "tray_open",
+            "tray_exit",
+        ] {
+            let zh_cn = tr(Language::ZhCn, key);
+            let zh_tw = tr(Language::ZhTw, key);
+            let en = tr(Language::En, key);
+            assert!(!zh_cn.is_empty(), "missing zh-CN for {key}");
+            assert!(!zh_tw.is_empty(), "missing zh-TW for {key}");
+            assert!(!en.is_empty(), "missing En for {key}");
+            assert_ne!(zh_cn, en, "zh-CN falls back for {key}");
+            assert_ne!(zh_tw, en, "zh-TW falls back for {key}");
         }
     }
 }

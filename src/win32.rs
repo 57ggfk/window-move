@@ -7,6 +7,7 @@
 
 pub(crate) mod a11y;
 mod actions;
+mod autostart;
 mod batch;
 mod capture;
 mod ffi;
@@ -17,7 +18,11 @@ mod screens;
 mod single_instance;
 mod templates;
 mod theme;
+pub(crate) mod tray;
+mod update_feed;
 mod windows;
+
+pub(crate) use autostart::{is_enabled as autostart_enabled, set_enabled as set_autostart_enabled};
 
 pub(crate) use actions::{
     apply_window_action, manager_focused, move_window, move_window_to_screen, move_window_with,
@@ -37,6 +42,8 @@ pub(crate) use single_instance::{
 };
 pub(crate) use templates::apply_template;
 pub(crate) use theme::system_uses_dark;
+pub(crate) use tray::{set_language as set_tray_language, subscription as tray_subscription};
+pub(crate) use update_feed::fetch_latest_tag;
 pub(crate) use windows::{
     enumerate_windows, enumerate_windows_excluding, is_current, window_placement,
 };

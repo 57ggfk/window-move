@@ -213,6 +213,58 @@ extern "system" {
         size: *mut u32,
     ) -> i32;
     pub(super) fn RegCloseKey(key: *mut c_void) -> i32;
+    pub(super) fn RegSetKeyValueW(
+        key: *mut c_void,
+        sub_key: *const u16,
+        value_name: *const u16,
+        kind: u32,
+        data: *const c_void,
+        size: u32,
+    ) -> i32;
+    pub(super) fn RegDeleteKeyValueW(
+        key: *mut c_void,
+        sub_key: *const u16,
+        value_name: *const u16,
+    ) -> i32;
+}
+
+#[link(name = "wininet")]
+extern "system" {
+    pub(super) fn InternetOpenW(
+        agent: *const u16,
+        access: u32,
+        proxy: *const u16,
+        bypass: *const u16,
+        flags: u32,
+    ) -> *mut c_void;
+    pub(super) fn InternetSetOptionW(
+        handle: *mut c_void,
+        option: u32,
+        buffer: *mut c_void,
+        length: u32,
+    ) -> i32;
+    pub(super) fn InternetOpenUrlW(
+        session: *mut c_void,
+        url: *const u16,
+        headers: *const u16,
+        headers_length: u32,
+        flags: u32,
+        context: usize,
+    ) -> *mut c_void;
+    pub(super) fn HttpQueryInfoW(
+        request: *const c_void,
+        level: u32,
+        buffer: *mut c_void,
+        length: *mut u32,
+        index: *mut u32,
+    ) -> i32;
+    pub(super) fn InternetReadFile(
+        request: *const c_void,
+        buffer: *mut u8,
+        to_read: u32,
+        read: *mut u32,
+    ) -> i32;
+    pub(super) fn InternetCloseHandle(handle: *mut c_void) -> i32;
 }
 
 #[repr(C)]

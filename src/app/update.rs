@@ -171,6 +171,7 @@ impl App {
                 self.language_mode = mode;
                 self.language =
                     crate::i18n::Language::resolve(mode, crate::win32::user_default_ui_language());
+                crate::win32::set_tray_language(self.language);
                 let mut current = settings::load();
                 current.language = mode;
                 if let Err(error) = settings::save(&current) {
@@ -179,9 +180,52 @@ impl App {
                     self.status = "语言设置已保存".into();
                 }
             }
+            Message::ToggleStartup => {
+                self.menu.cancel();
+                let enabled = self.startup_mode == crate::settings::StartupMode::Manual;
+                if let Err(error) = crate::win32::set_autostart_enabled(enabled) {
+                    self.status = self
+                        .tr("autostart_failed")
+                        .replace("{error}", &error.to_string());
+                    return Task::none();
+                }
+                self.startup_mode = if enabled {
+                    crate::settings::StartupMode::Auto
+                } else {
+                    crate::settings::StartupMode::Manual
+                };
+                let mut current = settings::load();
+                current.startup = self.startup_mode;
+                if let Err(error) = settings::save(&current) {
+                    self.status = self
+                        .tr("autostart_save_failed")
+                        .replace("{error}", &error.to_string());
+                } else {
+                    self.status = self
+                        .tr(if enabled {
+                            "autostart_enabled"
+                        } else {
+                            "autostart_disabled"
+                        })
+                        .into();
+                }
+            }
+            Message::CheckUpdate => return self.request_update_check(),
+            Message::UpdateChecked(outcome) => {
+                self.update_checking = false;
+                self.status = self.update_status_text(&outcome);
+            }
+            Message::Tray(event) => return self.tray_event(event),
             Message::RestoreDefaults => {
                 self.menu.cancel();
                 let defaults = Settings::default();
+                if let Err(error) = crate::win32::set_autostart_enabled(false) {
+                    self.status = self
+                        .tr("autostart_failed")
+                        .replace("{error}", &error.to_string());
+                    return Task::none();
+                }
+                self.startup_mode = defaults.startup;
                 let _ = crate::win32::register_global_hotkey(TOGGLE_ID, defaults.toggle);
                 let _ = crate::win32::register_global_hotkey(
                     MOVE_FOREGROUND_ID,
@@ -353,6 +397,62 @@ impl App {
             Message::DragEnd => return self.drag_end(),
         }
         Task::none()
+    }
+
+    fn request_update_check(&mut self) -> Task<Message> {
+        self.menu.cancel();
+        if self.update_checking {
+            return Task::none();
+        }
+        self.update_checking = true;
+        self.status = self.tr("update_checking").into();
+        crate::update_check::spawn_check();
+        Task::none()
+    }
+
+    fn update_status_text(&self, outcome: &crate::update_check::UpdateOutcome) -> String {
+        use crate::update_check::UpdateOutcome;
+        match outcome {
+            UpdateOutcome::Available { latest, current } => self
+                .tr("update_available")
+                .replace("{latest}", latest)
+                .replace("{current}", current),
+            UpdateOutcome::UpToDate { version } => {
+                self.tr("update_uptodate").replace("{version}", version)
+            }
+            UpdateOutcome::NoRelease => self.tr("update_no_release").into(),
+            UpdateOutcome::Failed(reason) => self.tr("update_failed").replace("{error}", reason),
+        }
+    }
+
+    fn tray_event(&mut self, event: crate::win32::tray::TrayEvent) -> Task<Message> {
+        use crate::win32::tray::TrayEvent;
+        match event {
+            TrayEvent::Show => {
+                self.menu.cancel();
+                let Some(_id) = self.manager_window_id else {
+                    return Task::none();
+                };
+                let hwnd = unsafe { crate::win32::manager_hwnd() };
+                if hwnd == 0 || crate::win32::is_foreground(hwnd) {
+                    return Task::none();
+                }
+                if let Err(error) = crate::win32::recall_with_window(hwnd) {
+                    self.status = format!("唤出失败: {error}");
+                    return Task::none();
+                }
+                self.refresh();
+                self.capture_previews()
+            }
+            TrayEvent::CheckUpdate => self.request_update_check(),
+            TrayEvent::Exit => {
+                self.menu.cancel();
+                match self.manager_window_id {
+                    Some(id) => iced::window::close(id),
+                    None => Task::none(),
+                }
+            }
+        }
     }
 
     fn list_press(&mut self, hwnd: usize) {
