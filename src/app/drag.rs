@@ -1,8 +1,16 @@
+use super::list::list_drop_screen;
 use super::{App, Message};
 use crate::layout::canvas_to_screen_with_origin;
 use crate::model::{Rect, WindowPlacement, WindowState, WindowTarget};
 use crate::win32;
 use iced::{Size, Task};
+
+pub(super) fn centered_origin(rect: Rect, screen: &crate::model::Screen) -> (i32, i32) {
+    (
+        screen.rect.left + (screen.rect.width() - rect.width()) / 2,
+        screen.rect.top + (screen.rect.height() - rect.height()) / 2,
+    )
+}
 
 #[derive(Clone)]
 pub(super) struct Drag {
@@ -13,6 +21,9 @@ pub(super) struct Drag {
     // Cursor position where the press started (canvas px).
     start: (f32, f32),
     pub(super) moved: bool,
+    // List drag cursor in scrollable content coordinates.
+    pub(super) cursor: (f32, f32),
+    pub(super) list: bool,
     // Last virtual-screen position applied to the real window.
     pub(super) target: Option<(i32, i32)>,
     window: WindowTarget,
@@ -46,6 +57,140 @@ impl Drag {
 }
 
 impl App {
+    pub(super) fn list_drag_start(&mut self, hwnd: usize, x: f32, y: f32) {
+        if self.view.mode() != super::ViewMode::List
+            || self.menu.state.is_open()
+            || self.drag.is_some()
+        {
+            return;
+        }
+        let Some(win) = self.windows.iter().find(|w| w.hwnd == hwnd) else {
+            return;
+        };
+        self.menu.cancel();
+        self.status.clear();
+        self.selected = Some(hwnd);
+        let y = y + self.list_scroll_y;
+        self.drag = Some(Drag {
+            hwnd,
+            grab: (0, 0),
+            maximized_size: None,
+            start: (x, y),
+            moved: false,
+            cursor: (x, y),
+            list: true,
+            target: None,
+            window: win.target(),
+            before: None,
+            after: None,
+        });
+    }
+
+    pub(super) fn list_drag_move(&mut self, x: f32, y: f32) -> Task<Message> {
+        let Some(drag) = self.drag.as_mut() else {
+            return Task::none();
+        };
+        if !drag.list {
+            return Task::none();
+        }
+        drag.cursor = (x, y + self.list_scroll_y);
+        drag.moved |=
+            (drag.cursor.0 - drag.start.0).abs() + (drag.cursor.1 - drag.start.1).abs() >= 4.0;
+        Task::none()
+    }
+
+    pub(super) fn list_drag_end(&mut self) -> Task<Message> {
+        let Some(drag) = self.drag.clone() else {
+            return Task::none();
+        };
+        if !drag.list {
+            return Task::none();
+        }
+        self.drag = None;
+        if !drag.moved {
+            return Task::none();
+        }
+        let groups = self
+            .window_groups()
+            .into_iter()
+            .map(|(screen, wins)| {
+                (
+                    screen,
+                    wins.into_iter()
+                        .filter(|win| win.hwnd != drag.hwnd)
+                        .collect(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let Some(screen) = list_drop_screen(
+            &self.screens,
+            &groups,
+            self.direction,
+            drag.cursor.0,
+            drag.cursor.1,
+        ) else {
+            return Task::none();
+        };
+        self.list_move_selected(drag.hwnd, screen)
+    }
+
+    pub(super) fn list_drop_target(&mut self, screen: usize) -> Task<Message> {
+        if self.drag.is_some() {
+            return Task::none();
+        }
+        let Some(hwnd) = self.selected else {
+            return Task::none();
+        };
+        self.list_move_selected(hwnd, screen)
+    }
+
+    fn list_move_selected(&mut self, hwnd: usize, screen: usize) -> Task<Message> {
+        let Some(win) = self.windows.iter().find(|w| w.hwnd == hwnd).cloned() else {
+            return Task::none();
+        };
+        let target = win.target();
+        let screens = match win32::enumerate_screens() {
+            Ok(screens) => screens,
+            Err(error) => {
+                self.status = format!("读取屏幕失败: {error}");
+                return Task::none();
+            }
+        };
+        let Some(destination) = screens.get(screen) else {
+            self.status = "目标屏幕已断开".into();
+            return Task::none();
+        };
+        let before = match win32::capture_position(target, &screens) {
+            Ok(before) => before,
+            Err(error) => {
+                self.status = format!("移动失败: {error}");
+                return Task::none();
+            }
+        };
+        if !win32::is_current(target) {
+            self.status = "目标窗口已失效".into();
+            return Task::none();
+        }
+        let (left, top) = centered_origin(win.rect, destination);
+        let placement = match win32::move_window_with(hwnd, &|_| (left, top)) {
+            Ok(placement) => placement,
+            Err(error) => {
+                self.status = format!("移动失败: {error}");
+                return Task::none();
+            }
+        };
+        if !win32::is_current(target) {
+            self.status = "目标窗口已失效".into();
+            return Task::none();
+        }
+        if before.changed(placement) {
+            self.last_move = Some(before);
+        }
+        self.status = format!("已移动到 ({left}, {top})");
+        let _ = self.sync_window(hwnd, Some(placement));
+        self.request_previews(Some(hwnd))
+    }
+
     pub(super) fn drag_start(&mut self, hwnd: usize, cx: f32, cy: f32, viewport: Size) {
         let Some(win) = self.windows.iter().find(|w| w.hwnd == hwnd) else {
             return;
@@ -62,6 +207,8 @@ impl App {
                 .then(|| (win.rect.width(), win.rect.height())),
             start: (cx, cy),
             moved: false,
+            cursor: (cx, cy),
+            list: false,
             target: None,
             window: win.target(),
             before: None,

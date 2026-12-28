@@ -22,7 +22,7 @@ fn switching_preserves_search_and_selection_and_skips_repeated_previews() {
         ..App::default()
     };
     let _ = app.update(Message::Query("测试窗口".into()));
-    let _ = app.update(Message::Select(42));
+    app.selected = Some(42);
 
     for (mode, generation) in [
         (ViewMode::List, 0),

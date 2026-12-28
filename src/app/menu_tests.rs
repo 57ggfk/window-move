@@ -455,7 +455,6 @@ fn changing_context_discards_stale_commands_even_after_reopening() {
     for change in [
         Message::Query("Fixture".into()),
         Message::ViewChanged(toggle_group::Event::Toggle(ViewMode::Layout)),
-        Message::Select(22),
         Message::Refresh,
     ] {
         let mut app = sample();

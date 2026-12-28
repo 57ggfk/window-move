@@ -30,6 +30,11 @@ impl App {
                 self.previews.clear();
                 return self.capture_previews();
             }
+            Message::ListPress(hwnd) => self.list_press(hwnd),
+            Message::ListDragStart(hwnd, x, y) => self.list_drag_start(hwnd, x, y),
+            Message::ListDragMove(x, y) => return self.list_drag_move(x, y),
+            Message::ListDragEnd => return self.list_drag_end(),
+            Message::ListDropTarget(screen) => return self.list_drop_target(screen),
             Message::GlobalHotKey(ToggleMessage::Pressed) => return self.toggle_global(),
             Message::GlobalForegroundMove(ForegroundMoveMessage::Pressed) => {
                 return self.move_foreground_global()
@@ -143,12 +148,6 @@ impl App {
                     return self.capture_previews();
                 }
             }
-            Message::Direction(dir) => {
-                self.menu.cancel();
-                self.direction = dir;
-                self.save_view_preferences();
-                return self.capture_previews();
-            }
             Message::ThumbnailMode(mode) => {
                 self.menu.cancel();
                 self.thumb = mode;
@@ -172,13 +171,6 @@ impl App {
                 } else {
                     self.status = "语言设置已保存".into();
                 }
-            }
-            Message::LayoutDirectionSelected(dir) => {
-                self.menu.cancel();
-                self.direction = dir;
-                self.save_view_preferences();
-                self.status = "视图偏好已保存".into();
-                return self.capture_previews();
             }
             Message::RestoreDefaults => {
                 self.menu.cancel();
@@ -240,12 +232,13 @@ impl App {
                 self.menu.cancel();
                 self.query = q;
             }
-            Message::Select(hwnd) => {
-                self.menu.cancel();
-                self.status.clear();
-                self.selected = Some(hwnd);
-            }
             Message::Menu(generation, event) => return self.menu_event(generation, event),
+            Message::Direction(dir) => {
+                self.menu.cancel();
+                self.direction = dir;
+                self.save_view_preferences();
+                return self.capture_previews();
+            }
             Message::Run(target, command) => return self.run_command(target, command),
             Message::UndoMove => return self.undo_move(),
             Message::WindowId(id) => {
@@ -320,6 +313,12 @@ impl App {
             Message::DragEnd => return self.drag_end(),
         }
         Task::none()
+    }
+
+    fn list_press(&mut self, hwnd: usize) {
+        self.menu.cancel();
+        self.status.clear();
+        self.selected = Some(hwnd);
     }
 
     fn toggle_global(&mut self) -> Task<Message> {

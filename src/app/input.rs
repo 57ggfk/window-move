@@ -4,7 +4,7 @@ use iced::advanced::{
     widget::{operation::focusable::Focusable, Id, Operation, Tree},
     Clipboard, Layout, Overlay, Shell, Widget,
 };
-use iced::{keyboard, Event, Renderer, Theme, Vector};
+use iced::{keyboard, Event, Point, Renderer, Theme, Vector};
 use iced::{Element, Length, Rectangle, Size};
 use iced_cube::context_menu;
 
@@ -16,6 +16,7 @@ impl App {
             composing: self.composing,
             menu_invalidated: false,
             layout: self.view.mode() == ViewMode::Layout,
+            list_drag: self.drag.as_ref().is_some_and(|drag| drag.list),
         })
     }
 }
@@ -28,6 +29,7 @@ struct InputLayer<'a> {
     composing: bool,
     menu_invalidated: bool,
     layout: bool,
+    list_drag: bool,
 }
 
 #[derive(Default)]
@@ -227,9 +229,100 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
                 layout: self.layout,
                 invalidated: self.composing || self.menu_invalidated,
             })))
+        } else if self.list_drag {
+            Some(overlay::Element::new(Box::new(ListDragLayer {
+                panel,
+                cursor: None,
+            })))
         } else {
             Some(panel)
         }
+    }
+}
+
+struct ListDragLayer<'a> {
+    panel: overlay::Element<'a, Message, Theme, Renderer>,
+    cursor: Option<Point>,
+}
+
+impl Overlay<Message, Theme, Renderer> for ListDragLayer<'_> {
+    fn layout(&mut self, renderer: &Renderer, bounds: Size) -> layout::Node {
+        self.panel.as_overlay_mut().layout(renderer, bounds)
+    }
+
+    fn draw(
+        &self,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+    ) {
+        self.panel
+            .as_overlay()
+            .draw(renderer, theme, style, layout, cursor);
+    }
+
+    fn mouse_interaction(
+        &self,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        self.panel
+            .as_overlay()
+            .mouse_interaction(layout, cursor, renderer)
+    }
+
+    fn update(
+        &mut self,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        match event {
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                if let Some(position) = cursor.position() {
+                    let local = Point::new(
+                        position.x - layout.bounds().x,
+                        position.y - layout.bounds().y,
+                    );
+                    if self.cursor != Some(local) {
+                        self.cursor = Some(local);
+                        shell.publish(Message::ListDragMove(local.x, local.y));
+                    }
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                shell.publish(Message::ListDragEnd);
+                shell.capture_event();
+                return;
+            }
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key: keyboard::Key::Named(keyboard::key::Named::Escape),
+                repeat: false,
+                ..
+            }) => {
+                shell.publish(Message::ListDragEnd);
+                shell.capture_event();
+                return;
+            }
+            _ => {}
+        }
+        self.panel
+            .as_overlay_mut()
+            .update(event, layout, cursor, renderer, clipboard, shell);
+    }
+
+    fn overlay<'a>(
+        &'a mut self,
+        layout: Layout<'a>,
+        renderer: &Renderer,
+    ) -> Option<overlay::Element<'a, Message, Theme, Renderer>> {
+        self.panel.as_overlay_mut().overlay(layout, renderer)
     }
 }
 
