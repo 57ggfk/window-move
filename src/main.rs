@@ -1,6 +1,7 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod app;
+mod batch;
 mod cli;
 mod exclusion;
 mod global_hotkey;

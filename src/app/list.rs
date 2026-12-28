@@ -228,7 +228,8 @@ impl App {
         let body = row![placeholder, info]
             .spacing(10)
             .align_y(Alignment::Center);
-        let selected = self.selected == Some(win.hwnd);
+        let selected =
+            self.selected == Some(win.hwnd) || self.multi_select.selected.is_selected(win.hwnd);
         let palette = self.palette();
         let card =
             container(body)

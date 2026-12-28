@@ -195,22 +195,23 @@ impl App {
         let Some(win) = self.windows.iter().find(|w| w.hwnd == hwnd) else {
             return;
         };
+        let (window, screen, state, rect) = (win.target(), win.screen, win.state, win.rect);
         self.status.clear();
-        self.selected = Some(hwnd);
+        self.select_window(hwnd, self.control_pressed);
         self.layout_viewport = viewport;
         let (geo, _) = self.layout_geo();
-        let (px, py) = geo.screen_point(win.screen, cx, cy);
+        let (px, py) = geo.screen_point(screen, cx, cy);
         self.drag = Some(Drag {
             hwnd,
-            grab: (px - win.rect.left, py - win.rect.top),
-            maximized_size: (win.state == WindowState::Maximized)
-                .then(|| (win.rect.width(), win.rect.height())),
+            grab: (px - rect.left, py - rect.top),
+            maximized_size: (state == WindowState::Maximized)
+                .then(|| (rect.width(), rect.height())),
             start: (cx, cy),
             moved: false,
             cursor: (cx, cy),
             list: false,
             target: None,
-            window: win.target(),
+            window,
             before: None,
             after: None,
         });

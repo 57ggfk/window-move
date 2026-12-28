@@ -13,6 +13,7 @@ impl App {
             Message::Shortcut(key) => {
                 return self.handle_shortcut(key, crate::win32::manager_focused())
             }
+            Message::ControlPressed(pressed) => self.control_pressed = pressed,
             Message::Composing(active) => {
                 if active && !self.composing && self.menu.state.is_open() {
                     // Keep the panel visible, but retire pre-composition commands.
@@ -25,6 +26,7 @@ impl App {
             }
             Message::Blur => {
                 self.composing = false;
+                self.control_pressed = false;
                 self.menu.cancel();
                 self.template_menu.cancel();
                 return self.drag_end();
@@ -268,6 +270,15 @@ impl App {
             }
             Message::Template(target, template) => return self.apply_template(target, template),
             Message::UndoMove => return self.undo_move(),
+            Message::SaveLayoutPreview => self.save_layout_preview(),
+            Message::RestoreLayoutPreview => self.preview_layout_restore(),
+            Message::BatchMovePreview(screen) => self.preview_batch_move(screen),
+            Message::BatchTemplatePreview(template) => self.preview_batch_template(template),
+            Message::ResolveRestoreMatch(saved, candidate) => {
+                self.resolve_restore_match(saved, candidate)
+            }
+            Message::ConfirmBatch => return self.confirm_batch(),
+            Message::CancelBatch => self.cancel_batch(),
             Message::WindowId(id) => {
                 self.manager_window_id = id;
                 if let Some(id) = id {
@@ -297,6 +308,7 @@ impl App {
                     self.menu.cancel();
                     self.offscreen_panel = false;
                     self.last_move = None;
+                    self.cancel_batch();
                     self.status = "屏幕配置已变化，已刷新".into();
                     self.refresh();
                     return self.capture_previews();
@@ -344,8 +356,8 @@ impl App {
 
     fn list_press(&mut self, hwnd: usize) {
         self.menu.cancel();
-        self.status.clear();
-        self.selected = Some(hwnd);
+        let extended = self.control_pressed;
+        self.select_window(hwnd, extended);
     }
 
     fn toggle_global(&mut self) -> Task<Message> {

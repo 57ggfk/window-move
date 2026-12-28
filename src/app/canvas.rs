@@ -47,6 +47,7 @@ impl App {
             screens: self.screens.clone(),
             windows: self.windows.clone(),
             selected: self.selected,
+            selected_set: self.multi_select.selected.handles().collect(),
             query: self.query.clone(),
             direction: self.direction,
             palette: self.palette(),
@@ -65,6 +66,7 @@ pub(super) struct LayoutCanvas {
     screens: Vec<Screen>,
     windows: Vec<WindowInfo>,
     selected: Option<usize>,
+    selected_set: std::collections::HashSet<usize>,
     query: String,
     direction: LayoutDirection,
     palette: crate::theme::ThemePalette,
@@ -222,6 +224,7 @@ impl canvas::Program<Message> for LayoutCanvas {
                 }
                 let alpha = layout_dim_alpha(win, &self.query) as f32 / 255.0;
                 let is_selected = self.selected == Some(win.hwnd);
+                let in_batch = self.selected_set.contains(&win.hwnd);
                 let card_bg = palette.card_bg;
                 let selected_bg = palette.selected_bg;
                 let dimmed_text = palette.dimmed_text;
@@ -229,7 +232,7 @@ impl canvas::Program<Message> for LayoutCanvas {
                     .drag
                     .as_ref()
                     .is_some_and(|d| d.hwnd == win.hwnd && d.moved);
-                let fill = if is_selected {
+                let fill = if is_selected || in_batch {
                     iced::Color::from_rgba(
                         selected_bg.r,
                         selected_bg.g,
@@ -278,7 +281,7 @@ impl canvas::Program<Message> for LayoutCanvas {
                 }
                 let (stroke_color, stroke_width) = if is_dragging {
                     (palette.drag_border, 2.5)
-                } else if is_selected {
+                } else if is_selected || in_batch {
                     (palette.selected_border, 2.0)
                 } else {
                     (palette.card_border, 1.0)
@@ -324,6 +327,7 @@ struct CanvasKey {
     window_count: usize,
     dark: bool,
     selected: Option<usize>,
+    selected_set: std::collections::HashSet<usize>,
     query: String,
     drag: Option<(usize, bool)>,
     scroll: i32,
@@ -347,6 +351,7 @@ impl LayoutCanvas {
             window_count: self.windows.len(),
             dark: self.palette.screen_bg.r < 0.5,
             selected: self.selected,
+            selected_set: self.selected_set.clone(),
             query: self.query.clone(),
             drag: self.drag.as_ref().map(|drag| (drag.hwnd, drag.moved)),
             scroll,

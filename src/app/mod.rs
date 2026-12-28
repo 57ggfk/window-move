@@ -6,6 +6,7 @@ mod global_toggle;
 mod input;
 mod list;
 mod menu;
+mod multi_select;
 mod preview;
 mod shortcuts;
 mod system_theme;
@@ -75,6 +76,7 @@ enum ThumbnailMode {
 #[derive(Debug, Clone)]
 enum Message {
     Shortcut(shortcuts::Shortcut),
+    ControlPressed(bool),
     Composing(bool),
     Blur,
     SearchSubmitted,
@@ -117,6 +119,13 @@ enum Message {
     TemplateMenuToggle,
     Run(WindowTarget, Command),
     UndoMove,
+    SaveLayoutPreview,
+    RestoreLayoutPreview,
+    BatchMovePreview(usize),
+    BatchTemplatePreview(crate::templates::LayoutTemplate),
+    ResolveRestoreMatch(usize, usize),
+    ConfirmBatch,
+    CancelBatch,
     Template(WindowTarget, LayoutTemplate),
     ToggleManagerTopmost,
     WindowId(Option<iced::window::Id>),
@@ -135,6 +144,8 @@ struct App {
     menu: WindowMenu,
     template_menu: menu::TemplateMenu,
     selected: Option<usize>,
+    multi_select: multi_select::BatchState,
+    control_pressed: bool,
     drag: Option<Drag>,
     last_move: Option<UndoBatch>,
     thumb: ThumbnailMode,
