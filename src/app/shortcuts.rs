@@ -9,8 +9,8 @@ use iced::advanced::{
         Id, Operation,
     },
 };
-use iced::keyboard::{self, key::Named, Key, Modifiers};
-use iced::{event::Status, Event, Vector};
+use iced::keyboard::{key::Named, Key, Modifiers};
+use iced::{Event, Vector};
 use iced::{Rectangle, Task};
 
 pub(super) const SEARCH: &str = "window-search";
@@ -58,17 +58,6 @@ pub(super) fn shortcut(
     }
 }
 
-pub(super) fn subscription(menu_open: bool) -> iced::Subscription<Message> {
-    // Escape also reaches us after the menu closes. Use the menu state
-    // from dispatch, while still forwarding focus and input method events.
-    iced::event::listen_with(listen)
-        .with(menu_open)
-        .filter_map(|(open, message)| match message {
-            Message::Shortcut(_) if open => None,
-            _ => Some(message),
-        })
-}
-
 // Empty preedit and commit can both arrive before the candidate UI closes.
 pub(super) fn composition(event: &Event) -> Option<bool> {
     match event {
@@ -80,28 +69,16 @@ pub(super) fn composition(event: &Event) -> Option<bool> {
     }
 }
 
-pub(super) fn listen(event: Event, status: Status, _: iced::window::Id) -> Option<Message> {
-    match event {
-        Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
-            Some(Message::ControlPressed(modifiers.control()))
-        }
-        Event::Keyboard(keyboard::Event::KeyPressed {
-            key,
-            modifiers,
-            repeat,
-            ..
-        }) => shortcut(&key, modifiers, repeat, status == Status::Captured).map(Message::Shortcut),
-        Event::Window(iced::window::Event::Unfocused) => Some(Message::Blur),
-        _ => composition(&event).map(Message::Composing),
-    }
-}
-
 impl App {
     pub(super) fn handle_shortcut(&mut self, key: Shortcut, focused: bool) -> Task<Message> {
         if !focused
+            || self.blurred
             || self.composing
             || self.drag.is_some()
             || self.menu.state.is_open()
+            || self.template_menu.state.is_open()
+            || (self.is_batch_selection()
+                && matches!(key, Shortcut::Activate | Shortcut::MoveToCursor))
             || (self.multi_select.preview.is_some() && key != Shortcut::Escape)
         {
             return Task::none();
@@ -166,12 +143,8 @@ impl App {
             (Some(i), true) => (i + 1).min(last),
             (Some(i), false) => i.saturating_sub(1),
         };
-        self.selected = Some(rows[index]);
-        self.status.clear();
-        Task::batch([
-            widget::operate(operation::focusable::unfocus()),
-            widget::operate(Reveal::new(rows[index])),
-        ])
+        self.select_window(rows[index], false);
+        widget::operate(Reveal::new(rows[index]))
     }
 }
 

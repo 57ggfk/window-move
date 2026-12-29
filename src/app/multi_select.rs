@@ -53,8 +53,8 @@ impl App {
     /// A plain click selects one window; Ctrl+click toggles one window.
     /// A pending preview is cancelled by either kind of click.
     pub(super) fn select_window(&mut self, hwnd: usize, extended: bool) {
+        self.template_menu.cancel();
         self.multi_select.preview = None;
-        self.selected = Some(hwnd);
         self.multi_select.selected.apply(
             hwnd,
             if extended {
@@ -63,6 +63,11 @@ impl App {
                 BatchSelection::Single
             },
         );
+        self.selected = if self.multi_select.selected.is_selected(hwnd) {
+            Some(hwnd)
+        } else {
+            self.multi_select.selected.handles().next()
+        };
         self.status.clear();
     }
 

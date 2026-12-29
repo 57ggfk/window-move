@@ -2,8 +2,7 @@ pub(crate) mod a11y;
 mod canvas;
 mod commands;
 mod drag;
-mod foreground_move;
-mod global_toggle;
+mod hotkeys;
 mod input;
 mod list;
 mod menu;
@@ -25,13 +24,12 @@ mod shortcut_tests;
 mod view_tests;
 
 use crate::exclusion::{parse_rules, ExclusionRule};
+use crate::global_hotkey::HotKeyEvent;
 use crate::layout::LayoutDirection;
 use crate::model::{is_offscreen, Screen, WindowInfo, WindowPlacement, WindowState, WindowTarget};
 use crate::templates::{LayoutTemplate, UndoBatch};
 use commands::Command;
 use drag::Drag;
-use foreground_move::ForegroundMoveMessage;
-use global_toggle::ToggleMessage;
 use iced::Size;
 use iced_cube::{context_menu, toggle_group};
 use menu::{MenuItem, WindowMenu};
@@ -80,6 +78,7 @@ enum Message {
     ControlPressed(bool),
     Composing(bool),
     Blur,
+    Focus,
     SearchSubmitted,
     Refresh,
     ListPress(usize),
@@ -87,8 +86,8 @@ enum Message {
     ListDragMove(f32, f32),
     ListDragEnd,
     ListDropTarget(usize),
-    GlobalHotKey(ToggleMessage),
-    GlobalForegroundMove(ForegroundMoveMessage),
+    GlobalHotKey(HotKeyEvent),
+    ManagerReady(usize),
     SystemThemeChanged(SystemThemeMessage),
     ThemeModeSelected(crate::settings::ThemeMode),
     HotKeyInput(String),
@@ -143,6 +142,7 @@ enum Message {
 #[derive(Default)]
 struct App {
     composing: bool,
+    blurred: bool,
     screens: Vec<Screen>,
     windows: Vec<WindowInfo>,
     view: ViewSelector,
@@ -164,6 +164,9 @@ struct App {
     manager_topmost: bool,
     manager_window_id: Option<iced::window::Id>,
     previews: PreviewCache,
+    manager_hwnd: usize,
+    hotkeys: crate::win32::Bindings,
+    hotkey_errors: [String; 2],
     hotkey_setting: String,
     foreground_hotkey_setting: String,
     exclusion_input: String,
@@ -258,13 +261,15 @@ impl App {
 
 pub(crate) fn run(
     args: Vec<String>,
-    _toggle: crate::win32::GlobalHotKey,
+    toggle: crate::win32::GlobalHotKey,
     _tray: crate::win32::tray::Tray,
 ) -> iced::Result {
+    let hotkey_window = toggle.hwnd();
     iced::application(
         move || {
             let mut app = App::new(&args);
             app.refresh();
+            app.register_hotkeys(hotkey_window);
             crate::win32::a11y::publish(app.accessibility_tree());
             let task = iced::Task::batch([
                 iced::window::latest().map(Message::WindowId),
@@ -294,12 +299,16 @@ pub(crate) fn run(
         });
         iced::Subscription::batch([
             display,
-            global_toggle::subscription().map(Message::GlobalHotKey),
-            foreground_move::subscription().map(Message::GlobalForegroundMove),
+            if app.manager_hwnd == 0 {
+                iced::Subscription::none()
+            } else {
+                iced::Subscription::batch([
+                    crate::win32::hotkey_subscription().map(Message::GlobalHotKey),
+                    crate::win32::tray_subscription().map(Message::Tray),
+                ])
+            },
             system_theme::subscription().map(Message::SystemThemeChanged),
-            crate::win32::tray_subscription().map(Message::Tray),
             crate::update_check::subscription().map(Message::UpdateChecked),
-            shortcuts::subscription(app.menu.state.is_open()),
             iced::Subscription::run_with(
                 tracking::WatchDesktop::new(app.exclude_rules.clone()),
                 tracking::WatchDesktop::run,

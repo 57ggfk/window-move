@@ -83,11 +83,14 @@ impl canvas::Program<Message> for LayoutCanvas {
 
     fn update(
         &self,
-        _state: &mut Self::State,
+        state: &mut Self::State,
         event: &iced::Event,
         bounds: Rectangle,
         cursor: iced::mouse::Cursor,
     ) -> Option<canvas::Action<Message>> {
+        if matches!(event, iced::Event::Window(iced::window::Event::Unfocused)) {
+            state.pressed = false;
+        }
         if (bounds.width, bounds.height) != (self.viewport.width, self.viewport.height) {
             return Some(canvas::Action::publish(Message::LayoutResized(
                 bounds.size(),
@@ -113,6 +116,8 @@ impl canvas::Program<Message> for LayoutCanvas {
             iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)) => {
                 let position = cursor.position_in(bounds)?;
                 let hwnd = self.hit(position.x, position.y, bounds)?;
+                // A fast click can deliver release before App sees DragStart.
+                state.pressed = true;
                 return Some(
                     canvas::Action::publish(Message::DragStart(
                         hwnd,
@@ -140,7 +145,7 @@ impl canvas::Program<Message> for LayoutCanvas {
                 }
             }
             iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => {
-                if self.drag.is_some() {
+                if std::mem::take(&mut state.pressed) || self.drag.is_some() {
                     return Some(canvas::Action::publish(Message::DragEnd).and_capture());
                 }
             }
@@ -337,6 +342,7 @@ struct CanvasKey {
 
 #[derive(Default)]
 pub(super) struct LayoutCanvasState {
+    pressed: bool,
     cache: canvas::Cache,
     version: std::cell::RefCell<Option<CanvasKey>>,
 }

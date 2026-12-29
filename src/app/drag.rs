@@ -59,6 +59,7 @@ impl Drag {
 impl App {
     pub(super) fn list_drag_start(&mut self, hwnd: usize, x: f32, y: f32) {
         if self.view.mode() != super::ViewMode::List
+            || self.control_pressed
             || self.menu.state.is_open()
             || self.drag.is_some()
         {
@@ -198,6 +199,9 @@ impl App {
         let (window, screen, state, rect) = (win.target(), win.screen, win.state, win.rect);
         self.status.clear();
         self.select_window(hwnd, self.control_pressed);
+        if self.control_pressed {
+            return;
+        }
         self.layout_viewport = viewport;
         let (geo, _) = self.layout_geo();
         let (px, py) = geo.screen_point(screen, cx, cy);

@@ -42,7 +42,10 @@ fn send(app: &mut App, cache: &mut Cache, point: Point, events: &[iced::Event]) 
     );
     *cache = ui.into_cache();
     for message in messages {
-        let _ = app.update(message);
+        let _ = match message {
+            Message::Shortcut(key) => app.handle_shortcut(key, true),
+            other => app.update(other),
+        };
     }
 }
 
@@ -63,6 +66,60 @@ fn key_event(named: iced::keyboard::key::Named) -> iced::Event {
         text: None,
         repeat: false,
     })
+}
+
+#[test]
+fn shortcut_fast_layout_click_does_not_leave_navigation_blocked_by_a_drag() {
+    let mut app = layout();
+    let mut cache = Cache::default();
+    let point = pointer(&app, 1, 8., 8.);
+    send(
+        &mut app,
+        &mut cache,
+        point,
+        &[
+            press(Button::Left),
+            iced::Event::Mouse(mouse::Event::ButtonReleased(Button::Left)),
+        ],
+    );
+    assert_eq!(app.selected, Some(22));
+    assert!(app.drag.is_none());
+    app.query = "Fixture".into();
+    send(
+        &mut app,
+        &mut cache,
+        point,
+        &[key_event(iced::keyboard::key::Named::Escape)],
+    );
+    assert!(app.query.is_empty());
+}
+
+#[test]
+fn shortcut_ctrl_click_uses_the_modifier_at_the_layout_press() {
+    let mut app = layout();
+    let mut cache = Cache::default();
+    // Keep the second card clear of the selected window drawn above it.
+    app.windows[1].rect.left = 400;
+    let point = pointer(&app, 1, 8., 8.);
+    app.select_window(11, false);
+    send(
+        &mut app,
+        &mut cache,
+        point,
+        &[
+            iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(
+                iced::keyboard::Modifiers::CTRL,
+            )),
+            press(Button::Left),
+            iced::Event::Mouse(mouse::Event::ButtonReleased(Button::Left)),
+            iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(
+                iced::keyboard::Modifiers::empty(),
+            )),
+        ],
+    );
+    assert_eq!(app.selected_handles(), [11, 22]);
+    assert!(!app.control_pressed);
+    assert!(app.drag.is_none());
 }
 
 #[test]

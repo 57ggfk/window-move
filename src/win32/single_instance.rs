@@ -1,18 +1,17 @@
 use super::ffi::{
-    raw_to_rect, CreateMutexW, CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowW,
+    raw_to_rect, CreateMutexW, CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowExW,
     GetForegroundWindow, GetModuleHandleW, GetWindowRect, IsIconic, IsWindow, IsWindowVisible,
-    RawRect, RegisterClassW, RegisterHotKey, ReleaseMutex, SetForegroundWindow, SetWindowPos,
-    ShowWindow, UnregisterHotKey, WndClassW, ERROR_ALREADY_EXISTS, ERROR_HOTKEY_ALREADY_EXISTS,
-    HWND_MESSAGE, WM_HOTKEY,
+    RawRect, RegisterClassW, RegisterHotKey, SetForegroundWindow, SetWindowPos, ShowWindow,
+    UnregisterHotKey, WndClassW, ERROR_ALREADY_EXISTS, ERROR_HOTKEY_ALREADY_EXISTS, HWND_MESSAGE,
+    WM_HOTKEY,
 };
 use super::screens::{cursor_position, enumerate_screens};
-use crate::global_hotkey::{HotKey, MOVE_FOREGROUND_ID, TOGGLE_ID};
+use crate::global_hotkey::{HotKey, HotKeyEvent};
 use crate::model::Rect;
 use std::ffi::c_void;
 use std::io;
 use std::mem;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 
 fn utf16(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
@@ -21,7 +20,14 @@ fn utf16(text: &str) -> Vec<u16> {
 const WM_USER: u32 = 0x0400;
 const WM_ACTIVATE_MANAGER: u32 = WM_USER + 1;
 const WM_SETTINGCHANGE: u32 = 0x001A;
-static ACTIVATION_WINDOW: AtomicUsize = AtomicUsize::new(0);
+const HOTKEY_CLASS: &str = "WindowMoveHotkey";
+static HOTKEY_EVENTS: LazyLock<super::NativeEvents<HotKeyEvent>> =
+    LazyLock::new(super::NativeEvents::new);
+
+pub fn hotkey_subscription() -> iced::Subscription<HotKeyEvent> {
+    iced::Subscription::run(|| HOTKEY_EVENTS.stream())
+}
+
 static SYSTEM_THEME_SENDER: Mutex<Option<iced::futures::channel::mpsc::Sender<()>>> =
     Mutex::new(None);
 
@@ -49,17 +55,12 @@ impl Singleton {
         if handle.is_null() {
             return Err(io::Error::last_os_error());
         }
-        let error = io::Error::last_os_error().raw_os_error();
-        if error == Some(ERROR_ALREADY_EXISTS as i32) {
+        if io::Error::last_os_error().raw_os_error() == Some(ERROR_ALREADY_EXISTS as i32) {
             unsafe { super::ffi::CloseHandle(handle) };
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 "another instance is running",
             ));
-        }
-        if error != Some(0) {
-            unsafe { super::ffi::CloseHandle(handle) };
-            return Err(io::Error::last_os_error());
         }
         Ok(Self { handle })
     }
@@ -68,7 +69,6 @@ impl Singleton {
 impl Drop for Singleton {
     fn drop(&mut self) {
         unsafe {
-            ReleaseMutex(self.handle);
             super::ffi::CloseHandle(self.handle);
         }
     }
@@ -81,22 +81,16 @@ unsafe extern "system" fn hotkey_proc(
     lparam: isize,
 ) -> isize {
     match message {
-        WM_HOTKEY if wparam == TOGGLE_ID as usize => {
-            if let Some(mut sender) = crate::global_hotkey::take_sender() {
-                let _ = sender.try_send(());
-            }
-            0
-        }
-        WM_HOTKEY if wparam == MOVE_FOREGROUND_ID as usize => {
-            if let Some(mut sender) = crate::global_hotkey::take_move_foreground_sender() {
-                let _ = sender.try_send(());
-            }
+        WM_HOTKEY => {
+            HOTKEY_EVENTS.send(HotKeyEvent::Pressed {
+                id: wparam as i32,
+                foreground: foreground_window_target(),
+                cursor: cursor_position().ok(),
+            });
             0
         }
         WM_ACTIVATE_MANAGER => {
-            if let Some(mut sender) = crate::global_hotkey::take_sender() {
-                let _ = sender.try_send(());
-            }
+            HOTKEY_EVENTS.send(HotKeyEvent::Show);
             0
         }
         WM_SETTINGCHANGE => {
@@ -116,9 +110,18 @@ pub struct GlobalHotKey {
 
 impl GlobalHotKey {
     pub fn new() -> io::Result<Self> {
-        let singleton = Singleton::acquire().ok();
+        let singleton = match Singleton::acquire() {
+            Ok(guard) => Some(guard),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                return Ok(Self {
+                    singleton: None,
+                    hwnd: 0,
+                });
+            }
+            Err(error) => return Err(error),
+        };
         let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
-        let class_name = utf16("WindowMoveHotkey\0");
+        let class_name = utf16(HOTKEY_CLASS);
         let class = WndClassW {
             style: 0,
             wnd_proc: Some(hotkey_proc),
@@ -152,7 +155,6 @@ impl GlobalHotKey {
         if hwnd == 0 {
             return Err(io::Error::last_os_error());
         }
-        ACTIVATION_WINDOW.store(hwnd, Ordering::SeqCst);
         Ok(Self { singleton, hwnd })
     }
 
@@ -160,83 +162,125 @@ impl GlobalHotKey {
         self.singleton.is_some()
     }
 
-    pub fn register(&self, id: i32, hotkey: Option<HotKey>) -> io::Result<()> {
-        unsafe { UnregisterHotKey(self.hwnd, id) };
-        let Some(hotkey) = hotkey else {
-            return Ok(());
-        };
-        if unsafe { RegisterHotKey(self.hwnd, id, hotkey.flags(), hotkey.key) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
+    pub fn hwnd(&self) -> usize {
+        self.hwnd
     }
-}
-
-pub fn register_saved_hotkey(toggle: &GlobalHotKey) -> io::Result<()> {
-    let config = crate::settings::load();
-    let mut error = None;
-    for (id, hotkey, name) in [
-        (TOGGLE_ID, config.toggle, "唤出/隐藏"),
-        (MOVE_FOREGROUND_ID, config.move_foreground, "前台窗口移屏"),
-    ] {
-        let result = match hotkey {
-            Some(hotkey) => match toggle.register(id, Some(hotkey)) {
-                Ok(()) => Ok(()),
-                Err(error) if error.raw_os_error() == Some(ERROR_HOTKEY_ALREADY_EXISTS as i32) => {
-                    let _ = toggle.register(id, None);
-                    eprintln!("{name}全局快捷键 {} 已被占用，已停用", hotkey);
-                    Ok(())
-                }
-                Err(error) => Err(error),
-            },
-            None => toggle.register(id, None),
-        };
-        if let Err(failure) = result {
-            error = Some(failure);
-        }
-    }
-    match error {
-        Some(error) => Err(error),
-        None => Ok(()),
-    }
-}
-
-pub fn register_global_hotkey(id: i32, hotkey: Option<HotKey>) -> io::Result<()> {
-    let hwnd = ACTIVATION_WINDOW.load(Ordering::SeqCst);
-    if hwnd == 0 || unsafe { IsWindow(hwnd) } == 0 {
-        return Err(io::Error::other("全局快捷键窗口不可用"));
-    }
-    unsafe { UnregisterHotKey(hwnd, id) };
-    let Some(hotkey) = hotkey else {
-        return Ok(());
-    };
-    if unsafe { RegisterHotKey(hwnd, id, hotkey.flags(), hotkey.key) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
 }
 
 impl Drop for GlobalHotKey {
     fn drop(&mut self) {
-        unsafe {
-            UnregisterHotKey(self.hwnd, TOGGLE_ID);
-            UnregisterHotKey(self.hwnd, MOVE_FOREGROUND_ID);
-            if ACTIVATION_WINDOW
-                .compare_exchange(self.hwnd, 0, Ordering::SeqCst, Ordering::SeqCst)
-                .is_ok()
-            {
-                DestroyWindow(self.hwnd);
-            }
+        if self.hwnd != 0 {
+            unsafe { DestroyWindow(self.hwnd) };
         }
     }
 }
 
+#[derive(Default)]
+pub struct Bindings {
+    hwnd: usize,
+    pub toggle: Option<HotKey>,
+    pub move_foreground: Option<HotKey>,
+}
+
+impl Bindings {
+    pub fn new(hwnd: usize) -> Self {
+        Self {
+            hwnd,
+            ..Self::default()
+        }
+    }
+
+    // Keep all old registrations until both registration and persistence succeed.
+    // Reuse a chord when restoring defaults swaps the actions.
+    pub fn replace(
+        &mut self,
+        toggle: Option<HotKey>,
+        move_foreground: Option<HotKey>,
+        save: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
+        if self.hwnd == 0 || unsafe { IsWindow(self.hwnd) } == 0 {
+            return Err(io::Error::other("全局快捷键窗口不可用"));
+        }
+        if toggle.is_some() && toggle == move_foreground {
+            return Err(io::Error::from_raw_os_error(
+                ERROR_HOTKEY_ALREADY_EXISTS as i32,
+            ));
+        }
+        let old = [self.toggle, self.move_foreground];
+        let new = [toggle, move_foreground];
+        let mut staged = Vec::new();
+        let result = new
+            .into_iter()
+            .flatten()
+            .filter(|key| !old.contains(&Some(*key)))
+            .try_for_each(|key| {
+                if unsafe {
+                    RegisterHotKey(
+                        self.hwnd,
+                        key.registration_id(),
+                        key.flags(),
+                        u32::from(key.key),
+                    )
+                } == 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+                staged.push(key);
+                Ok(())
+            })
+            .and_then(|()| save());
+        if let Err(error) = result {
+            for key in staged {
+                unsafe { UnregisterHotKey(self.hwnd, key.registration_id()) };
+            }
+            return Err(error);
+        }
+        for key in old
+            .into_iter()
+            .flatten()
+            .filter(|key| !new.contains(&Some(*key)))
+        {
+            unsafe { UnregisterHotKey(self.hwnd, key.registration_id()) };
+        }
+        self.toggle = toggle;
+        self.move_foreground = move_foreground;
+        Ok(())
+    }
+}
+
+impl Drop for Bindings {
+    fn drop(&mut self) {
+        for key in [self.toggle, self.move_foreground].into_iter().flatten() {
+            unsafe { UnregisterHotKey(self.hwnd, key.registration_id()) };
+        }
+    }
+}
+
+pub fn minimize_manager(hwnd: usize) -> io::Result<()> {
+    if super::windows::window_pid(hwnd) != Some(std::process::id()) {
+        return Err(io::Error::other("无法定位管理器窗口"));
+    }
+    // Finish the state change before another queued toggle observes the HWND.
+    unsafe { ShowWindow(hwnd, 6) };
+    if unsafe { IsIconic(hwnd) } == 0 {
+        return Err(io::Error::other("管理器未能最小化"));
+    }
+    Ok(())
+}
+
 pub fn recall_with_window(hwnd: usize) -> io::Result<()> {
-    let point = cursor_position()?;
+    if super::windows::window_pid(hwnd) != Some(std::process::id()) {
+        return Err(io::Error::other("无法定位管理器窗口"));
+    }
+    // A minimized GetWindowRect reports the shell's icon size.
+    if unsafe { IsIconic(hwnd) } != 0 {
+        unsafe { ShowWindow(hwnd, 9) };
+    }
+    let point = cursor_position().ok();
     let screens = enumerate_screens()?;
     let screen = screens
         .iter()
-        .find(|screen| screen.rect.contains(point.0, point.1))
+        .find(|screen| point.is_some_and(|(x, y)| screen.rect.contains(x, y)))
         .or_else(|| screens.iter().find(|screen| screen.primary))
         .or_else(|| screens.first())
         .ok_or_else(|| io::Error::other("no display available"))?;
@@ -251,13 +295,12 @@ pub fn recall_with_window(hwnd: usize) -> io::Result<()> {
     let x = screen.rect.left + (screen.rect.width() - width) / 2;
     let y = screen.rect.top + (screen.rect.height() - height) / 2;
     unsafe {
-        if IsIconic(hwnd) != 0 {
-            ShowWindow(hwnd, 9);
-        }
         if SetWindowPos(hwnd, 0, x, y, width, height, 0x0004 | 0x0010) == 0 {
             return Err(io::Error::last_os_error());
         }
-        SetForegroundWindow(hwnd);
+        if SetForegroundWindow(hwnd) == 0 && !is_foreground(hwnd) {
+            return Err(io::Error::other("Windows 未允许切换到前台"));
+        }
     }
     Ok(())
 }
@@ -272,7 +315,16 @@ fn hwnd_rect(hwnd: usize) -> Option<Rect> {
 }
 
 pub fn notify_existing() -> io::Result<()> {
-    let hwnd = ACTIVATION_WINDOW.load(Ordering::SeqCst);
+    // A message-only window is not returned by FindWindowW. Only the
+    // mutex owner creates this window, so a second process cannot notify itself.
+    let hwnd = unsafe {
+        FindWindowExW(
+            HWND_MESSAGE,
+            0,
+            utf16(HOTKEY_CLASS).as_ptr(),
+            std::ptr::null(),
+        )
+    };
     if hwnd == 0 || unsafe { IsWindow(hwnd) } == 0 {
         return Err(io::Error::other("existing manager not found"));
     }
@@ -293,42 +345,80 @@ pub fn notify_existing() -> io::Result<()> {
     Ok(())
 }
 
-pub unsafe fn manager_hwnd() -> usize {
-    FindWindowW(
-        utf16("window-move · Window Move\0").as_ptr(),
-        std::ptr::null(),
-    )
-}
-
 pub fn is_foreground(hwnd: usize) -> bool {
-    unsafe { GetForegroundWindow() == hwnd }
-}
-
-pub fn is_manager_window(hwnd: usize) -> bool {
-    let title = unsafe { super::windows::window_title(hwnd) }.to_lowercase();
-    title.starts_with("window move")
-        || title.starts_with("window-move")
-        || title.starts_with("window_move")
+    hwnd != 0 && unsafe { IsIconic(hwnd) == 0 && GetForegroundWindow() == hwnd }
 }
 
 pub fn foreground_window_target() -> Option<crate::model::WindowTarget> {
     let hwnd = unsafe { GetForegroundWindow() };
-    if hwnd == 0 || unsafe { IsWindow(hwnd) } == 0 {
-        return None;
-    }
-    let mut pid = 0u32;
-    unsafe { super::ffi::GetWindowThreadProcessId(hwnd, &mut pid) };
+    let pid = super::windows::window_pid(hwnd)?;
     Some(crate::model::WindowTarget { hwnd, pid })
 }
 
-pub fn foreground_window() -> usize {
-    unsafe { GetForegroundWindow() }
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-pub fn is_valid_window(hwnd: usize) -> bool {
-    hwnd != 0 && unsafe { IsWindow(hwnd) } != 0
-}
+    #[test]
+    fn shortcut_burst_delivers_each_command_once() {
+        use iced::futures::{FutureExt, StreamExt};
+        for id in 1..=12 {
+            unsafe { hotkey_proc(0, WM_HOTKEY, id, 0) };
+        }
+        let mut stream = HOTKEY_EVENTS.stream();
+        for expected in 1..=12 {
+            assert!(
+                matches!(stream.next().now_or_never().flatten(), Some(HotKeyEvent::Pressed { id, .. }) if id == expected)
+            );
+        }
+        assert!(stream.next().now_or_never().is_none());
+    }
 
-pub fn set_foreground(hwnd: usize) {
-    unsafe { SetForegroundWindow(hwnd) };
+    #[test]
+    #[ignore = "requires a private Windows desktop"]
+    fn shortcut_native_conflict_keeps_the_previous_binding() {
+        let primary = GlobalHotKey::new().unwrap();
+        assert!(primary.is_primary());
+        let old = HotKey::parse("ctrl+alt+space").unwrap();
+        let occupied = HotKey::parse("ctrl+alt+m").unwrap();
+        let mut bindings = Bindings::new(primary.hwnd());
+        let old_key = u32::from(old.key);
+        bindings
+            .replace(Some(old), Some(occupied), || Ok(()))
+            .unwrap();
+        let probe = || unsafe { RegisterHotKey(0, 55, old.flags(), old_key) };
+        assert_eq!(probe(), 0, "missing initial registration");
+        assert!(bindings
+            .replace(Some(occupied), Some(occupied), || Ok(()))
+            .is_err());
+        assert_eq!(probe(), 0, "lost old binding on conflict");
+        let new = HotKey::parse("ctrl+alt+j").unwrap();
+        assert_ne!(
+            unsafe { RegisterHotKey(0, 56, new.flags(), u32::from(new.key)) },
+            0
+        );
+        assert!(bindings
+            .replace(Some(new), Some(occupied), || Ok(()))
+            .is_err());
+        assert_eq!(probe(), 0, "lost old binding on external conflict");
+        unsafe { UnregisterHotKey(0, 56) };
+        assert!(bindings
+            .replace(Some(new), Some(occupied), || Err(io::Error::other("save")))
+            .is_err());
+        assert_eq!(probe(), 0, "lost old binding after save failed");
+        bindings
+            .replace(Some(new), Some(occupied), || Ok(()))
+            .unwrap();
+        assert_ne!(probe(), 0, "old binding was not released");
+        unsafe { UnregisterHotKey(0, 55) };
+        bindings
+            .replace(Some(occupied), Some(new), || Ok(()))
+            .unwrap();
+        bindings.replace(None, None, || Ok(())).unwrap();
+        assert_ne!(
+            unsafe { RegisterHotKey(0, 56, new.flags(), u32::from(new.key)) },
+            0
+        );
+        unsafe { UnregisterHotKey(0, 56) };
+    }
 }
