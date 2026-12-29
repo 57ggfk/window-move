@@ -366,7 +366,18 @@ impl App {
             .shortcuts(
                 Shortcuts::none().with(iced_cube::primitives::input::Shortcut::EscapeUnfocus),
             );
-        use crate::settings::{LanguageMode, ThemeMode};
+        use crate::settings::{LanguageMode, PrivacyMode, ThemeMode};
+        let privacy = |mode, label| {
+            iced::widget::radio(
+                self.tr(label),
+                mode,
+                Some(self.privacy_mode),
+                Message::PrivacySelected,
+            )
+            .size(15)
+            .text_size(13)
+            .spacing(6)
+        };
         let (language, next_language) = match self.language_mode {
             LanguageMode::System => (self.tr("system_default"), LanguageMode::SimplifiedChinese),
             LanguageMode::SimplifiedChinese => ("简体中文", LanguageMode::TraditionalChinese),
@@ -414,13 +425,11 @@ impl App {
             exclusion,
             action(self.tr("save_exclusion_rules")).on_press(Message::SaveExclusionRules),
             action(self.tr("clear_exclusion_rules")).on_press(Message::ClearExclusionRules),
-            switch(self.privacy_mode)
-                .label(if self.privacy_mode {
-                    self.tr("privacy_mode_on")
-                } else {
-                    self.tr("privacy_mode_off")
-                })
-                .on_toggle(|_| Message::TogglePrivacyMode),
+            text(self.tr("privacy_title")),
+            privacy(PrivacyMode::Normal, "privacy_normal"),
+            privacy(PrivacyMode::Glass, "privacy_glass"),
+            privacy(PrivacyMode::Hidden, "privacy_hidden"),
+            text(self.tr("privacy_hint")).size(12).width(Length::Fill),
             text(self.tr("view_prefs")),
             action(self.thumbnail_tool().0)
                 .on_press(Message::ThumbnailModeSelected(self.thumbnail_tool().1)),
@@ -444,9 +453,9 @@ impl App {
 
     fn thumbnail_tool(&self) -> (&'static str, ThumbnailMode) {
         match self.thumb {
-            ThumbnailMode::Large => ("大缩略图", ThumbnailMode::Small),
-            ThumbnailMode::Small => ("小缩略图", ThumbnailMode::Compact),
-            ThumbnailMode::Compact => ("紧凑", ThumbnailMode::Large),
+            ThumbnailMode::Large => (self.tr("thumb_large"), ThumbnailMode::Small),
+            ThumbnailMode::Small => (self.tr("thumb_small"), ThumbnailMode::Compact),
+            ThumbnailMode::Compact => (self.tr("thumb_compact"), ThumbnailMode::Large),
         }
     }
 
@@ -475,6 +484,7 @@ impl App {
         let tool = button(label)
             .size(Size::Sm)
             .variant(Variant::Outline)
+            .width(84)
             .on_press(message);
         let search = input(self.tr("search"), &self.query)
             .id(shortcuts::SEARCH)
@@ -501,7 +511,9 @@ impl App {
         .width(116);
         row![
             view_switch,
-            tool,
+            // Keep the rounded search border outside the changed button's
+            // tiny-skia damage rectangle when cycling views or thumbnails.
+            container(tool).padding(iced::Padding::ZERO.right(4)),
             search,
             topmost,
             self.template_menu.view(trigger),

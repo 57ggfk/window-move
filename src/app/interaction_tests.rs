@@ -101,6 +101,7 @@ fn hiding_manager_stops_observation_and_discards_pending_and_late_captures() {
     assert_eq!(block_on_stream(pending).count(), 0);
     let handle = iced::widget::image::Handle::from_rgba(1, 1, vec![0; 4]);
     let late = Preview {
+        source: preview::Source::Normal,
         list: handle.clone(),
         layout: handle,
         captured: true,

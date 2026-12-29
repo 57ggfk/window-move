@@ -29,6 +29,8 @@ pub(crate) use actions::{
     apply_window_action, manager_focused, move_window, move_window_to_screen, move_window_with,
 };
 pub(crate) use batch::{execute_batch, BatchMove};
+#[cfg(test)]
+pub(crate) use capture::PRINTS;
 pub(crate) use capture::{capture_window, window_icon, ICON_SIZE};
 pub(crate) use feedback::{activation_hint, double_click};
 pub(crate) use language::user_default_ui_language;

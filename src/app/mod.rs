@@ -28,6 +28,7 @@ use crate::exclusion::{parse_rules, ExclusionRule};
 use crate::global_hotkey::HotKeyEvent;
 use crate::layout::LayoutDirection;
 use crate::model::{is_offscreen, Screen, WindowInfo, WindowPlacement, WindowState, WindowTarget};
+use crate::settings::PrivacyMode;
 use crate::templates::UndoBatch;
 use commands::Command;
 use drag::Drag;
@@ -102,7 +103,7 @@ enum Message {
     SaveForegroundHotKey,
     SaveExclusionRules,
     ClearExclusionRules,
-    TogglePrivacyMode,
+    PrivacySelected(PrivacyMode),
     LanguageSelected(crate::settings::LanguageMode),
     ToggleStartup,
     CloseActionSelected(crate::settings::CloseAction),
@@ -179,7 +180,7 @@ struct App {
     foreground_hotkey_setting: String,
     exclusion_input: String,
     exclude_rules: Vec<ExclusionRule>,
-    privacy_mode: bool,
+    privacy_mode: PrivacyMode,
     language_mode: crate::settings::LanguageMode,
     language: crate::i18n::Language,
     startup_mode: crate::settings::StartupMode,
@@ -279,9 +280,8 @@ impl App {
     ) -> iced::Task<Message> {
         self.exclusion_input = current.exclude_rules.join(";");
         self.exclude_rules = parse_rules(&self.exclusion_input);
-        self.privacy_mode = current.privacy_mode;
-        self.refresh();
         self.previews.clear();
+        self.refresh();
         self.capture_previews()
     }
 }

@@ -6,6 +6,24 @@ pub(in crate::app) fn pending_preview() -> &'static image::Handle {
     PENDING.get_or_init(|| notepad_placeholder(240, 136, None))
 }
 
+pub(super) fn fallback_icon() -> &'static image::Handle {
+    static ICON: std::sync::OnceLock<image::Handle> = std::sync::OnceLock::new();
+    ICON.get_or_init(|| {
+        let mut pixels = Vec::with_capacity(32 * 32 * 4);
+        for y in 0..32 {
+            for x in 0..32 {
+                let color = match (x, y) {
+                    (5..=26, 11..=24) | (6..=8 | 11..=13, 7..=8) => [230, 241, 252, 255],
+                    (2..=29, 4..=27) => [59, 111, 172, 255],
+                    _ => [0; 4],
+                };
+                pixels.extend_from_slice(&color);
+            }
+        }
+        image::Handle::from_rgba(32, 32, pixels)
+    })
+}
+
 // Generate a frosted surface once from soft colour fields. It never receives
 // window pixels: privacy mode must work even before the first capture.
 pub(in crate::app) fn private_preview() -> &'static image::Handle {
@@ -112,7 +130,15 @@ pub(super) fn notepad_placeholder(
             .enumerate()
         {
             let start = ((row + 6) * width + 10) * 4;
-            pixels[start..start + stride].copy_from_slice(source);
+            for (dst, src) in pixels[start..start + stride]
+                .chunks_exact_mut(4)
+                .zip(source.chunks_exact(4))
+            {
+                let alpha = u16::from(src[3]);
+                for channel in 0..3 {
+                    dst[channel] = (255 - (255 - u16::from(src[channel])) * alpha / 255) as u8;
+                }
+            }
         }
     }
     image::Handle::from_rgba(width as u32, height as u32, pixels)

@@ -140,6 +140,7 @@ impl App {
                 self.menu.cancel();
                 let mut current = settings::load();
                 let rules = crate::exclusion::parse_rules(&self.exclusion_input);
+                current.privacy_mode = self.privacy_mode;
                 current.exclude_rules = rules
                     .iter()
                     .map(|rule| match rule {
@@ -161,6 +162,7 @@ impl App {
                 self.menu.cancel();
                 let mut current = settings::load();
                 current.exclude_rules.clear();
+                current.privacy_mode = self.privacy_mode;
                 if let Err(error) = settings::save(&current) {
                     self.status = format!("清空排除规则失败: {error}");
                 } else {
@@ -169,21 +171,19 @@ impl App {
                     return task;
                 }
             }
-            Message::TogglePrivacyMode => {
+            Message::PrivacySelected(mode) => {
                 self.menu.cancel();
                 let mut current = settings::load();
-                current.privacy_mode = !current.privacy_mode;
-                if let Err(error) = settings::save(&current) {
-                    self.status = format!("隐私模式保存失败: {error}");
-                } else {
-                    let task = self.save_privacy_settings(&current);
-                    self.status = if self.privacy_mode {
-                        "隐私模式已开启，已清理预览缓存".into()
-                    } else {
-                        "隐私模式已关闭，恢复缩略图抓取".into()
-                    };
-                    return task;
-                }
+                current.privacy_mode = mode;
+                self.privacy_mode = mode;
+                let previews = self.capture_previews();
+                self.status = match settings::save(&current) {
+                    Ok(()) => self.tr("privacy_saved").into(),
+                    Err(error) => self
+                        .tr("privacy_error")
+                        .replace("{error}", &error.to_string()),
+                };
+                return previews;
             }
             Message::SaveHotKey => {
                 self.menu.cancel();
@@ -215,22 +215,32 @@ impl App {
                 drop(self.drag_end());
                 self.menu.cancel();
                 self.template_menu.cancel();
-                if self.view.group.update(event).is_some() && self.view.mode() == ViewMode::Layout {
-                    // Switching away drops the list's scrollable widget state.
-                    self.list_scroll_y = 0.0;
-                    return self.capture_previews();
+                if self.view.group.update(event).is_some() {
+                    if self.view.mode() == ViewMode::Layout {
+                        // Switching away drops the list's scrollable widget state.
+                        self.list_scroll_y = 0.0;
+                        return self.capture_previews();
+                    }
+                    // A layout with no viewport may have deferred all capture.
+                    if self.thumb == super::ThumbnailMode::Compact
+                        || self.layout_viewport.width <= 0.
+                    {
+                        return self.capture_previews();
+                    }
                 }
             }
             Message::ThumbnailMode(mode) => {
                 self.menu.cancel();
                 self.thumb = mode;
                 self.save_view_preferences();
+                return self.capture_previews();
             }
             Message::ThumbnailModeSelected(mode) => {
                 self.menu.cancel();
                 self.thumb = mode;
                 self.save_view_preferences();
                 self.status = "视图偏好已保存".into();
+                return self.capture_previews();
             }
             Message::LanguageSelected(mode) => {
                 self.menu.cancel();
@@ -311,9 +321,10 @@ impl App {
                     .map_or_else(|| "off".into(), |key| key.to_storage());
                 self.theme_mode = defaults.theme;
                 self.system_dark = crate::win32::system_uses_dark();
-                let task = self.save_privacy_settings(&defaults);
                 self.thumb = super::ThumbnailMode::Large;
                 self.direction = defaults.direction;
+                self.privacy_mode = defaults.privacy_mode;
+                let task = self.save_privacy_settings(&defaults);
                 self.status = "已恢复默认设置".into();
                 return task;
             }
@@ -344,7 +355,9 @@ impl App {
             }
             Message::DisplayScale(scale) => {
                 self.display_scale = scale;
-                if self.view.mode() == ViewMode::Layout {
+                if self.view.mode() == ViewMode::Layout
+                    || self.thumb == super::ThumbnailMode::Compact
+                {
                     self.menu.cancel();
                     return self.capture_previews();
                 }
