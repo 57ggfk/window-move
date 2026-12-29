@@ -8,6 +8,7 @@ use iced::Task;
 use placeholder::notepad_placeholder;
 pub(super) use placeholder::{pending_preview, private_preview, pushpin};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 pub(super) fn fitted_size(handle: &image::Handle, available: iced::Size) -> iced::Size {
     match handle {
@@ -109,6 +110,8 @@ impl Preview {
 
 #[derive(Default)]
 pub(super) struct PreviewCache {
+    // Queued captures hold a weak reference to the current cache lifetime.
+    lifetime: Arc<()>,
     pub(super) frames: HashMap<usize, Preview>,
     pub(super) requests: HashMap<usize, PreviewRequest>,
     pub(super) generation: u64,
@@ -118,6 +121,7 @@ pub(super) struct PreviewCache {
 
 impl PreviewCache {
     pub(super) fn clear(&mut self) {
+        self.lifetime = Arc::default();
         self.frames.clear();
         self.requests.clear();
         self.revision += 1;
@@ -155,6 +159,9 @@ impl App {
     }
 
     pub(super) fn request_previews(&mut self, target: Option<usize>) -> Task<Message> {
+        if self.hidden() {
+            return Task::none();
+        }
         if self.privacy_mode {
             self.previews.clear();
             self.previews.blocked = true;
@@ -201,10 +208,16 @@ impl App {
                     upgrade: target.is_none() && self.previews.frames.contains_key(&hwnd),
                 },
             );
-            tasks.push(Task::perform(
-                async move { Preview::capture(hwnd, rect, minimized, width) },
-                move |preview| Message::PreviewReady(hwnd, generation, preview),
-            ));
+            let lifetime = Arc::downgrade(&self.previews.lifetime);
+            tasks.push(
+                Task::future(async move {
+                    lifetime.upgrade()?;
+                    let preview = Preview::capture(hwnd, rect, minimized, width);
+                    lifetime.upgrade()?;
+                    Some(Message::PreviewReady(hwnd, generation, preview))
+                })
+                .and_then(Task::done),
+            );
         }
         Task::batch(tasks)
     }

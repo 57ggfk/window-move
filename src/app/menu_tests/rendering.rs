@@ -86,6 +86,17 @@ fn render_manager_fixtures() {
         .replace("{current}", "1.0");
     draw(&app, narrow, 1., "settings");
     draw(&app, regular, 1., "preferences");
+    for lang in [Language::ZhCn, Language::ZhTw, Language::En] {
+        let mut settings = scenario();
+        settings.language = lang;
+        settings.view.tools = view::tools(lang);
+        settings.settings = Some(view::Section::ForegroundHotKey);
+        settings.system_dark = lang == Language::ZhTw;
+        if settings.system_dark {
+            settings.close_action = crate::settings::CloseAction::Exit;
+        }
+        draw(&settings, regular, 1., &format!("close-action-{lang:?}"));
+    }
     app.settings = None;
     app.status.clear();
     let _ = app.update(Message::TemplateMenuToggle);

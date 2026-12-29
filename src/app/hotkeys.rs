@@ -106,7 +106,7 @@ impl App {
         if self.manager_hwnd == 0 {
             return Task::none();
         }
-        if win32::is_foreground(self.manager_hwnd) {
+        if !self.hidden() && win32::is_foreground(self.manager_hwnd) {
             if toggle {
                 if let Err(error) = win32::minimize_manager(self.manager_hwnd) {
                     self.status = error.to_string();
@@ -114,11 +114,18 @@ impl App {
             }
             return Task::none();
         }
-        if let Err(error) = win32::recall_with_window(self.manager_hwnd) {
-            self.status = format!("唤出失败: {error}");
-            return Task::none();
+        if self.hidden() {
+            // Restore visibility first. Windows may still deny foreground activation.
+            if !win32::set_manager_visible(self.manager_hwnd, true) {
+                return iced::exit();
+            }
+            self.manager_state = super::lifecycle::ManagerState::Visible;
         }
+        let recalled = win32::recall_with_window(self.manager_hwnd);
         self.refresh();
+        if let Err(error) = recalled {
+            self.status = format!("唤出失败: {error}");
+        }
         self.capture_previews()
     }
 

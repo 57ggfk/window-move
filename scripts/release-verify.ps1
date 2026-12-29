@@ -9,6 +9,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot/smoke-window.ps1"
 $proj = Split-Path -Parent $PSScriptRoot
 if (-not $Version) {
   $cargoToml = Get-Content (Join-Path $proj 'Cargo.toml') -Raw
@@ -113,14 +114,7 @@ Write-Host "PASS: list CLI runs (screens/windows enumerated)"
 
 # 3. GUI smoke: default startup, responsive, clean exit
 if ($GuiTest) {
-  $p = Start-Process -FilePath $exe.FullName -PassThru
-  Start-Sleep -Seconds 4
-  $alive = Get-Process -Id $p.Id -ErrorAction SilentlyContinue
-  if (-not $alive) { throw "GUI exited early" }
-  if ($alive.MainWindowTitle -notlike '*Window Move*') { throw "Unexpected window title: $($alive.MainWindowTitle)" }
-  Write-Host "PASS: GUI alive with title '$($alive.MainWindowTitle)'"
-  Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
-  Write-Host "PASS: GUI closed"
+  Invoke-SmokeManager -Exe $exe.FullName -Check { Start-Sleep -Seconds 4 }
 }
 
 # 4. Installer: only on dedicated CI runner, never on user system
@@ -159,13 +153,7 @@ if ($hasSetup -and -not $NoInstall) {
     if ($LASTEXITCODE -ne 0) { throw "Installed EXE list failed: $instList" }
     if ($instList -notmatch 'screens: \d+') { throw "Installed EXE list output missing screens" }
     Write-Host "PASS: installed EXE list runs"
-    $instProc = Start-Process -FilePath $instExe -PassThru
-    Start-Sleep -Seconds 4
-    $instAlive = Get-Process -Id $instProc.Id -ErrorAction SilentlyContinue
-    if (-not $instAlive) { throw "Installed EXE GUI exited early" }
-    if ($instAlive.MainWindowTitle -notlike '*Window Move*') { throw "Installed EXE unexpected title: $($instAlive.MainWindowTitle)" }
-    Write-Host "PASS: installed EXE GUI alive with title '$($instAlive.MainWindowTitle)'"
-    Stop-Process -Id $instProc.Id -Force -ErrorAction SilentlyContinue
+    Invoke-SmokeManager -Exe $instExe -Check { Start-Sleep -Seconds 4 }
     # Uninstall via Inno uninstaller, verify exit code and no residue
     $unins = Get-ChildItem $installDir -Filter 'unins*.exe' | Select-Object -First 1
     if (-not $unins) { throw "Uninstaller not found in $installDir" }

@@ -67,6 +67,60 @@ fn list_app() -> App {
 }
 
 #[test]
+fn early_close_defers_until_ready_but_exit_never_requires_a_tray() {
+    use crate::win32::tray::TrayEvent;
+    let mut app = App::default();
+    assert_eq!(app.update(Message::CloseRequested).units(), 0);
+    let assert_exit = |task| {
+        let stream = iced_runtime::task::into_stream(task).unwrap();
+        let mut actions = iced::futures::executor::block_on_stream(stream);
+        assert!(matches!(actions.next(), Some(iced_runtime::Action::Exit)));
+        assert!(actions.next().is_none());
+    };
+    assert_exit(app.update(Message::ManagerReady(0)));
+    assert_exit(app.update(Message::CloseRequested));
+    assert!(!app.hidden());
+    app.suspend_manager();
+    assert_exit(app.update(Message::Tray(TrayEvent::Exit)));
+}
+
+#[test]
+fn hiding_manager_stops_observation_and_discards_pending_and_late_captures() {
+    use iced::futures::executor::block_on_stream;
+
+    let mut app = list_app();
+    app.manager_hwnd = 123;
+    let pending = app.capture_previews();
+    let generation = app.previews.generation;
+    let subscriptions = app.subscription().units();
+    assert_eq!(pending.units(), 1);
+    app.suspend_manager();
+    assert_eq!(app.subscription().units(), subscriptions - 1);
+    assert!(app.previews.requests.is_empty());
+    let pending = iced_runtime::task::into_stream(pending).unwrap();
+    assert_eq!(block_on_stream(pending).count(), 0);
+    let handle = iced::widget::image::Handle::from_rgba(1, 1, vec![0; 4]);
+    let late = Preview {
+        list: handle.clone(),
+        layout: handle,
+        captured: true,
+    };
+    let _ = app.update(Message::PreviewReady(7, generation, late.clone()));
+    let _ = app.update(Message::DesktopWindowListChanged);
+    let _ = app.update(Message::DesktopScreensChanged(Vec::new()));
+    assert_eq!(app.windows.len(), 1);
+    assert_eq!(app.screens.len(), 2);
+    assert!(app.previews.frames.is_empty());
+    assert_eq!(app.request_previews(Some(7)).units(), 0);
+    assert_eq!(app.previews.generation, generation);
+    app.manager_state = lifecycle::ManagerState::Visible;
+    assert_eq!(app.subscription().units(), subscriptions);
+    assert_eq!(app.capture_previews().units(), 1);
+    let _ = app.update(Message::PreviewReady(7, generation, late));
+    assert!(app.previews.frames.is_empty());
+}
+
+#[test]
 fn list_drag_threshold_scroll_and_cancel_never_move_or_open_menus() {
     let mut app = list_app();
     let _ = app.update(Message::ListDragStart(7, 100.0, 40.0));

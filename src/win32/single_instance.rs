@@ -256,6 +256,18 @@ impl Drop for Bindings {
     }
 }
 
+pub fn set_manager_visible(hwnd: usize, visible: bool) -> bool {
+    if super::windows::window_pid(hwnd) != Some(std::process::id()) {
+        return false;
+    }
+    const SW_HIDE: i32 = 0;
+    const SW_SHOW: i32 = 5;
+    unsafe {
+        ShowWindow(hwnd, if visible { SW_SHOW } else { SW_HIDE });
+        (IsWindowVisible(hwnd) != 0) == visible
+    }
+}
+
 pub fn minimize_manager(hwnd: usize) -> io::Result<()> {
     if super::windows::window_pid(hwnd) != Some(std::process::id()) {
         return Err(io::Error::other("无法定位管理器窗口"));

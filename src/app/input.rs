@@ -5,7 +5,10 @@ use super::{
 use iced::advanced::{
     layout, mouse, overlay, renderer,
     widget::{
-        operation::focusable::{self, Focusable},
+        operation::{
+            focusable::{self, Focusable},
+            Outcome,
+        },
         Id, Operation, Tree,
     },
     Clipboard, Layout, Overlay, Shell, Widget,
@@ -257,6 +260,25 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
                 || ((command.is_some() || enter || escape)
                     && (self.composing || self.menu_invalidated))
             {
+                shell.capture_event();
+                return;
+            }
+            if self.app.settings.is_some()
+                && matches!(key, keyboard::Key::Named(keyboard::key::Named::Tab))
+                && (*modifiers - keyboard::Modifiers::SHIFT).is_empty()
+                && !self.composing
+            {
+                // Apply both iced focus passes before the next key in this batch.
+                let mut focus: Box<dyn Operation> = if modifiers.shift() {
+                    Box::new(focusable::focus_previous())
+                } else {
+                    Box::new(focusable::focus_next())
+                };
+                self.operate(tree, layout, renderer, &mut *focus);
+                if let Outcome::Chain(mut next) = focus.finish() {
+                    self.operate(tree, layout, renderer, &mut *next);
+                }
+                shell.request_redraw();
                 shell.capture_event();
                 return;
             }

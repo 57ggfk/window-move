@@ -6,6 +6,20 @@ use iced::{Size, Task};
 
 impl App {
     pub(super) fn update(&mut self, message: Message) -> Task<Message> {
+        // The previous desktop subscription and the widget tree can still have
+        // queued messages after the manager has been hidden.
+        if self.hidden()
+            && !matches!(
+                message,
+                Message::Tray(_)
+                    | Message::GlobalHotKey(_)
+                    | Message::SystemThemeChanged(_)
+                    | Message::UpdateChecked(_)
+                    | Message::DisplayScale(_)
+            )
+        {
+            return Task::none();
+        }
         if matches!(
             message,
             Message::Blur
@@ -92,7 +106,8 @@ impl App {
             Message::ListDragEnd => self.list_drag_end(),
             Message::ListDropTarget(screen) => return self.list_drop_target(screen),
             Message::GlobalHotKey(event) => return self.global_hotkey(event),
-            Message::ManagerReady(hwnd) => self.manager_hwnd = hwnd,
+            Message::CloseRequested => return self.close_manager(),
+            Message::ManagerReady(hwnd) => return self.manager_ready(hwnd),
             Message::SystemThemeChanged(SystemThemeMessage::Changed) => {
                 if self.theme_mode == crate::settings::ThemeMode::System {
                     self.system_dark = crate::win32::system_uses_dark();
@@ -232,6 +247,7 @@ impl App {
                     self.status = "语言设置已保存".into();
                 }
             }
+            Message::CloseActionSelected(action) => self.set_close_action(action),
             Message::ToggleStartup => {
                 self.menu.cancel();
                 let enabled = self.startup_mode == crate::settings::StartupMode::Manual;
@@ -270,7 +286,10 @@ impl App {
             Message::Tray(event) => return self.tray_event(event),
             Message::RestoreDefaults => {
                 self.menu.cancel();
-                let defaults = Settings::default();
+                let defaults = Settings {
+                    tray_hint_shown: self.tray_hint_shown,
+                    ..Settings::default()
+                };
                 if let Err(error) =
                     self.hotkeys
                         .replace(defaults.toggle, defaults.move_foreground, || {
@@ -283,6 +302,7 @@ impl App {
                 }
                 self.hotkey_errors = Default::default();
                 self.startup_mode = defaults.startup;
+                self.close_action = defaults.close_action;
                 self.hotkey_setting = defaults
                     .toggle
                     .map_or_else(|| "off".into(), |key| key.to_storage());
@@ -415,6 +435,7 @@ impl App {
                     }
                     return startup;
                 }
+                return self.manager_ready(0);
             }
             Message::DesktopScreensChanged(screens) => {
                 if self.screens != screens {
@@ -499,13 +520,15 @@ impl App {
         match event {
             TrayEvent::Show => self.show_manager(false),
             TrayEvent::CheckUpdate => self.request_update_check(),
-            TrayEvent::Exit => {
-                self.menu.cancel();
-                match self.manager_window_id {
-                    Some(id) => iced::window::close(id),
-                    None => Task::none(),
+            TrayEvent::AvailabilityChanged(available) => {
+                self.tray_unavailable = !available;
+                if self.hidden() && !available {
+                    self.show_manager(false)
+                } else {
+                    Task::none()
                 }
             }
+            TrayEvent::Exit => iced::exit(),
         }
     }
 

@@ -106,6 +106,22 @@ impl ThumbnailMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CloseAction {
+    #[default]
+    Tray,
+    Exit,
+}
+
+impl CloseAction {
+    pub fn storage(self) -> &'static str {
+        match self {
+            Self::Tray => "tray",
+            Self::Exit => "exit",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub toggle: Option<HotKey>,
@@ -113,6 +129,8 @@ pub struct Settings {
     pub theme: ThemeMode,
     pub language: LanguageMode,
     pub startup: StartupMode,
+    pub close_action: CloseAction,
+    pub tray_hint_shown: bool,
     pub exclude_rules: Vec<String>,
     pub privacy_mode: bool,
     pub thumb: ThumbnailMode,
@@ -128,6 +146,8 @@ impl Default for Settings {
             theme: ThemeMode::System,
             language: LanguageMode::System,
             startup: StartupMode::Manual,
+            close_action: CloseAction::default(),
+            tray_hint_shown: false,
             exclude_rules: Vec::new(),
             privacy_mode: false,
             thumb: ThumbnailMode::Large,
@@ -159,6 +179,14 @@ impl Settings {
                 "theme" => settings.theme = ThemeMode::parse(value),
                 "language" => settings.language = LanguageMode::parse(value),
                 "startup" => settings.startup = StartupMode::parse(value),
+                "close_action" => {
+                    settings.close_action = if value.eq_ignore_ascii_case("exit") {
+                        CloseAction::Exit
+                    } else {
+                        CloseAction::Tray
+                    };
+                }
+                "tray_hint_shown" => settings.tray_hint_shown = value.eq_ignore_ascii_case("true"),
                 "exclude_rules" => {
                     settings.exclude_rules = crate::exclusion::parse_rules(value)
                         .into_iter()
@@ -194,13 +222,17 @@ impl Settings {
             move_foreground: self.move_foreground,
         };
         format!(
-            "toggle={}\nmove_foreground={}\ntheme={}\nlanguage={}\nstartup={}\nexclude_rules={}\nprivacy_mode={}\nthumb_mode={}\nlayout_direction={}\n",
+            "toggle={}\nmove_foreground={}\ntheme={}\nlanguage={}\nstartup={}\n\
+             close_action={}\ntray_hint_shown={}\nexclude_rules={}\nprivacy_mode={}\n\
+             thumb_mode={}\nlayout_direction={}\n",
             hotkeys.to_storage(),
             self.move_foreground
                 .map_or_else(|| "off".into(), HotKey::to_storage),
             self.theme.storage(),
             self.language.storage(),
             self.startup.storage(),
+            self.close_action.storage(),
+            self.tray_hint_shown,
             self.exclude_rules.join(";"),
             self.privacy_mode,
             self.thumb.storage(),
@@ -266,6 +298,23 @@ pub fn validate(raw: &str, id: i32) -> Option<Option<HotKey>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn close_action_defaults_for_legacy_files_and_round_trips_independently() {
+        for text in ["", "theme=dark\nstartup=auto", "close_action=other"] {
+            let stored = Settings::parse(text).serialize();
+            assert!(stored.contains("close_action=tray\n"), "{stored}");
+            assert!(stored.contains("tray_hint_shown=false\n"));
+        }
+        let saved = Settings::parse(
+            "toggle=off\nstartup=auto\nclose_action= EXIT \ntray_hint_shown=true\n",
+        );
+        assert!(saved.serialize().contains("close_action=exit\n"));
+        assert!(saved.serialize().contains("tray_hint_shown=true\n"));
+        assert_eq!(saved.toggle, None);
+        assert_eq!(saved.startup, StartupMode::Auto);
+        assert_eq!(Settings::parse(&saved.serialize()), saved);
+    }
 
     #[test]
     fn defaults_are_stable_and_round_trip() {

@@ -501,22 +501,62 @@ fn narrow_batch_preview_keeps_confirmation_and_cancellation_visible() {
     }
 }
 
+fn key(key: iced::keyboard::Key, modifiers: iced::keyboard::Modifiers) -> iced::Event {
+    use iced::keyboard;
+    iced::Event::Keyboard(keyboard::Event::KeyPressed {
+        key: key.clone(),
+        modified_key: key,
+        modifiers,
+        repeat: false,
+        text: None,
+        location: keyboard::Location::Standard,
+        physical_key: keyboard::key::Physical::Unidentified(
+            keyboard::key::NativeCode::Unidentified,
+        ),
+    })
+}
+
+#[test]
+fn close_choices_follow_tab_in_the_same_input_batch() {
+    use crate::settings::CloseAction;
+    use iced::keyboard::{key::Named, Key, Modifiers};
+    let mut app = scenario();
+    app.settings = Some(view::Section::ForegroundHotKey);
+    let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.));
+    let mut ui = UserInterface::build(
+        app.view(),
+        Size::new(1080., 760.),
+        Cache::default(),
+        &mut renderer,
+    );
+    let mut select = |modifiers| {
+        let mut messages = Vec::new();
+        let _ = ui.update(
+            &[
+                key(Key::Named(Named::Tab), modifiers),
+                key(Key::Named(Named::Space), Modifiers::empty()),
+            ],
+            mouse::Cursor::Unavailable,
+            &mut renderer,
+            &mut clipboard::Null,
+            &mut messages,
+        );
+        messages.into_iter().find_map(|message| match message {
+            Message::CloseActionSelected(action) => Some(action),
+            _ => None,
+        })
+    };
+    assert_eq!(
+        (0..32).find_map(|_| select(Modifiers::empty())),
+        Some(CloseAction::Tray)
+    );
+    assert_eq!(select(Modifiers::empty()), Some(CloseAction::Exit));
+    assert_eq!(select(Modifiers::SHIFT), Some(CloseAction::Tray));
+}
+
 #[test]
 fn combined_focus_menu_and_ctrl_selection() {
     use iced::keyboard::{self, key::Named, Key, Modifiers};
-    let key = |key: Key, modifiers| {
-        iced::Event::Keyboard(keyboard::Event::KeyPressed {
-            key: key.clone(),
-            modified_key: key,
-            modifiers,
-            repeat: false,
-            text: None,
-            location: keyboard::Location::Standard,
-            physical_key: keyboard::key::Physical::Unidentified(
-                keyboard::key::NativeCode::Unidentified,
-            ),
-        })
-    };
     let mut app = scenario();
     let size = Size::new(1080., 760.);
     let mut cache = Cache::default();

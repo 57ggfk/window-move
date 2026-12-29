@@ -227,6 +227,23 @@ impl App {
             crate::i18n::tr(language, "a11y_side_panel"),
             A11yRole::Group,
         );
+        if self.settings.is_some() {
+            let group = tree.push(
+                Some(side_panel),
+                "window-move:close",
+                self.tr("close_action"),
+                A11yRole::Group,
+            );
+            for (action, label) in self.close_actions() {
+                let node = tree.push(
+                    Some(group),
+                    format!("window-move:close:{}", action.storage()),
+                    label,
+                    A11yRole::RadioButton,
+                );
+                tree.nodes[node].selected = self.close_action == action;
+            }
+        }
         if self.settings.is_none() && !self.offscreen_panel && self.template_target().is_some() {
             for (index, _screen) in self.screens.iter().enumerate() {
                 tree.push(
@@ -394,6 +411,31 @@ mod tests {
             2
         );
         assert_eq!(tree.find("window-move:window:202"), Some(9));
+    }
+
+    #[test]
+    fn settings_expose_localized_close_choices_and_current_selection() {
+        let mut app = App::default();
+        assert!(app.accessibility_tree().find("window-move:close").is_none());
+        app.settings = Some(crate::app::view::Section::ForegroundHotKey);
+        for (language, label) in [
+            (Language::ZhCn, "关闭窗口时"),
+            (Language::ZhTw, "關閉視窗時"),
+            (Language::En, "When closing the window"),
+        ] {
+            app.language = language;
+            let tree = app.accessibility_tree();
+            let group = &tree.nodes[tree.find("window-move:close").unwrap()];
+            assert_eq!(group.name, label);
+            assert_eq!(group.children.len(), 2);
+            for (id, selected) in [("tray", true), ("exit", false)] {
+                let key = format!("window-move:close:{id}");
+                let node = &tree.nodes[tree.find(&key).unwrap()];
+                assert_eq!(node.role, A11yRole::RadioButton);
+                assert_eq!(node.selected, selected);
+                assert!(node.focusable && node.enabled);
+            }
+        }
     }
 
     #[test]

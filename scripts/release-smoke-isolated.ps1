@@ -24,33 +24,16 @@ try {
   Write-Host 'PASS: list (screens/windows enumerated)'
 
   Write-Host '=== 2. default GUI launch + responsive + exit ==='
-  $p = Start-Process -FilePath $exe -PassThru
-  try {
-    $handle = Wait-SmokeWindow $p $managerTitle
-    $alive = Get-Process -Id $p.Id -ErrorAction SilentlyContinue
-    if (-not $alive) { throw 'GUI exited early' }
-    Write-Host "PASS: default GUI alive with title=$managerTitle"
-    Close-SmokeWindow $p $handle $managerTitle
-    if (-not $p.WaitForExit(2000)) { throw 'default GUI did not close on WM_CLOSE' }
-    if ($p.ExitCode -ne 0) { throw "default GUI exited nonzero: $($p.ExitCode)" }
-    Write-Host 'PASS: default GUI closed cleanly (exit=0)'
-  } finally {
-    if (Get-Process -Id $p.Id -ErrorAction SilentlyContinue) { $p.Kill() }
-  }
+  Invoke-SmokeManager -Exe $exe
 
   Write-Host '=== 3. layout GUI launch + exit ==='
-  $p2 = Start-Process -FilePath $exe -ArgumentList 'layout' -PassThru
-  try {
-    $handle2 = Wait-SmokeWindow $p2 $managerTitle
-    $alive2 = Get-Process -Id $p2.Id -ErrorAction SilentlyContinue
-    if (-not $alive2) { throw 'layout GUI exited early' }
-    Write-Host 'PASS: layout GUI alive'
-    Close-SmokeWindow $p2 $handle2 $managerTitle
-    if (-not $p2.WaitForExit(2000)) { throw 'layout GUI did not close on WM_CLOSE' }
-    if ($p2.ExitCode -ne 0) { throw "layout GUI exited nonzero: $($p2.ExitCode)" }
-    Write-Host 'PASS: layout GUI closed cleanly (exit=0)'
-  } finally {
-    if (Get-Process -Id $p2.Id -ErrorAction SilentlyContinue) { $p2.Kill() }
+  Invoke-SmokeManager -Exe $exe -Layout
+
+  if ([SmokeWindow]::FindWindowW('Shell_TrayWnd', $null) -ne [IntPtr]::Zero) {
+    Write-Host '=== 4. default close + tray Open + tray Exit ==='
+    Invoke-SmokeManager -Exe $exe -CloseToTray
+  } else {
+    Write-Host 'SKIP: this desktop has no system tray'
   }
 
   Write-Host '=== SMOKE ISOLATED OK ==='

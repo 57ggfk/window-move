@@ -4,6 +4,7 @@ mod commands;
 mod drag;
 mod hotkeys;
 mod input;
+mod lifecycle;
 mod list;
 mod menu;
 mod multi_select;
@@ -90,6 +91,7 @@ enum Message {
     ListDragEnd,
     ListDropTarget(crate::model::ScreenTarget),
     GlobalHotKey(HotKeyEvent),
+    CloseRequested,
     ManagerReady(usize),
     SystemThemeChanged(SystemThemeMessage),
     ThemeModeSelected(crate::settings::ThemeMode),
@@ -103,6 +105,7 @@ enum Message {
     TogglePrivacyMode,
     LanguageSelected(crate::settings::LanguageMode),
     ToggleStartup,
+    CloseActionSelected(crate::settings::CloseAction),
     CheckUpdate,
     UpdateChecked(crate::update_check::UpdateOutcome),
     Tray(crate::win32::tray::TrayEvent),
@@ -169,6 +172,7 @@ struct App {
     manager_window_id: Option<iced::window::Id>,
     previews: PreviewCache,
     manager_hwnd: usize,
+    manager_state: lifecycle::ManagerState,
     hotkeys: crate::win32::Bindings,
     hotkey_errors: [String; 2],
     hotkey_setting: String,
@@ -179,6 +183,9 @@ struct App {
     language_mode: crate::settings::LanguageMode,
     language: crate::i18n::Language,
     startup_mode: crate::settings::StartupMode,
+    close_action: crate::settings::CloseAction,
+    tray_unavailable: bool,
+    tray_hint_shown: bool,
     update_checking: bool,
     theme_mode: crate::settings::ThemeMode,
     system_dark: bool,
@@ -201,6 +208,8 @@ impl App {
             exclusion_input: settings.exclude_rules.join(";"),
             exclude_rules: parse_rules(&settings.exclude_rules.join(";")),
             privacy_mode: settings.privacy_mode,
+            close_action: settings.close_action,
+            tray_hint_shown: settings.tray_hint_shown,
             language_mode: settings.language,
             language: crate::i18n::Language::resolve(
                 settings.language,
@@ -297,7 +306,9 @@ pub(crate) fn run(
         },
         |app: &mut App, message: Message| {
             let task = app.update(message);
-            crate::win32::a11y::publish(app.accessibility_tree());
+            if !app.hidden() {
+                crate::win32::a11y::publish(app.accessibility_tree());
+            }
             task
         },
         App::view,
@@ -305,11 +316,23 @@ pub(crate) fn run(
     .theme(|app: &App| app.palette().iced_theme())
     .window(iced::window::Settings {
         min_size: Some(Size::new(480.0, 320.0)),
+        exit_on_close_request: false,
         ..Default::default()
     })
     .centered()
-    .subscription(|app| {
+    .subscription(App::subscription)
+    .window_size(iced::Size::new(1080.0, 760.0))
+    .title("window-move · Window Move")
+    .level(iced::window::Level::AlwaysOnTop)
+    .run()
+}
+
+impl App {
+    fn subscription(&self) -> iced::Subscription<Message> {
         let display = iced::event::listen_with(|event, _, _| match event {
+            iced::Event::Window(iced::window::Event::CloseRequested) => {
+                Some(Message::CloseRequested)
+            }
             iced::Event::Window(iced::window::Event::Rescaled(scale)) => {
                 Some(Message::DisplayScale(scale))
             }
@@ -317,7 +340,7 @@ pub(crate) fn run(
         });
         iced::Subscription::batch([
             display,
-            if app.manager_hwnd == 0 {
+            if self.manager_hwnd == 0 {
                 iced::Subscription::none()
             } else {
                 iced::Subscription::batch([
@@ -327,14 +350,14 @@ pub(crate) fn run(
             },
             system_theme::subscription().map(Message::SystemThemeChanged),
             crate::update_check::subscription().map(Message::UpdateChecked),
-            iced::Subscription::run_with(
-                tracking::WatchDesktop::new(app.exclude_rules.clone()),
-                tracking::WatchDesktop::run,
-            ),
+            if self.hidden() {
+                iced::Subscription::none()
+            } else {
+                iced::Subscription::run_with(
+                    tracking::WatchDesktop::new(self.exclude_rules.clone()),
+                    tracking::WatchDesktop::run,
+                )
+            },
         ])
-    })
-    .window_size(iced::Size::new(1080.0, 760.0))
-    .title("window-move · Window Move")
-    .level(iced::window::Level::AlwaysOnTop)
-    .run()
+    }
 }

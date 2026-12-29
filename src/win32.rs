@@ -38,7 +38,7 @@ pub(crate) use screens::cursor_position;
 pub(crate) use screens::enumerate_screens;
 pub(crate) use single_instance::{
     foreground_window_target, is_foreground, minimize_manager, notify_existing, recall_with_window,
-    Bindings, GlobalHotKey,
+    set_manager_visible, Bindings, GlobalHotKey,
 };
 pub(crate) use single_instance::{hotkey_subscription, set_system_theme_sender};
 pub(crate) use templates::apply_template;
