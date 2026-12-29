@@ -4,6 +4,16 @@ use std::ffi::c_void;
 pub(super) type HMONITOR = *mut c_void;
 pub(super) type HDC = *mut c_void;
 
+#[link(name = "dwmapi")]
+extern "system" {
+    pub(super) fn DwmGetWindowAttribute(
+        hwnd: HWND,
+        attribute: u32,
+        value: *mut c_void,
+        size: u32,
+    ) -> i32;
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct RawRect {
