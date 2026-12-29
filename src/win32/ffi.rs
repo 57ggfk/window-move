@@ -105,10 +105,15 @@ extern "system" {
         instance: usize,
         param: *mut c_void,
     ) -> HWND;
-    pub(super) fn FindWindowW(class_name: *const u16, window_name: *const u16) -> HWND;
+    pub(super) fn FindWindowExW(
+        parent: HWND,
+        after: HWND,
+        class_name: *const u16,
+        window_name: *const u16,
+    ) -> HWND;
     pub(super) fn DestroyWindow(hwnd: HWND) -> i32;
     pub(super) fn DefWindowProcW(hwnd: HWND, message: u32, wparam: usize, lparam: isize) -> isize;
-    pub(super) fn RegisterHotKey(hwnd: HWND, id: i32, modifiers: u32, vk: u16) -> i32;
+    pub(super) fn RegisterHotKey(hwnd: HWND, id: i32, modifiers: u32, vk: u32) -> i32;
     pub(super) fn UnregisterHotKey(hwnd: HWND, id: i32) -> i32;
     pub(super) fn GetWindowLongPtrW(hwnd: HWND, index: i32) -> isize;
     pub(super) fn SetForegroundWindow(hwnd: HWND) -> i32;
@@ -292,7 +297,6 @@ extern "system" {
         initial_owner: i32,
         name: *const u16,
     ) -> *mut c_void;
-    pub(super) fn ReleaseMutex(mutex: *mut c_void) -> i32;
     pub(super) fn GetProcAddress(module: usize, name: *const std::ffi::c_char) -> *const c_void;
     pub(super) fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
     pub(super) fn CloseHandle(handle: *mut c_void) -> i32;

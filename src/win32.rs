@@ -34,12 +34,11 @@ pub(crate) use manager_icon::set_manager_icons;
 pub(crate) use placement::{capture_position, restore_position, WindowPosition};
 pub(crate) use screens::cursor_position;
 pub(crate) use screens::enumerate_screens;
-pub(crate) use single_instance::set_system_theme_sender;
 pub(crate) use single_instance::{
-    foreground_window, foreground_window_target, is_foreground, is_manager_window, is_valid_window,
-    manager_hwnd, notify_existing, recall_with_window, register_global_hotkey,
-    register_saved_hotkey, set_foreground, GlobalHotKey,
+    foreground_window_target, is_foreground, minimize_manager, notify_existing, recall_with_window,
+    Bindings, GlobalHotKey,
 };
+pub(crate) use single_instance::{hotkey_subscription, set_system_theme_sender};
 pub(crate) use templates::apply_template;
 pub(crate) use theme::system_uses_dark;
 pub(crate) use tray::{set_language as set_tray_language, subscription as tray_subscription};
@@ -47,6 +46,32 @@ pub(crate) use update_feed::fetch_latest_tag;
 pub(crate) use windows::{
     enumerate_windows, enumerate_windows_excluding, is_current, window_placement,
 };
+
+// Native windows can receive messages before iced starts polling. Keep the
+// queue alive across UI updates and subscription restarts.
+struct NativeEvents<T> {
+    sender: iced::futures::channel::mpsc::UnboundedSender<T>,
+    receiver: std::sync::Mutex<iced::futures::channel::mpsc::UnboundedReceiver<T>>,
+}
+
+impl<T> NativeEvents<T> {
+    fn new() -> Self {
+        let (sender, receiver) = iced::futures::channel::mpsc::unbounded();
+        Self {
+            sender,
+            receiver: std::sync::Mutex::new(receiver),
+        }
+    }
+
+    fn send(&self, event: T) {
+        let _ = self.sender.unbounded_send(event);
+    }
+
+    fn stream(&'static self) -> impl iced::futures::Stream<Item = T> {
+        use iced::futures::StreamExt;
+        iced::futures::stream::poll_fn(move |cx| self.receiver.lock().unwrap().poll_next_unpin(cx))
+    }
+}
 
 pub(crate) fn attach_parent_console() {
     const ATTACH_PARENT_PROCESS: u32 = u32::MAX;

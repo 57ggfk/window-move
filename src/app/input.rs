@@ -1,22 +1,27 @@
-use super::{shortcuts, App, Message, ViewMode, WindowMenu};
+use super::{
+    shortcuts::{self, Shortcut},
+    App, Message, ViewMode,
+};
 use iced::advanced::{
     layout, mouse, overlay, renderer,
-    widget::{operation::focusable::Focusable, Id, Operation, Tree},
+    widget::{
+        operation::focusable::{self, Focusable},
+        Id, Operation, Tree,
+    },
     Clipboard, Layout, Overlay, Shell, Widget,
 };
 use iced::{keyboard, Event, Point, Renderer, Theme, Vector};
 use iced::{Element, Length, Rectangle, Size};
-use iced_cube::context_menu;
+use iced_cube::{context_menu, dropdown_menu};
 
 impl App {
     pub(super) fn route_input<'a>(&'a self, content: Element<'a, Message>) -> Element<'a, Message> {
         Element::new(InputLayer {
             content,
-            menu: &self.menu,
+            app: self,
+            blurred: self.blurred,
             composing: self.composing,
             menu_invalidated: false,
-            layout: self.view.mode() == ViewMode::Layout,
-            list_drag: self.drag.as_ref().is_some_and(|drag| drag.list),
         })
     }
 }
@@ -25,25 +30,68 @@ impl App {
 // Route menu keys here so earlier scroll notifications precede the command.
 struct InputLayer<'a> {
     content: Element<'a, Message>,
-    menu: &'a WindowMenu,
+    app: &'a App,
+    blurred: bool,
     composing: bool,
     menu_invalidated: bool,
-    layout: bool,
-    list_drag: bool,
 }
 
 #[derive(Default)]
-struct SearchFocus(bool);
+enum EditorFocus {
+    #[default]
+    None,
+    Search,
+    Settings,
+}
 
-impl Operation for SearchFocus {
+impl Operation for EditorFocus {
     fn focusable(&mut self, id: Option<&Id>, _: Rectangle, state: &mut dyn Focusable) {
-        if id == Some(&Id::new(shortcuts::SEARCH)) {
-            self.0 = state.is_focused();
+        if state.is_focused() {
+            *self = if id == Some(&Id::new(shortcuts::SEARCH)) {
+                Self::Search
+            } else {
+                Self::Settings
+            };
         }
     }
 
     fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
         operate(self);
+    }
+}
+
+impl InputLayer<'_> {
+    fn menu_open(&self) -> bool {
+        self.app.menu.state.is_open() || self.app.template_menu.state.is_open()
+    }
+
+    fn can_focus_search(&self) -> bool {
+        self.app.drag.is_none() && self.app.multi_select.preview.is_none()
+    }
+
+    fn can_focus_results(&self) -> bool {
+        self.can_focus_search()
+            && self.app.view.mode() == ViewMode::List
+            && self
+                .app
+                .windows
+                .iter()
+                .any(|win| crate::search::window_matches_query(win, &self.app.query))
+    }
+
+    fn menu_key(&self, press: &iced_cube::keys::Event) -> Option<Message> {
+        let menu = &self.app.menu;
+        if let Some(&target) = menu.state.target() {
+            return menu
+                .state
+                .key_event(&context_menu::default_keymap(), press, target)
+                .map(|event| Message::Menu(menu.generation, event));
+        }
+        let templates = &self.app.template_menu;
+        templates
+            .state
+            .key_event(&dropdown_menu::default_keymap(), press)
+            .map(|event| Message::TemplateMenu(templates.generation, event))
     }
 }
 
@@ -132,17 +180,34 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
-        // Subscription messages are delivered after widget dispatch. Track
-        // changes here too, before the next key reaches a menu or TextInput.
+        // Publish state changes before the next widget message, including a
+        // mouse press in this same iced batch. A subscription would run later.
+        match event {
+            Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+                shell.publish(Message::ControlPressed(modifiers.control()));
+            }
+            Event::Window(iced::window::Event::Unfocused) => {
+                self.blurred = true;
+                self.composing = false;
+                self.menu_invalidated = true;
+                shell.publish(Message::Blur);
+            }
+            Event::Window(iced::window::Event::Focused) => {
+                self.blurred = false;
+                if !self.menu_open() {
+                    self.menu_invalidated = false;
+                }
+                shell.publish(Message::Focus);
+            }
+            _ => {}
+        }
         if let Some(active) = shortcuts::composition(event) {
             self.composing = active;
-            // Even a subsequent Closed cannot revive the old generation.
             self.menu_invalidated |= active;
+            shell.publish(Message::Composing(active));
         }
-        if matches!(event, Event::Window(iced::window::Event::Unfocused)) {
-            self.menu_invalidated = true;
-        }
-        if self.layout
+        if self.menu_open()
+            && self.app.view.mode() == ViewMode::Layout
             && matches!(
                 event,
                 Event::Window(iced::window::Event::Resized(_) | iced::window::Event::Rescaled(_))
@@ -150,6 +215,7 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
         {
             self.menu_invalidated = true;
         }
+        let mut command = None;
         if let Event::Keyboard(keyboard::Event::KeyPressed {
             key,
             modifiers,
@@ -157,43 +223,62 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
             ..
         }) = event
         {
-            if self.menu.state.is_open() {
-                if !self.menu_invalidated && !self.composing && !*repeat {
+            if self.menu_open() {
+                if !self.menu_invalidated && !self.blurred && !self.composing && !*repeat {
                     let press = iced_cube::keys::Event {
                         key: key.clone(),
                         modifiers: *modifiers,
                     };
-                    let menu = &self.menu.state;
-                    if let Some(event) = menu.target().and_then(|&target| {
-                        menu.key_event(&context_menu::default_keymap(), &press, target)
-                    }) {
-                        shell.publish(Message::Menu(self.menu.generation, event));
+                    if let Some(message) = self.menu_key(&press) {
+                        shell.publish(message);
                     }
                 }
                 shell.capture_event();
                 return;
             }
-            if matches!(
-                shortcuts::shortcut(key, *modifiers, false, false),
-                Some(shortcuts::Shortcut::UndoMove | shortcuts::Shortcut::MoveToCursor)
-            ) {
-                let mut focus = SearchFocus::default();
-                self.content.as_widget_mut().operate(
-                    &mut tree.children[0],
-                    layout,
-                    renderer,
-                    &mut focus,
-                );
-                if self.composing || self.menu_invalidated || focus.0 {
+            command = shortcuts::shortcut(key, *modifiers, *repeat, false);
+            let enter = matches!(key, keyboard::Key::Named(keyboard::key::Named::Enter));
+            let escape = matches!(key, keyboard::Key::Named(keyboard::key::Named::Escape));
+            if self.blurred
+                || ((enter || escape) && *repeat)
+                || ((command.is_some() || enter || escape)
+                    && (self.composing || self.menu_invalidated))
+            {
+                shell.capture_event();
+                return;
+            }
+            if command == Some(Shortcut::Find) {
+                // Focus synchronously so the next character in this batch is
+                // delivered to the search editor, not the previous control.
+                if self.can_focus_search() {
+                    self.operate(
+                        tree,
+                        layout,
+                        renderer,
+                        &mut focusable::focus(shortcuts::SEARCH.into()),
+                    );
+                    shell.request_redraw();
+                }
+                shell.capture_event();
+                return;
+            }
+            if command.is_some() {
+                let mut editor = EditorFocus::default();
+                self.operate(tree, layout, renderer, &mut editor);
+                if !matches!(editor, EditorFocus::None)
+                    && matches!(command, Some(Shortcut::UndoMove | Shortcut::MoveToCursor))
+                {
                     shell.capture_event();
                     return;
                 }
-            }
-            // TextInput normally drops focus on Escape. During preedit it
-            // belongs to the candidate UI and must leave the editor intact.
-            if self.composing && matches!(key, keyboard::Key::Named(keyboard::key::Named::Escape)) {
-                shell.capture_event();
-                return;
+                if matches!(editor, EditorFocus::Settings) {
+                    command = None;
+                } else if matches!(editor, EditorFocus::Search)
+                    && matches!(command, Some(Shortcut::Next | Shortcut::Previous))
+                    && self.can_focus_results()
+                {
+                    self.operate(tree, layout, renderer, &mut focusable::unfocus());
+                }
             }
         }
         self.content.as_widget_mut().update(
@@ -206,6 +291,12 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
             shell,
             viewport,
         );
+        if let Some(key) = command {
+            if !shell.is_event_captured() || key == Shortcut::Escape {
+                shell.publish(Message::Shortcut(key));
+                shell.capture_event();
+            }
+        }
     }
 
     fn overlay<'a>(
@@ -216,6 +307,7 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
         viewport: &Rectangle,
         translation: Vector,
     ) -> Option<overlay::Element<'a, Message, Theme, Renderer>> {
+        let menu_open = self.menu_open();
         let panel = self.content.as_widget_mut().overlay(
             &mut tree.children[0],
             layout,
@@ -223,13 +315,19 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
             viewport,
             translation,
         )?;
-        if self.menu.state.is_open() {
+        if menu_open {
             Some(overlay::Element::new(Box::new(MenuPanel {
                 panel,
-                layout: self.layout,
+                layout: self.app.view.mode() == ViewMode::Layout,
+                template_generation: self
+                    .app
+                    .template_menu
+                    .state
+                    .is_open()
+                    .then_some(self.app.template_menu.generation),
                 invalidated: self.composing || self.menu_invalidated,
             })))
-        } else if self.list_drag {
+        } else if self.app.drag.as_ref().is_some_and(|drag| drag.list) {
             Some(overlay::Element::new(Box::new(ListDragLayer {
                 panel,
                 cursor: None,
@@ -330,6 +428,7 @@ struct MenuPanel<'a> {
     panel: overlay::Element<'a, Message, Theme, Renderer>,
     layout: bool,
     invalidated: bool,
+    template_generation: Option<u64>,
 }
 
 impl Overlay<Message, Theme, Renderer> for MenuPanel<'_> {
@@ -371,6 +470,15 @@ impl Overlay<Message, Theme, Renderer> for MenuPanel<'_> {
         shell: &mut Shell<'_, Message>,
     ) {
         if matches!(event, Event::Keyboard(keyboard::Event::KeyPressed { .. })) {
+            return;
+        }
+        if let (Some(generation), Event::Mouse(mouse::Event::WheelScrolled { .. })) =
+            (self.template_generation, event)
+        {
+            shell.publish(Message::TemplateMenu(
+                generation,
+                dropdown_menu::Event::Close,
+            ));
             return;
         }
         if self.layout {

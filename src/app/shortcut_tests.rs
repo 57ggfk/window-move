@@ -130,29 +130,19 @@ fn reveal_variable_height_rows_minimally() {
 fn ime_session_spans_empty_preedit_and_commit() {
     use iced::advanced::input_method::Event as Ime;
     let mut app = sample();
-    let id = iced::window::Id::unique();
     for event in [
         Ime::Opened,
         Ime::Preedit("拼".into(), None),
         Ime::Preedit(String::new(), None),
         Ime::Commit("拼".into()),
     ] {
-        if let Some(msg) = shortcuts::listen(
-            iced::Event::InputMethod(event),
-            iced::event::Status::Ignored,
-            id,
-        ) {
-            let _ = app.update(msg);
+        if let Some(active) = shortcuts::composition(&iced::Event::InputMethod(event)) {
+            let _ = app.update(Message::Composing(active));
         }
         assert!(app.composing);
     }
-    let msg = shortcuts::listen(
-        iced::Event::InputMethod(Ime::Closed),
-        iced::event::Status::Ignored,
-        id,
-    )
-    .unwrap();
-    let _ = app.update(msg);
+    let active = shortcuts::composition(&iced::Event::InputMethod(Ime::Closed)).unwrap();
+    let _ = app.update(Message::Composing(active));
     assert!(!app.composing);
 }
 
@@ -260,17 +250,89 @@ fn search_consumes_enter_and_passes_arrows_to_navigation() {
             &mut shell,
             &root.bounds(),
         );
-        let command = shortcuts::listen(event, shell.event_status(), iced::window::Id::unique());
-        assert_eq!(
-            command.map(|msg| match msg {
-                Message::Shortcut(key) => key,
-                _ => panic!("unexpected message"),
-            }),
-            expected
-        );
+        let command = messages.iter().find_map(|msg| match msg {
+            Message::Shortcut(key) => Some(*key),
+            _ => None,
+        });
+        assert_eq!(command, expected);
         if pressed == Key::Named(Named::Enter) && expected.is_none() {
             assert!(matches!(messages.as_slice(), [Message::SearchSubmitted]));
         }
+    }
+}
+
+#[test]
+fn shortcut_settings_editor_keeps_focus_and_blocks_window_shortcuts() {
+    use iced::advanced::{
+        clipboard,
+        layout::Limits,
+        mouse,
+        widget::{operation::focusable, Tree},
+        Layout, Shell,
+    };
+    use iced::keyboard::{self, key};
+    let mut app = sample();
+    app.settings = Some(view::Section::ForegroundHotKey);
+    let renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.));
+    let mut view = app.view();
+    let mut tree = Tree::new(view.as_widget());
+    let root = view.as_widget_mut().layout(
+        &mut tree,
+        &renderer,
+        &Limits::new(Size::ZERO, Size::new(1080., 760.)),
+    );
+    let layout = Layout::new(&root);
+    for id in ["toggle-binding", "foreground-binding", "exclusion-rules"] {
+        view.as_widget_mut().operate(
+            &mut tree,
+            layout,
+            &renderer,
+            &mut focusable::focus(id.into()),
+        );
+        let mut messages = Vec::new();
+        for (pressed, modifiers, repeat) in [
+            (Key::Character("z".into()), Modifiers::CTRL, false),
+            (
+                Key::Character("m".into()),
+                Modifiers::CTRL | Modifiers::SHIFT,
+                false,
+            ),
+            (Key::Named(Named::ArrowDown), Modifiers::empty(), false),
+            (Key::Named(Named::Enter), Modifiers::empty(), true),
+            (Key::Named(Named::Enter), Modifiers::empty(), false),
+            (Key::Named(Named::Escape), Modifiers::empty(), false),
+        ] {
+            let event = iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                key: pressed.clone(),
+                modified_key: pressed,
+                physical_key: key::Physical::Unidentified(key::NativeCode::Unidentified),
+                location: keyboard::Location::Standard,
+                modifiers,
+                text: None,
+                repeat,
+            });
+            view.as_widget_mut().update(
+                &mut tree,
+                &event,
+                layout,
+                mouse::Cursor::Unavailable,
+                &renderer,
+                &mut clipboard::Null,
+                &mut Shell::new(&mut messages),
+                &root.bounds(),
+            );
+        }
+        assert!(
+            matches!(
+                messages.as_slice(),
+                [
+                    Message::SaveHotKey
+                        | Message::SaveForegroundHotKey
+                        | Message::SaveExclusionRules
+                ]
+            ),
+            "{id} {messages:?}"
+        );
     }
 }
 

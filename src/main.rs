@@ -35,9 +35,6 @@ fn main() -> iced::Result {
         eprintln!("{status}");
         return Ok(());
     }
-    if let Err(error) = win32::register_saved_hotkey(&toggle) {
-        eprintln!("全局快捷键注册失败: {error}");
-    }
     let settings = settings::load();
     let language = i18n::Language::resolve(settings.language, win32::user_default_ui_language());
     let tray = match win32::tray::Tray::create(language) {

@@ -119,6 +119,7 @@ impl App {
     pub(super) fn refresh(&mut self) {
         drop(self.drag_end());
         self.menu.cancel();
+        self.template_menu.cancel();
         let selected = self.selected_window().map(WindowInfo::target);
         match win32::enumerate_screens() {
             Ok(screens) => {

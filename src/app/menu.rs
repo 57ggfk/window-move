@@ -98,6 +98,7 @@ impl TemplateMenu {
     }
 
     pub(super) fn toggle(&mut self, entries: Vec<dropdown_menu::Entry<TemplateMenuItem>>) {
+        self.generation += 1;
         self.state = dropdown_menu::State::new(entries);
         let _ = self.state.update(dropdown_menu::Event::Toggle);
     }
@@ -243,7 +244,8 @@ impl App {
                     self.status = self.tr("target_stale").into();
                     return Task::none();
                 };
-                self.selected = Some(target.hwnd);
+                self.template_menu.cancel();
+                self.select_window(target.hwnd, false);
                 self.menu.opened_at = index;
                 self.status.clear();
                 self.menu.generation += 1;

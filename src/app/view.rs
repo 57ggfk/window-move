@@ -37,14 +37,16 @@ impl App {
             None => self.side_panel(),
         };
         let content: Element<'_, Message> = row![main, side].spacing(8).width(Length::Fill).into();
-        let status = if self.status.is_empty() {
+        let status = if !self.status.is_empty() {
+            text(&self.status)
+        } else if self.hotkey_errors.iter().any(|error| !error.is_empty()) {
+            text(self.hotkey_errors.join(" ").trim().to_owned())
+        } else {
             text(
                 self.tr("screen_status")
                     .replacen("{}", &self.screens.len().to_string(), 1)
                     .replacen("{}", &self.windows.len().to_string(), 1),
             )
-        } else {
-            text(&self.status)
         };
         let undo = button(self.tr("undo")).on_press_maybe(
             (self.last_move.is_some() && self.drag.is_none() && !self.menu.state.is_open())
@@ -281,14 +283,17 @@ impl App {
 
     fn settings_panel(&self) -> Element<'_, Message> {
         let binding = text_input("如 ctrl+alt+space 或 off", &self.hotkey_setting)
+            .id("toggle-binding")
             .on_input(Message::HotKeyInput)
             .on_submit(Message::SaveHotKey)
             .padding(4);
         let foreground = text_input("如 ctrl+alt+m 或 off", &self.foreground_hotkey_setting)
+            .id("foreground-binding")
             .on_input(Message::ForegroundHotKeyInput)
             .on_submit(Message::SaveForegroundHotKey)
             .padding(4);
         let exclusion = text_input("program:notepad.exe; title:secret", &self.exclusion_input)
+            .id("exclusion-rules")
             .on_input(Message::ExclusionInput)
             .on_submit(Message::SaveExclusionRules)
             .padding(4);

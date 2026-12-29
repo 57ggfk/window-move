@@ -21,6 +21,36 @@ fn saved_screen_tracks_reordering_and_rejects_disconnection_or_changes() {
 
 #[test]
 #[ignore = "requires a private Windows desktop with disposable fixtures"]
+fn desktop_tray_and_repeat_launch_restore_the_manager_only() {
+    let (mut app, [manager, other]) = desktop_list();
+    app.manager_window_id = Some(iced::window::Id::unique());
+    app.manager_hwnd = manager;
+    let before = win32::window_placement(manager).unwrap();
+    let untouched = win32::window_placement(other);
+    for event in [
+        Message::Tray(win32::tray::TrayEvent::Show),
+        Message::GlobalHotKey(HotKeyEvent::Show),
+    ] {
+        win32::minimize_manager(manager).unwrap();
+        assert_eq!(
+            win32::window_placement(manager).unwrap().state,
+            WindowState::Minimized
+        );
+        let _ = app.update(event.clone());
+        let restored = win32::window_placement(manager).unwrap();
+        assert_eq!(restored.state, WindowState::Normal);
+        assert_eq!(restored.rect.width(), before.rect.width());
+        assert_eq!(restored.rect.height(), before.rect.height());
+        let _ = app.update(event);
+        assert_eq!(win32::window_placement(manager), Some(restored));
+        assert_eq!(win32::window_placement(other), untouched);
+    }
+    destroy_fixture(other);
+    destroy_fixture(manager);
+}
+
+#[test]
+#[ignore = "requires a private Windows desktop with disposable fixtures"]
 fn desktop_undo_restores_native_position_and_state() {
     let (mut app, [first, second]) = desktop_list();
     let target = app.windows[1].target();

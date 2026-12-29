@@ -1,6 +1,6 @@
 use super::*;
-use iced::advanced::{input_method::Event as Ime, subscription, widget::operation::Outcome};
-use iced::futures::{executor::block_on, stream, StreamExt};
+use iced::advanced::{input_method::Event as Ime, widget::operation::Outcome};
+use iced::futures::{executor::block_on, StreamExt};
 use iced::keyboard::{self, key::Named, Key, Modifiers};
 use iced::Event;
 use iced_runtime::{user_interface::Cache, Action, UserInterface};
@@ -27,8 +27,167 @@ fn find() -> Event {
     press(Key::Character("f".into()), Modifiers::CTRL, None)
 }
 
+#[test]
+fn shortcut_ctrl_and_click_in_one_batch_extend_then_reduce_the_selection() {
+    let mut app = sample();
+    app.select_window(22, false);
+    let mut view = View::default();
+    let click = [
+        Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::CTRL)),
+        Event::Mouse(ButtonPressed(Button::Left)),
+        Event::Mouse(mouse::Event::ButtonReleased(Button::Left)),
+        Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::empty())),
+    ];
+    let messages = view.send(&mut app, &click);
+    assert_eq!(app.selected_handles(), [11, 22], "{messages:?}");
+    assert!(!app.control_pressed);
+    view.send(&mut app, &click);
+    assert_eq!(app.selected_handles(), [22]);
+    assert_eq!(app.selected, Some(22));
+}
+
+#[test]
+fn shortcut_template_escape_does_not_clear_the_query() {
+    let mut app = sample();
+    app.query = "Fixture".into();
+    app.select_window(11, false);
+    let _ = app.update(Message::TemplateMenuToggle);
+    assert!(app.template_menu.state.is_open());
+    let mut view = View::default();
+    view.send(&mut app, &[named(Named::Escape)]);
+    assert!(!app.template_menu.state.is_open());
+    assert_eq!(app.query, "Fixture");
+}
+
+#[test]
+fn shortcut_template_scroll_and_blur_retire_the_highlight() {
+    for event in [
+        wheel(-88.),
+        Event::Window(iced::window::Event::Unfocused),
+        Event::InputMethod(Ime::Opened),
+    ] {
+        let mut app = long_list();
+        app.select_window(11, false);
+        let _ = app.update(Message::TemplateMenuToggle);
+        let mut view = View::default();
+        view.send(&mut app, &[named(Named::ArrowDown)]);
+        assert!(app.template_menu.state.highlighted().is_some());
+        let messages = view.send(&mut app, &[event, named(Named::Enter)]);
+        assert!(app.status.is_empty(), "{messages:?}");
+        assert_eq!(app.selected, Some(11));
+        assert!(!app.template_menu.state.is_open());
+    }
+}
+
+#[test]
+fn shortcut_find_then_down_then_enter_in_one_batch_activates_only_the_result() {
+    let mut app = sample();
+    let mut view = View::default();
+    let messages = view.send(
+        &mut app,
+        &[find(), named(Named::ArrowDown), named(Named::Enter)],
+    );
+    let commands: Vec<_> = messages
+        .iter()
+        .filter_map(|msg| match msg {
+            Message::Shortcut(key) => Some(*key),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        commands,
+        [shortcuts::Shortcut::Next, shortcuts::Shortcut::Activate]
+    );
+    assert!(app.status.contains("失效"), "{messages:?}");
+}
+
+#[test]
+fn shortcut_repeat_and_ime_do_not_run_an_extra_command() {
+    let mut app = sample();
+    let mut view = View::default();
+    let mut repeat = named(Named::ArrowDown);
+    if let Event::Keyboard(keyboard::Event::KeyPressed { repeat, .. }) = &mut repeat {
+        *repeat = true;
+    }
+    let messages = view.send(&mut app, &[named(Named::ArrowDown), repeat.clone(), repeat]);
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|msg| matches!(msg, Message::Shortcut(_)))
+            .count(),
+        1
+    );
+    assert_eq!(app.selected, Some(11));
+    let messages = view.send(
+        &mut app,
+        &[
+            Event::InputMethod(Ime::Opened),
+            Event::InputMethod(Ime::Preedit("选".into(), None)),
+            named(Named::ArrowDown),
+            named(Named::Enter),
+            Event::InputMethod(Ime::Closed),
+            named(Named::Enter),
+        ],
+    );
+    assert!(!messages
+        .iter()
+        .any(|msg| matches!(msg, Message::Shortcut(_))));
+    assert_eq!(app.selected, Some(11));
+}
+
+#[test]
+fn shortcut_focus_loss_before_enter_cannot_activate_after_refocus() {
+    let mut app = sample();
+    app.select_window(11, false);
+    let messages = View::default().send(
+        &mut app,
+        &[
+            Event::Window(iced::window::Event::Unfocused),
+            named(Named::Enter),
+            Event::Window(iced::window::Event::Focused),
+        ],
+    );
+    assert_eq!(app.selected, Some(11), "{messages:?}");
+    assert!(app.status.is_empty());
+    assert!(!app.blurred);
+}
+
+#[test]
+fn shortcut_find_accepts_the_first_character_in_the_same_batch_in_both_views() {
+    for mode in [ViewMode::List, ViewMode::Layout] {
+        let mut app = sample();
+        app.view.group.update(toggle_group::Event::Toggle(mode));
+        let mut view = View::default();
+        let messages = view.send(
+            &mut app,
+            &[
+                find(),
+                press(Key::Character("x".into()), Modifiers::empty(), Some("x")),
+                named(Named::Enter),
+            ],
+        );
+        assert_eq!(app.query, "x", "{mode:?} {messages:?}");
+        assert!(!messages
+            .iter()
+            .any(|m| matches!(m, Message::Shortcut(shortcuts::Shortcut::Activate))));
+    }
+}
+
+#[test]
+fn shortcut_batch_selection_blocks_single_window_commands_until_navigation() {
+    let mut app = sample();
+    app.select_window(11, false);
+    app.select_window(22, true);
+    let mut view = View::default();
+    view.send(&mut app, &[named(Named::Enter)]);
+    assert_eq!(app.selected_handles(), [11, 22]);
+    view.send(&mut app, &[named(Named::ArrowUp)]);
+    assert_eq!(app.selected, Some(11));
+    assert_eq!(app.selected_handles(), [11]);
+}
+
 // Keep the real focus, scroll and overlay state across updates. iced processes
-// the entire overlay batch before the base widgets, then broadcasts statuses.
+// the entire overlay batch before the base widgets.
 #[derive(Default)]
 struct View {
     cache: Cache,
@@ -46,7 +205,7 @@ impl View {
         );
         let mut messages = Vec::new();
         let x = if app.menu.state.is_open() { 80. } else { 150. };
-        let (_, statuses) = ui.update(
+        let _ = ui.update(
             events,
             mouse::Cursor::Available(Point::new(x, 190.)),
             &mut renderer,
@@ -54,20 +213,6 @@ impl View {
             &mut messages,
         );
         self.cache = ui.into_cache();
-        let window = iced::window::Id::unique();
-        let input = events
-            .to_vec()
-            .into_iter()
-            .zip(statuses)
-            .map(move |(event, status)| subscription::Event::Interaction {
-                window,
-                event,
-                status,
-            });
-        let keys = shortcuts::subscription(app.menu.state.is_open());
-        let recipe = subscription::into_recipes(keys).pop().unwrap();
-        let output = recipe.stream(Box::pin(stream::iter(input)));
-        messages.extend(block_on(output.collect::<Vec<_>>()));
         for message in messages.iter().cloned() {
             let task = match message {
                 Message::Shortcut(key) => app.handle_shortcut(key, true),

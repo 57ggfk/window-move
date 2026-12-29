@@ -47,7 +47,7 @@ fn desktop_batch_move_waits_for_confirmation_and_undoes_every_window() {
         before[2],
         "an unselected window is never touched"
     );
-    let _ = app.update(Message::UndoMove);
+    let _ = app.handle_shortcut(shortcuts::Shortcut::UndoMove, true);
     for (hwnd, placement) in handles.iter().zip(&before) {
         assert_eq!(
             win32::window_placement(*hwnd).unwrap(),
