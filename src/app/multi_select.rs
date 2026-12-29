@@ -80,6 +80,7 @@ impl App {
         if !rows.contains(&hwnd) {
             return iced::Task::none();
         }
+        self.sync_range_from_selection();
         if !shift {
             self.multi_select.range.reset(hwnd, control);
             self.multi_select.selected = self.multi_select.range.selected.clone();
@@ -91,12 +92,18 @@ impl App {
             self.status.clear();
             return iced::Task::none();
         }
-        self.sync_range_from_selection();
-        let anchor = self.range_anchor().unwrap_or(hwnd);
-        let contracted = self.multi_select.range.contract(&rows, anchor, hwnd, control);
-        if contracted.is_none() {
-            self.multi_select.range.set_range(&rows, anchor, hwnd, control);
-        }
+        let anchor = self
+            .range_anchor()
+            .or_else(|| self.selected.filter(|handle| rows.contains(handle)))
+            .or_else(|| {
+                rows.iter()
+                    .copied()
+                    .find(|handle| self.multi_select.selected.is_selected(*handle))
+            })
+            .unwrap_or(hwnd);
+        self.multi_select
+            .range
+            .set_range(&rows, anchor, hwnd, control);
         self.multi_select.selected = self.multi_select.range.selected.clone();
         self.selected = Some(hwnd);
         self.status.clear();
@@ -112,18 +119,39 @@ impl App {
         self.template_menu.cancel();
         self.multi_select.preview = None;
         self.sync_range_from_selection();
-        if self.range_anchor().is_none() {
-            let fallback = self
-                .selected
-                .filter(|hwnd| rows.contains(hwnd))
-                .unwrap_or(rows[0]);
-            self.multi_select.range.anchor = Some(fallback);
-            self.multi_select.range.endpoint = Some(fallback);
-            self.multi_select.range.selected = self.multi_select.selected.clone();
-            self.multi_select.range.additive = false;
-        }
-        let Some(target) = self.multi_select.range.extend(&rows, down, additive) else {
-            return iced::Task::none();
+        self.multi_select.range.drop_stale(&self.windows);
+        self.multi_select.selected = self.multi_select.range.selected.clone();
+        let prior_anchor = self.range_anchor();
+        let fallback_anchor = self
+            .selected
+            .filter(|handle| rows.contains(handle))
+            .or_else(|| {
+                rows.iter()
+                    .copied()
+                    .find(|handle| self.multi_select.selected.is_selected(*handle))
+            })
+            .or_else(|| {
+                self.multi_select
+                    .range
+                    .endpoint
+                    .filter(|handle| rows.contains(handle))
+            });
+        let target = if let Some(anchor) = prior_anchor.or(fallback_anchor) {
+            if prior_anchor.is_none() {
+                self.multi_select.range.anchor = Some(anchor);
+                self.multi_select.range.endpoint = Some(anchor);
+            }
+            let Some(target) = self.multi_select.range.extend(&rows, down, additive) else {
+                return iced::Task::none();
+            };
+            target
+        } else {
+            let fallback = if down { rows[0] } else { rows[rows.len() - 1] };
+            self.multi_select.range.reset(fallback, false);
+            self.multi_select.selected = self.multi_select.range.selected.clone();
+            self.selected = Some(fallback);
+            self.status.clear();
+            return shortcuts::Reveal::new(fallback).into_task();
         };
         self.multi_select.selected = self.multi_select.range.selected.clone();
         self.selected = Some(target);
@@ -135,10 +163,7 @@ impl App {
     pub(super) fn select_window(&mut self, hwnd: usize, extended: bool) {
         self.template_menu.cancel();
         self.multi_select.preview = None;
-        let rows = self.visible_rows();
-        if !rows.contains(&hwnd) {
-            return;
-        }
+        self.sync_range_from_selection();
         self.multi_select.range.reset(hwnd, extended);
         self.multi_select.selected = self.multi_select.range.selected.clone();
         self.selected = if self.multi_select.selected.is_selected(hwnd) {
@@ -356,17 +381,26 @@ impl App {
 
     pub(super) fn on_query_changed(&mut self) {
         let rows = self.visible_rows();
-        self.multi_select.range.anchor = self
+        let anchor_visible = self
             .multi_select
             .range
             .anchor
-            .filter(|anchor| rows.contains(anchor));
-        self.multi_select.range.endpoint = self
+            .is_some_and(|anchor| rows.contains(&anchor));
+        let endpoint_visible = self
             .multi_select
             .range
             .endpoint
-            .filter(|endpoint| rows.contains(endpoint));
-        self.multi_select.range.additive = false;
+            .is_some_and(|endpoint| rows.contains(&endpoint));
+        if !anchor_visible {
+            self.multi_select.range.anchor = None;
+        }
+        if !endpoint_visible {
+            self.multi_select.range.endpoint = None;
+        }
+        if !anchor_visible || !endpoint_visible {
+            self.multi_select.range.additive = false;
+            self.multi_select.range.base = MultiSelect::default();
+        }
     }
 }
 

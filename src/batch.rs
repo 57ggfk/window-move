@@ -13,8 +13,6 @@ pub const MAX_BATCH_WINDOWS: usize = 12;
 pub enum BatchSelection {
     Single,
     Toggle,
-    Range,
-    AddRange,
 }
 
 /// Selected window handles. A single selection is the set with one handle.
@@ -35,7 +33,6 @@ impl MultiSelect {
                     self.handles.remove(&hwnd);
                 }
             }
-            BatchSelection::Range | BatchSelection::AddRange => {}
         }
     }
 

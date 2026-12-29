@@ -31,6 +31,7 @@ impl App {
                 | Message::Refresh
                 | Message::DragEnd
                 | Message::ListDragEnd
+                | Message::ListRangeSelect(..)
                 | Message::ListDropTarget(_)
                 | Message::LayoutScroll(_)
                 | Message::StripScroll(..)

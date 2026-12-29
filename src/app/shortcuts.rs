@@ -53,10 +53,14 @@ pub(super) fn shortcut(
         {
             Some(Shortcut::MoveToCursor)
         }
-        (Key::Named(Named::ArrowUp), m) if m.contains(Modifiers::SHIFT) => {
+        (Key::Named(Named::ArrowUp), m)
+            if m == Modifiers::SHIFT || m == Modifiers::CTRL | Modifiers::SHIFT =>
+        {
             Some(Shortcut::ExtendPrevious)
         }
-        (Key::Named(Named::ArrowDown), m) if m.contains(Modifiers::SHIFT) => {
+        (Key::Named(Named::ArrowDown), m)
+            if m == Modifiers::SHIFT || m == Modifiers::CTRL | Modifiers::SHIFT =>
+        {
             Some(Shortcut::ExtendNext)
         }
         (_, m) if !m.is_empty() => None,
