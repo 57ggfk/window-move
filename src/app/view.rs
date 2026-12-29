@@ -456,7 +456,6 @@ impl App {
         let settings = column![
             self.appearance_settings(),
             iced_cube::separator(),
-            self.close_action_choices(),
             text(self.tr("toggle_hotkey")),
             binding,
             action(self.tr("save_hotkey")).on_press(Message::SaveHotKey),
