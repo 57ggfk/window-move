@@ -231,6 +231,13 @@ fn desktop_double_click_restores_activates_and_refreshes_stale_targets() {
                     iced::time::Instant::now(),
                 ))],
             );
+            if let Some(row) = app.layout_strips().first() {
+                // The full manager has an 8 px inset and a 46 px toolbar.
+                return Point::new(
+                    (8 + row.bounds.left + crate::layout::strip::LABEL + 16) as f32,
+                    (54 + row.bounds.top + 19) as f32,
+                );
+            }
             let card = crate::layout::layout_card_rect(&app.windows[0], &app.layout_geo().0);
             Point::new(card.left as f32 + 28., card.top as f32 + 67.)
         };
@@ -263,10 +270,15 @@ fn desktop_double_click_restores_activates_and_refreshes_stale_targets() {
             })
         );
         let point = position(&mut app, &mut cache);
-        click(&mut app, &mut cache, point.x, point.y);
+        let first = click(&mut app, &mut cache, point.x, point.y);
+        assert!(app.last_click.is_some(), "{mode:?} {first:?}");
         destroy_fixture(hwnd);
-        click(&mut app, &mut cache, point.x, point.y);
-        assert_eq!(app.status, app.tr("target_stale"));
+        let second = click(&mut app, &mut cache, point.x, point.y);
+        assert_eq!(
+            app.status,
+            app.tr("target_stale"),
+            "{mode:?} {first:?} {second:?}"
+        );
         assert!(!app.windows.iter().any(|w| w.hwnd == hwnd));
         destroy_fixture(other);
     }

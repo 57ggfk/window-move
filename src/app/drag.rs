@@ -22,6 +22,7 @@ pub(super) struct Drag {
     pressed: Instant,
     pub(super) moved: bool,
     pub(super) list: bool,
+    pub(super) minimized: bool,
     // Last virtual-screen position applied to the real window.
     pub(super) target: Option<(i32, i32)>,
     window: WindowTarget,
@@ -60,7 +61,15 @@ impl App {
         let Some(drag) = self.drag.as_ref() else {
             return Task::none();
         };
-        if self.control_pressed || self.composing || drag.should_move(position.x, position.y) {
+        if self.control_pressed || self.composing {
+            return self.drag_end();
+        }
+        if drag.should_move(position.x, position.y) {
+            if drag.minimized {
+                let target = drag.window;
+                self.drag = None;
+                return self.drop_minimized(target, position);
+            }
             return self.drag_end();
         }
         let click = CardClick {
@@ -113,6 +122,7 @@ impl App {
             pressed: Instant::now(),
             moved: false,
             list: true,
+            minimized: false,
             target: None,
             window,
             before: None,
@@ -146,6 +156,9 @@ impl App {
             return;
         };
         let (window, screen, state, rect) = (win.target(), win.screen, win.state, win.rect);
+        if screen >= self.screens.len() {
+            return;
+        }
         self.status.clear();
         self.select_window(hwnd, self.control_pressed);
         if self.control_pressed {
@@ -163,6 +176,7 @@ impl App {
             pressed: Instant::now(),
             moved: false,
             list: false,
+            minimized: state == WindowState::Minimized,
             target: None,
             window,
             before: None,
@@ -208,6 +222,9 @@ impl App {
             return Task::none();
         }
         drag.moved = true;
+        if drag.minimized {
+            return Task::none();
+        }
         let drag = drag.clone();
         let hwnd = drag.hwnd;
         self.layout_viewport = viewport;

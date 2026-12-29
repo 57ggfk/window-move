@@ -50,7 +50,7 @@ unsafe extern "system" fn paint(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> L
     LRESULT(0)
 }
 
-fn finish(app: &mut App, work: iced::Task<Message>) {
+pub(super) fn finish(app: &mut App, work: iced::Task<Message>) {
     if let Some(stream) = task::into_stream(work) {
         for action in block_on_stream(stream) {
             if let Action::Output(message) = action {
@@ -315,6 +315,8 @@ fn desktop_glass_rechecks_changed_titles_against_current_rules() {
 #[test]
 fn privacy_and_icon_choices_have_three_translations() {
     for key in [
+        "minimized_strip",
+        "minimized_drop",
         "privacy_title",
         "privacy_normal",
         "privacy_glass",

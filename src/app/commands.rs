@@ -59,7 +59,7 @@ impl App {
         }
         let Some(win) = self
             .selected_window()
-            .filter(|w| w.target() == target && win32::is_current(target))
+            .filter(|w| w.target() == target && win32::is_managed(w, &self.exclude_rules))
         else {
             self.selected = None;
             self.multi_select.selected.retains_existing(&[]);
@@ -154,11 +154,15 @@ impl App {
         let Some(previous) = self.last_move.clone() else {
             return Task::none();
         };
-        if previous
-            .entries
-            .iter()
-            .any(|(target, _)| !win32::is_current(*target))
-        {
+        if previous.entries.iter().any(|(target, _)| {
+            if self.exclude_rules.is_empty() {
+                return !win32::is_current(*target);
+            }
+            !self
+                .windows
+                .iter()
+                .any(|win| win.target() == *target && win32::is_managed(win, &self.exclude_rules))
+        }) {
             self.last_move = None;
             self.status = "撤销失败: 目标窗口已失效".into();
             return Task::none();
@@ -214,16 +218,15 @@ impl App {
     }
 
     pub(super) fn activate_card(&mut self, target: WindowTarget) -> Task<Message> {
-        let screen = self
-            .selected_window()
-            .and_then(|win| self.screens.get(win.screen))
-            .cloned();
-        if self.selected_window().map(|win| win.target()) != Some(target) {
+        let Some(win) = self.selected_window().filter(|win| win.target() == target) else {
             return Task::none();
-        }
-        let success = win32::is_current(target)
-            && win32::apply_window_action(target.hwnd, WindowAction::Activate).is_ok();
-        let current = win32::window_placement(target.hwnd).filter(|_| win32::is_current(target));
+        };
+        let screen = self.screens.get(win.screen).cloned();
+        let valid = win32::is_managed(win, &self.exclude_rules);
+        let success =
+            valid && win32::apply_window_action(target.hwnd, WindowAction::Activate).is_ok();
+        let current =
+            win32::window_placement(target.hwnd).filter(|_| valid && win32::is_current(target));
         let (task, label) = if let Some(placement) = current {
             let activated = success
                 && placement.state != WindowState::Minimized
@@ -248,6 +251,12 @@ impl App {
 
     fn perform_action(&mut self, hwnd: usize, action: WindowAction) -> Task<Message> {
         let result = win32::apply_window_action(hwnd, action);
+        let placement = win32::window_placement(hwnd);
+        // Activation can restore an iconic target even when the OS denies focus.
+        let minimized_changed = self.selected_window().is_some_and(|win| {
+            (win.state == WindowState::Minimized)
+                != placement.is_some_and(|p| p.state == WindowState::Minimized)
+        });
         let recapture = result.is_ok()
             && matches!(action, WindowAction::ToggleTopmost | WindowAction::Activate);
         self.status = match result {
@@ -256,8 +265,8 @@ impl App {
                 .tr("action_failed")
                 .replace("{error}", &error.to_string()),
         };
-        if recapture && action == WindowAction::ToggleTopmost {
-            return self.sync_window(hwnd, win32::window_placement(hwnd));
+        if minimized_changed || (recapture && action == WindowAction::ToggleTopmost) {
+            return self.sync_window(hwnd, placement);
         }
         if recapture {
             self.request_previews(Some(hwnd))

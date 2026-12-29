@@ -35,7 +35,7 @@ pub(crate) use capture::{capture_window, window_icon, ICON_SIZE};
 pub(crate) use feedback::{activation_hint, double_click};
 pub(crate) use language::user_default_ui_language;
 pub(crate) use manager_icon::set_manager_icons;
-pub(crate) use placement::{capture_position, restore_position, WindowPosition};
+pub(crate) use placement::{capture_position, move_minimized, restore_position, WindowPosition};
 pub(crate) use screens::cursor_position;
 pub(crate) use screens::enumerate_screens;
 pub(crate) use single_instance::{
@@ -48,7 +48,7 @@ pub(crate) use theme::system_uses_dark;
 pub(crate) use tray::{set_language as set_tray_language, subscription as tray_subscription};
 pub(crate) use update_feed::fetch_latest_tag;
 pub(crate) use windows::{
-    enumerate_windows, enumerate_windows_excluding, is_current, window_placement,
+    enumerate_windows, enumerate_windows_excluding, is_current, is_managed, window_placement,
 };
 
 // Native windows can receive messages before iced starts polling. Keep the

@@ -1,5 +1,5 @@
 use super::*;
-use crate::model::WindowState;
+use crate::model::{WindowPlacement, WindowState};
 
 fn screen(left: i32, top: i32, right: i32, bottom: i32, primary: bool) -> Screen {
     Screen {
@@ -32,6 +32,142 @@ fn win(hwnd: usize, title: &str, screen: usize, left: i32, top: i32, w: i32, h: 
         state: WindowState::Normal,
         topmost: false,
     }
+}
+
+#[test]
+fn invalid_minimized_coordinates_fall_back_to_primary_and_disconnected_layout_is_empty() {
+    let screens = [
+        screen(-32800, -32800, -31000, -31000, false),
+        screen(0, 0, 800, 500, true),
+    ];
+    let placement = WindowPlacement {
+        rect: Rect {
+            left: -32000,
+            top: -32000,
+            right: -31840,
+            bottom: -31972,
+        },
+        monitor: 123,
+        state: WindowState::Minimized,
+        topmost: false,
+    };
+    assert_eq!(placement.screen_index(&screens), 1);
+    assert_eq!(placement.screen_index(&screens[..1]), 0);
+    let mut win = win(42, "Fixture", 1, 0, 0, 800, 500);
+    win.state = WindowState::Minimized;
+    let (geo, scroll, _) = scrolled_layout(
+        &[],
+        std::slice::from_ref(&win),
+        LayoutDirection::Auto,
+        77,
+        400.,
+        500.,
+    );
+    assert!(geo.strips(&[win], &Default::default(), true).is_empty());
+    assert_eq!(scroll, 0);
+}
+
+#[test]
+fn minimized_items_are_never_cards_even_when_selected_or_filling_the_screen() {
+    let screens = [screen(-900, 0, 0, 600, true)];
+    let mut item = win(12, "Editor", 0, -900, 0, 900, 600);
+    item.state = WindowState::Minimized;
+    let windows = [item];
+    let geo = scrolled_layout(&screens, &windows, LayoutDirection::Auto, 0, 640., 480.).0;
+    assert!(layout_draw_order(&windows, "Editor", Some(12)).is_empty());
+    assert_eq!(hit_test(&geo, windows.iter(), 80., 80.), None);
+}
+
+#[test]
+fn strip_geometry_keeps_empty_targets_stable_and_converts_negative_drops() {
+    let screens = [
+        screen(0, 0, 1200, 800, true),
+        screen(-1200, -100, 0, 700, false),
+    ];
+    let mut item = win(7, "Editor", 0, 100, 100, 500, 400);
+    item.state = WindowState::Minimized;
+    let windows = [item];
+    let (geo, _, _) = scrolled_layout(&screens, &windows, LayoutDirection::Auto, 0, 1240., 600.);
+    let rows = geo.strips(&windows, &Default::default(), false);
+    assert_eq!(rows.len(), 1);
+    let targets = geo.strips(&windows, &Default::default(), true);
+    assert_eq!(rows[0].bounds, targets[0].bounds);
+    assert_eq!(targets[1].bounds.bottom, geo.screen_rects[1].bottom);
+    let drop = |x, y| geo.minimized_drop(&targets, 0, x, y);
+    assert_eq!(
+        drop(40., 50.),
+        Some(strip::DropTarget {
+            screen: 1,
+            point: Some((-1160, -40))
+        })
+    );
+    assert_eq!(
+        drop(40., 410.),
+        Some(strip::DropTarget {
+            screen: 1,
+            point: None
+        })
+    );
+    assert!(drop(800., rows[0].bounds.top as f32 + 5.).is_none());
+    assert!(drop(2., 50.).is_none());
+    assert_eq!(
+        WindowPlacement {
+            rect: screens[1].rect,
+            monitor: 123,
+            state: WindowState::Minimized,
+            topmost: false
+        }
+        .screen_index(&screens),
+        1
+    );
+}
+
+#[test]
+fn portrait_reserves_occupied_rows_only_and_clamps_scroll_after_collapse() {
+    let screens = [
+        screen(0, 0, 800, 500, true),
+        screen(800, 0, 1600, 500, false),
+    ];
+    let mut windows = Vec::new();
+    for hwnd in 0..10 {
+        let mut item = win(hwnd, "Editor", 0, 10, 10, 100, 100);
+        item.state = WindowState::Minimized;
+        windows.push(item);
+    }
+    let layout = |items: &[WindowInfo], scroll| {
+        scrolled_layout(
+            &screens,
+            items,
+            LayoutDirection::Portrait,
+            scroll,
+            236.,
+            180.,
+        )
+    };
+    let (geo, _, limit) = layout(&windows, 0);
+    let offsets = [(0, 50)].into_iter().collect();
+    let rows = geo.strips(&windows, &offsets, false);
+    let row = &rows[0];
+    assert!(row.bounds.bottom <= geo.screen_rects[1].top);
+    assert_eq!(row.visible(), &[9]);
+    assert_eq!(row.overflow, 9);
+    assert_eq!(
+        row.hit(row.bounds.left + strip::LABEL, row.bounds.top + 5),
+        Some(9)
+    );
+    assert_eq!(
+        row.hit(row.bounds.left + strip::LABEL - 1, row.bounds.top + 5),
+        None
+    );
+    assert_eq!(row.hit(row.bounds.right - 1, row.bounds.top + 5), None);
+    let (collapsed, scroll, max) = layout(&[], limit);
+    assert_eq!(scroll, max);
+    assert!(max < limit);
+    assert_eq!(
+        collapsed.screen_rects[0].bottom,
+        collapsed.screen_rects[1].top
+    );
+    assert!(collapsed.strips(&[], &offsets, false).is_empty());
 }
 
 #[test]
@@ -175,7 +311,8 @@ fn hit_order_prefers_selection_and_excludes_right_and_bottom_edges() {
         win(1, "selected", 0, 10, 10, 100, 80),
         win(2, "match", 0, 10, 10, 100, 80),
     ];
-    let (geometry, _, _) = scrolled_layout(&screens, LayoutDirection::Auto, 0, 540.0, 340.0);
+    let (geometry, _, _) =
+        scrolled_layout(&screens, &windows, LayoutDirection::Auto, 0, 540.0, 340.0);
     let hit = |selected, left, top| {
         let ordered = layout_draw_order(&windows, "match", selected);
         hit_test(&geometry, ordered.into_iter(), left, top)
@@ -189,8 +326,16 @@ fn hit_order_prefers_selection_and_excludes_right_and_bottom_edges() {
 #[test]
 fn scrolling_clamps_before_projecting_to_negative_screen_coordinates() {
     let screens = [screen(-500, -200, 0, 300, true)];
-    let project =
-        |scroll| scrolled_layout(&screens, LayoutDirection::Portrait, scroll, 540.0, 320.0);
+    let project = |scroll| {
+        scrolled_layout(
+            &screens,
+            &[],
+            LayoutDirection::Portrait,
+            scroll,
+            540.0,
+            320.0,
+        )
+    };
     let (top, scroll, limit) = project(-20);
     assert_eq!((scroll, limit), (0, 200));
     assert_eq!(top.screen_point(0, 20.0, 20.0), (-500, -200));
