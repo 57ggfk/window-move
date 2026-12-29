@@ -143,3 +143,19 @@ fn arrange_shortcuts_do_not_run_while_a_preview_is_pending() {
     assert_eq!(app.windows, before);
     assert!(app.arrange_preview.is_some());
 }
+
+#[test]
+fn shift_range_selection_cancels_arrange_preview_and_selects_range() {
+    let mut app = sample();
+    let rect = app.windows[0].rect;
+    add_window(&mut app, 33, 0, rect);
+    app.select_window(11, false);
+    let _ = app.update(Message::ArrangeCurrentPreview(LayoutTemplate::Cascade));
+    assert!(app.arrange_preview.is_some());
+    let _ = app.update(Message::ListRangeSelect(33, true, false));
+    assert!(app.arrange_preview.is_none());
+    assert_eq!(app.selected_handles(), [11, 22, 33]);
+    let _ = app.update(Message::ArrangeSelectedPreview(LayoutTemplate::Cascade));
+    let preview = app.arrange_preview.as_ref().expect("preview");
+    assert_eq!(preview.participants.len(), 3);
+}

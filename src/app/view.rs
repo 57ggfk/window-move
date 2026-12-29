@@ -917,7 +917,10 @@ impl App {
                 );
                 let card = iced::widget::mouse_area(card)
                     .interaction(iced::mouse::Interaction::Pointer)
-                    .on_press(Message::HiddenPress(entry.hwnd, self.control_pressed))
+                    .on_press(Message::HiddenPress(
+                        entry.hwnd,
+                        self.control_pressed || self.shift_pressed,
+                    ))
                     .on_double_click(Message::HiddenDoubleClick(entry.hwnd));
                 content = content.push(card);
                 content = content.push(

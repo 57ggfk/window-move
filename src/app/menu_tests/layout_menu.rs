@@ -132,6 +132,33 @@ fn shortcut_ctrl_click_uses_the_modifier_at_the_layout_press() {
 }
 
 #[test]
+fn shortcut_shift_click_uses_the_modifier_at_the_layout_press() {
+    let mut app = layout();
+    let mut cache = Cache::default();
+    app.windows[1].rect.left = 400;
+    let point = pointer(&app, 1, 8., 8.);
+    app.select_window(11, false);
+    send(
+        &mut app,
+        &mut cache,
+        point,
+        &[
+            iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(
+                iced::keyboard::Modifiers::SHIFT,
+            )),
+            press(Button::Left),
+            iced::Event::Mouse(mouse::Event::ButtonReleased(Button::Left)),
+            iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(
+                iced::keyboard::Modifiers::empty(),
+            )),
+        ],
+    );
+    assert_eq!(app.selected_handles(), [11, 22]);
+    assert!(!app.shift_pressed);
+    assert!(app.drag.is_none());
+}
+
+#[test]
 fn right_click_opens_front_card_and_blank_closes_it() {
     let mut app = layout();
     let mut cache = Cache::default();

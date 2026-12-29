@@ -62,13 +62,20 @@ impl Drag {
 impl App {
     pub(super) fn card_released(&mut self, position: iced::Point) -> Task<Message> {
         let previous = self.last_click.take();
-        let Some(drag) = self.drag.as_ref() else {
+        let Some(drag) = self.drag.clone() else {
             return Task::none();
         };
         if self.control_pressed || self.composing {
             return self.drag_end();
         }
-        if drag.should_move(position.x, position.y) {
+        let moved = drag.should_move(position.x, position.y);
+        if !moved && drag.list && self.is_batch_selection() {
+            let hwnd = drag.window.hwnd;
+            if self.multi_select.selected.is_selected(hwnd) {
+                self.select_window(hwnd, false);
+            }
+        }
+        if moved {
             if drag.minimized {
                 let target = drag.window;
                 self.drag = None;
@@ -114,9 +121,17 @@ impl App {
             return;
         };
         self.menu.cancel();
-        self.select_window(hwnd, self.control_pressed);
         if self.control_pressed {
+            self.select_window(hwnd, true);
             return;
+        }
+        if self.is_batch_selection() && self.multi_select.selected.is_selected(hwnd) {
+            self.template_menu.cancel();
+            self.multi_select.preview = None;
+            self.selected = Some(hwnd);
+            self.status.clear();
+        } else {
+            self.select_window(hwnd, false);
         }
         self.drag = Some(Drag {
             hwnd,
@@ -225,8 +240,9 @@ impl App {
             return;
         }
         self.status.clear();
-        self.select_window(hwnd, self.control_pressed);
-        if self.control_pressed {
+        let extended = self.control_pressed || self.shift_pressed;
+        self.select_window(hwnd, extended);
+        if extended {
             return;
         }
         self.layout_viewport = viewport;

@@ -5,6 +5,7 @@ use iced::advanced::renderer::{Headless, Style};
 use iced_runtime::{user_interface::Cache, UserInterface};
 
 mod drag_panel;
+mod range_select;
 
 fn scenario() -> App {
     let mut app = sample();

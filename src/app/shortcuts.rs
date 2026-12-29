@@ -22,6 +22,8 @@ pub(super) enum Shortcut {
     Find,
     Previous,
     Next,
+    ExtendPrevious,
+    ExtendNext,
     Activate,
     Escape,
     MoveToCursor,
@@ -50,6 +52,16 @@ pub(super) fn shortcut(
             if m == Modifiers::CTRL | Modifiers::SHIFT && c.eq_ignore_ascii_case("m") =>
         {
             Some(Shortcut::MoveToCursor)
+        }
+        (Key::Named(Named::ArrowUp), m)
+            if m == Modifiers::SHIFT || m == Modifiers::CTRL | Modifiers::SHIFT =>
+        {
+            Some(Shortcut::ExtendPrevious)
+        }
+        (Key::Named(Named::ArrowDown), m)
+            if m == Modifiers::SHIFT || m == Modifiers::CTRL | Modifiers::SHIFT =>
+        {
+            Some(Shortcut::ExtendNext)
         }
         (_, m) if !m.is_empty() => None,
         (Key::Named(Named::ArrowUp), _) => Some(Shortcut::Previous),
@@ -114,6 +126,11 @@ impl App {
             }
             Shortcut::Next | Shortcut::Previous if self.view.mode() == ViewMode::List => {
                 self.navigate(key == Shortcut::Next)
+            }
+            Shortcut::ExtendNext | Shortcut::ExtendPrevious
+                if self.view.mode() == ViewMode::List =>
+            {
+                self.extend_selection(key == Shortcut::ExtendNext, self.control_pressed)
             }
             Shortcut::Activate => {
                 let Some(target) = self.visible_target() else {
@@ -183,6 +200,10 @@ impl Reveal {
             viewport: None,
             offset: None,
         }
+    }
+
+    pub(super) fn into_task<T: Send + 'static>(self) -> Task<T> {
+        widget::operate(self)
     }
 
     pub(super) fn sidebar_focus() -> Self {

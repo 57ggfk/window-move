@@ -13,6 +13,8 @@ mod list_drag_tests;
 mod menu;
 mod multi_select;
 mod preview;
+#[cfg(test)]
+mod range_select_tests;
 mod shortcuts;
 mod strip;
 mod system_theme;
@@ -111,6 +113,7 @@ enum Message {
     Refresh,
     Tool(iced_cube::toolbar::Event<view::Tool>),
     ListPress(usize),
+    ListRangeSelect(usize, bool, bool),
     ListDragStart(usize, f32, f32),
     ListDragMove(f32, f32),
     ListDragEnd,
@@ -155,6 +158,7 @@ enum Message {
     Direction(LayoutDirection),
     ThumbnailMode(ThumbnailMode),
     Query(String),
+    ShiftPressed(bool),
     ListScrolled(f32),
     LayoutScroll(i32),
     StripScroll(crate::model::ScreenTarget, i32),
@@ -203,6 +207,7 @@ struct App {
     multi_select: multi_select::BatchState,
     arrange_preview: Option<arrange::ArrangePreview>,
     control_pressed: bool,
+    shift_pressed: bool,
     drag: Option<Drag>,
     list_drag_panel: Option<list_drag::Panel>,
     last_click: Option<drag::CardClick>,
@@ -366,7 +371,8 @@ impl App {
         self.selected = self
             .selected
             .filter(|hwnd| self.windows.iter().any(|win| win.hwnd == *hwnd));
-        self.multi_select.selected.retains_existing(&self.windows);
+        self.multi_select.range.drop_stale(&self.windows);
+        self.multi_select.selected = self.multi_select.range.selected.clone();
         self.multi_select.preview = None;
         self.arrange_preview = None;
         self.last_move = None;

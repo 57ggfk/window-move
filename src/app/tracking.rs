@@ -187,7 +187,7 @@ impl App {
             if self.selected == Some(hwnd) {
                 self.selected = None;
             }
-            self.multi_select.selected.retains_existing(&self.windows);
+            self.refresh_multi_select();
             self.reveal_strip_items();
             if lost_target {
                 self.status = self.tr("target_stale").into();
