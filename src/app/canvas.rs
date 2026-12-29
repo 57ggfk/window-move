@@ -52,6 +52,7 @@ impl App {
 
     pub(super) fn layout_canvas(&self) -> LayoutCanvas {
         LayoutCanvas {
+            language: self.language,
             screens: self.screens.clone(),
             windows: self.windows.clone(),
             selected: self.selected,
@@ -72,6 +73,7 @@ impl App {
 
 #[derive(Clone)]
 pub(super) struct LayoutCanvas {
+    language: crate::i18n::Language,
     screens: Vec<Screen>,
     windows: Vec<WindowInfo>,
     selected: Option<usize>,
@@ -205,12 +207,7 @@ impl canvas::Program<Message> for LayoutCanvas {
         }
         let draw = |frame: &mut canvas::Frame| {
             let palette = self.palette;
-            for s in &self.screens {
-                let idx = self
-                    .screens
-                    .iter()
-                    .position(|x| x.monitor == s.monitor)
-                    .unwrap_or(0);
+            for (idx, s) in self.screens.iter().enumerate() {
                 let rect = geo.screen_rects.get(idx).copied().unwrap_or_default();
                 let size = Size::new(
                     (rect.right - rect.left) as f32,
@@ -231,11 +228,15 @@ impl canvas::Program<Message> for LayoutCanvas {
                 if rect.top < 0 || rect.top as f32 + 20. > bounds.height {
                     continue;
                 }
-                let label = self.screen_label(s);
+                let mut label = crate::i18n::screen_label(self.language, idx, s);
+                let compact = size.width < 240.;
+                if compact {
+                    label = label.replace(" · ", " ");
+                }
                 frame.fill_text(iced::widget::canvas::Text {
                     content: label,
                     position: Point::new(rect.left as f32 + 4.0, rect.top as f32 + 2.0),
-                    size: iced::Pixels(13.0),
+                    size: iced::Pixels(if compact { 12. } else { 13. }),
                     color: palette.screen_label,
                     ..Default::default()
                 });
@@ -347,6 +348,7 @@ impl canvas::Program<Message> for LayoutCanvas {
 
 #[derive(PartialEq)]
 struct CanvasKey {
+    language: crate::i18n::Language,
     width: u32,
     height: u32,
     axis: LayoutAxis,
@@ -373,6 +375,7 @@ pub(super) struct LayoutCanvasState {
 impl LayoutCanvas {
     fn cache_key(&self, bounds: Rectangle, axis: LayoutAxis, scroll: i32) -> CanvasKey {
         CanvasKey {
+            language: self.language,
             width: bounds.width as u32,
             height: bounds.height as u32,
             axis,
@@ -407,21 +410,5 @@ impl LayoutCanvas {
             bounds.height,
         );
         hit_test(&geo, self.draw_order().into_iter(), x, y)
-    }
-
-    fn screen_label(&self, s: &Screen) -> String {
-        let (w, h) = s.resolution();
-        format!(
-            "屏幕{} {}x{} {}%{}",
-            self.screens
-                .iter()
-                .position(|x| x.monitor == s.monitor)
-                .unwrap_or(0)
-                + 1,
-            w,
-            h,
-            s.scale_percent(),
-            if s.primary { "·主" } else { "" }
-        )
     }
 }

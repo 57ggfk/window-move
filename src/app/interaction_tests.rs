@@ -163,6 +163,7 @@ fn list_view_hits_visible_drop_zones_in_both_directions() {
 
 fn layout() -> App {
     App {
+        language: Language::ZhCn,
         view: App::new(&["layout".into()]).view,
         layout_viewport: Size::new(540.0, 300.0),
         layout_scroll: 80,
@@ -486,6 +487,7 @@ fn desktop_drag_fixture() {
     };
     assert_ne!(hwnd, 0);
     let mut app = App {
+        language: Language::ZhCn,
         screens: enumerate_screens().unwrap(),
         view: App::new(&["layout".into()]).view,
         ..App::default()

@@ -304,11 +304,11 @@ pub enum BatchFailureKind {
     Failed,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct BatchFailure {
     pub hwnd: usize,
     pub kind: BatchFailureKind,
-    pub message: String,
+    pub error: std::io::Error,
 }
 
 #[cfg(test)]

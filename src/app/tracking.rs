@@ -133,7 +133,7 @@ impl App {
                 self.status.clear();
             }
             Err(error) => {
-                self.status = format!("枚举失败: {error}");
+                self.status = self.failure("enumeration_failed", &error);
                 self.screens.clear();
                 self.windows.clear();
             }
@@ -163,7 +163,7 @@ impl App {
             }
             self.multi_select.selected.retains_existing(&self.windows);
             if lost_target {
-                self.status = "目标窗口已失效，请重新选择".into();
+                self.status = self.tr("target_stale").into();
             }
             return Task::none();
         };

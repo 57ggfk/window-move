@@ -25,9 +25,10 @@ mod view_tests;
 
 use crate::exclusion::{parse_rules, ExclusionRule};
 use crate::global_hotkey::HotKeyEvent;
+use crate::i18n::{tr, Language};
 use crate::layout::LayoutDirection;
 use crate::model::{is_offscreen, Screen, WindowInfo, WindowPlacement, WindowState, WindowTarget};
-use crate::settings::PrivacyMode;
+use crate::settings::{LanguageMode, PrivacyMode, ThemeMode};
 use crate::templates::UndoBatch;
 use commands::Command;
 use drag::Drag;
@@ -44,24 +45,41 @@ enum ViewMode {
 }
 
 struct ViewSelector {
+    themes: toggle_group::State<ThemeMode>,
     group: toggle_group::State<ViewMode>,
     tools: iced_cube::toolbar::State<view::Tool>,
 }
 
 impl Default for ViewSelector {
     fn default() -> Self {
-        Self {
-            tools: view::tools(crate::i18n::Language::default()),
-            group: toggle_group::State::single([
-                toggle_group::item(ViewMode::List, "列表视图"),
-                toggle_group::item(ViewMode::Layout, "布局视图"),
-            ])
-            .required(true),
-        }
+        Self::new(Language::default(), ViewMode::List, ThemeMode::System)
     }
 }
 
 impl ViewSelector {
+    fn new(language: Language, mode: ViewMode, theme: ThemeMode) -> Self {
+        Self {
+            tools: view::tools(language),
+            group: toggle_group::State::single([
+                toggle_group::item(ViewMode::List, tr(language, "a11y_view_list")),
+                toggle_group::item(ViewMode::Layout, tr(language, "a11y_view_layout")),
+            ])
+            .required(true)
+            .with_selected([mode]),
+            themes: toggle_group::State::single([
+                toggle_group::item(ThemeMode::System, tr(language, "system_default")),
+                toggle_group::item(ThemeMode::Light, tr(language, "light_theme")),
+                toggle_group::item(ThemeMode::Dark, tr(language, "dark_theme")),
+            ])
+            .required(true)
+            .with_selected([theme]),
+        }
+    }
+
+    fn theme(&self) -> ThemeMode {
+        self.themes.selected_one().expect("a theme is required")
+    }
+
     fn mode(&self) -> ViewMode {
         self.group.selected_one().expect("a view is required")
     }
@@ -93,7 +111,7 @@ enum Message {
     GlobalHotKey(HotKeyEvent),
     ManagerReady(usize),
     SystemThemeChanged(SystemThemeMessage),
-    ThemeModeSelected(crate::settings::ThemeMode),
+    ThemeChanged(toggle_group::Event<ThemeMode>),
     HotKeyInput(String),
     ForegroundHotKeyInput(String),
     ExclusionInput(String),
@@ -102,7 +120,7 @@ enum Message {
     SaveExclusionRules,
     ClearExclusionRules,
     PrivacySelected(PrivacyMode),
-    LanguageSelected(crate::settings::LanguageMode),
+    LanguageSelected(LanguageMode),
     ToggleStartup,
     CheckUpdate,
     UpdateChecked(crate::update_check::UpdateOutcome),
@@ -171,17 +189,16 @@ struct App {
     previews: PreviewCache,
     manager_hwnd: usize,
     hotkeys: crate::win32::Bindings,
-    hotkey_errors: [String; 2],
+    hotkey_errors: [Option<(String, std::io::Error)>; 2],
     hotkey_setting: String,
     foreground_hotkey_setting: String,
     exclusion_input: String,
     exclude_rules: Vec<ExclusionRule>,
     privacy_mode: PrivacyMode,
-    language_mode: crate::settings::LanguageMode,
-    language: crate::i18n::Language,
+    language_mode: LanguageMode,
+    language: Language,
     startup_mode: crate::settings::StartupMode,
     update_checking: bool,
-    theme_mode: crate::settings::ThemeMode,
     system_dark: bool,
     settings: Option<view::Section>,
     offscreen_panel: bool,
@@ -202,18 +219,12 @@ impl App {
             exclusion_input: settings.exclude_rules.join(";"),
             exclude_rules: parse_rules(&settings.exclude_rules.join(";")),
             privacy_mode: settings.privacy_mode,
-            language_mode: settings.language,
-            language: crate::i18n::Language::resolve(
-                settings.language,
-                crate::win32::user_default_ui_language(),
-            ),
             startup_mode: if crate::win32::autostart_enabled() {
                 crate::settings::StartupMode::Auto
             } else {
                 crate::settings::StartupMode::Manual
             },
             update_checking: false,
-            theme_mode: settings.theme,
             system_dark: crate::win32::system_uses_dark(),
             thumb: match settings.thumb {
                 crate::settings::ThumbnailMode::Large => ThumbnailMode::Large,
@@ -223,7 +234,7 @@ impl App {
             direction: settings.direction,
             ..Self::default()
         };
-        app.view.tools = view::tools(app.language);
+        app.apply_choices(settings.language, settings.theme);
         if args.iter().any(|arg| arg == "layout") {
             app.view
                 .group
@@ -247,12 +258,26 @@ impl App {
         }
     }
 
+    fn apply_choices(&mut self, mode: LanguageMode, theme: ThemeMode) {
+        self.language_mode = mode;
+        self.language = Language::resolve(mode, crate::win32::user_default_ui_language());
+        self.view = ViewSelector::new(self.language, self.view.mode(), theme);
+        crate::win32::set_tray_language(self.language);
+    }
+
     fn tr(&self, key: &str) -> &'static str {
         crate::i18n::tr(self.language, key)
     }
 
+    fn failure(&self, key: &str, error: &std::io::Error) -> String {
+        self.tr(key).replace(
+            "{error}",
+            &crate::i18n::errors::describe(self.language, error),
+        )
+    }
+
     fn palette(&self) -> crate::theme::ThemePalette {
-        crate::theme::ThemePalette::resolve(self.theme_mode, self.system_dark).1
+        crate::theme::ThemePalette::resolve(self.view.theme(), self.system_dark).1
     }
 
     fn offscreen_candidates(&self) -> Vec<WindowInfo> {
