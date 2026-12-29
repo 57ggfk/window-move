@@ -2,6 +2,7 @@ use std::fmt;
 
 pub const TOGGLE_ID: i32 = 1;
 pub const MOVE_FOREGROUND_ID: i32 = 2;
+pub const HIDE_FOREGROUND_ID: i32 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HotKey {
@@ -182,6 +183,7 @@ fn key_name(vk: u16) -> Option<String> {
 pub struct GlobalHotKeyConfig {
     pub toggle: Option<HotKey>,
     pub move_foreground: Option<HotKey>,
+    pub hide_foreground: Option<HotKey>,
 }
 
 impl Default for GlobalHotKeyConfig {
@@ -189,6 +191,7 @@ impl Default for GlobalHotKeyConfig {
         Self {
             toggle: HotKey::parse("ctrl+alt+space"),
             move_foreground: HotKey::parse("ctrl+alt+m"),
+            hide_foreground: None,
         }
     }
 }

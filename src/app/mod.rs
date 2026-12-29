@@ -2,6 +2,7 @@ pub(crate) mod a11y;
 mod canvas;
 mod commands;
 mod drag;
+mod hidden;
 mod hotkeys;
 mod input;
 mod list;
@@ -40,6 +41,7 @@ use iced::Size;
 use iced_cube::{context_menu, toggle_group};
 use menu::{MenuItem, WindowMenu};
 use preview::{Preview, PreviewCache};
+use std::collections::BTreeSet;
 use system_theme::SystemThemeMessage;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,11 +120,14 @@ enum Message {
     ThemeChanged(toggle_group::Event<ThemeMode>),
     HotKeyInput(String),
     ForegroundHotKeyInput(String),
+    HideForegroundHotKeyInput(String),
     ExclusionInput(String),
     SaveHotKey,
     SaveForegroundHotKey,
+    SaveHideForegroundHotKey,
     SaveExclusionRules,
     ClearExclusionRules,
+    HideSelected,
     PrivacySelected(PrivacyMode),
     LanguageSelected(LanguageMode),
     ToggleStartup,
@@ -133,6 +138,17 @@ enum Message {
     RestoreDefaults,
     SettingsSection(Option<view::Section>),
     ShowOffscreenPanel(bool),
+    ShowHiddenPanel(bool),
+    HiddenPress(usize, bool),
+    HiddenDoubleClick(usize),
+    HiddenRestore(usize, bool),
+    HiddenRestoreSelected,
+    HiddenRestoreAll,
+    HiddenRestoreToScreen(usize, usize),
+    HiddenRestoreSelectedToScreen(usize),
+    HiddenRestoreAllToScreen(usize),
+    UndoHidden,
+    CloseRequested,
     ViewChanged(toggle_group::Event<ViewMode>),
     Direction(LayoutDirection),
     ThumbnailMode(ThumbnailMode),
@@ -198,8 +214,10 @@ struct App {
     manager_hwnd: usize,
     hotkeys: crate::win32::Bindings,
     hotkey_errors: [Option<(String, std::io::Error)>; 2],
+    hide_hotkey_error: Option<(String, std::io::Error)>,
     hotkey_setting: String,
     foreground_hotkey_setting: String,
+    hide_foreground_hotkey_setting: String,
     exclusion_input: String,
     exclude_rules: Vec<ExclusionRule>,
     privacy_mode: PrivacyMode,
@@ -210,6 +228,12 @@ struct App {
     system_dark: bool,
     settings: Option<view::Section>,
     offscreen_panel: bool,
+    hidden_panel: bool,
+    hidden: crate::hidden::HiddenStore,
+    hidden_selected: BTreeSet<usize>,
+    last_hidden: Vec<crate::hidden::HiddenWindow>,
+    hidden_flash: bool,
+    exiting: bool,
 }
 
 impl App {
@@ -224,6 +248,9 @@ impl App {
             foreground_hotkey_setting: settings
                 .move_foreground
                 .map_or_else(|| "off".into(), |key| key.to_storage()),
+            hide_foreground_hotkey_setting: settings
+                .hide_foreground
+                .map_or_else(|| "off".into(), |key| key.to_storage()),
             exclusion_input: settings.exclude_rules.join(";"),
             exclude_rules: parse_rules(&settings.exclude_rules.join(";")),
             privacy_mode: settings.privacy_mode,
@@ -234,6 +261,12 @@ impl App {
             },
             update_checking: false,
             system_dark: crate::win32::system_uses_dark(),
+            hidden: crate::hidden::HiddenStore::load(),
+            hidden_panel: false,
+            hidden_selected: BTreeSet::new(),
+            last_hidden: Vec::new(),
+            hidden_flash: false,
+            exiting: false,
             thumb: match settings.thumb {
                 crate::settings::ThumbnailMode::Large => ThumbnailMode::Large,
                 crate::settings::ThumbnailMode::Small => ThumbnailMode::Small,
@@ -243,6 +276,14 @@ impl App {
             ..Self::default()
         };
         app.apply_choices(settings.language, settings.theme);
+        let crashed = app.hidden.begin_session();
+        if crashed {
+            app.hidden_panel = true;
+            app.status = app
+                .tr("hidden_crash_notice")
+                .replace("{count}", &app.hidden.len().to_string());
+        }
+        app.sync_hidden_tray();
         if args.iter().any(|arg| arg == "layout") {
             app.view
                 .group
@@ -271,6 +312,7 @@ impl App {
         self.language = Language::resolve(mode, crate::win32::user_default_ui_language());
         self.view = ViewSelector::new(self.language, self.view.mode(), theme);
         crate::win32::set_tray_language(self.language);
+        self.sync_hidden_tray();
     }
 
     fn tr(&self, key: &str) -> &'static str {
@@ -341,6 +383,7 @@ pub(crate) fn run(
         ..Default::default()
     })
     .centered()
+    .exit_on_close_request(false)
     .subscription(|app| {
         let display = iced::event::listen_with(|event, _, _| match event {
             iced::Event::Window(iced::window::Event::Rescaled(scale)) => {
@@ -360,6 +403,7 @@ pub(crate) fn run(
             },
             system_theme::subscription().map(Message::SystemThemeChanged),
             crate::update_check::subscription().map(Message::UpdateChecked),
+            iced::window::close_requests().map(|_| Message::CloseRequested),
             iced::Subscription::run_with(
                 tracking::WatchDesktop::new(app.exclude_rules.clone()),
                 tracking::WatchDesktop::run,

@@ -1,5 +1,7 @@
 use super::{App, Message, UndoBatch};
-use crate::global_hotkey::{HotKey, HotKeyEvent, TOGGLE_ID};
+use crate::global_hotkey::{
+    HotKey, HotKeyEvent, HIDE_FOREGROUND_ID, MOVE_FOREGROUND_ID, TOGGLE_ID,
+};
 use crate::i18n::errors;
 use crate::model::WindowTarget;
 use crate::{settings, win32};
@@ -10,15 +12,24 @@ impl App {
         self.hotkeys = win32::Bindings::new(hwnd);
         let toggle = HotKey::parse(&self.hotkey_setting);
         let foreground = HotKey::parse(&self.foreground_hotkey_setting);
+        let hide = HotKey::parse(&self.hide_foreground_hotkey_setting);
         // One busy chord must not disable the other one.
-        if let Err(error) = self.hotkeys.replace(toggle, None, || Ok(())) {
+        if let Err(error) = self.hotkeys.replace(toggle, None, None, || Ok(())) {
             self.hotkey_errors[0] = Some((self.hotkey_setting.clone(), error));
         }
         if let Err(error) = self
             .hotkeys
-            .replace(self.hotkeys.toggle, foreground, || Ok(()))
+            .replace(self.hotkeys.toggle, foreground, None, || Ok(()))
         {
             self.hotkey_errors[1] = Some((self.foreground_hotkey_setting.clone(), error));
+        }
+        if let Err(error) = self.hotkeys.replace(
+            self.hotkeys.toggle,
+            self.hotkeys.move_foreground,
+            hide,
+            || Ok(()),
+        ) {
+            self.hide_hotkey_error = Some((self.hide_foreground_hotkey_setting.clone(), error));
         }
     }
 
@@ -28,25 +39,43 @@ impl App {
             return Task::none();
         };
         let mut current = settings::load();
-        let (toggle, foreground, index) = if id == TOGGLE_ID {
+        let (toggle, foreground, hide, index) = if id == TOGGLE_ID {
             current.toggle = hotkey;
-            (hotkey, self.hotkeys.move_foreground, 0)
-        } else {
+            (
+                hotkey,
+                self.hotkeys.move_foreground,
+                self.hotkeys.hide_foreground,
+                0,
+            )
+        } else if id == MOVE_FOREGROUND_ID {
             current.move_foreground = hotkey;
-            (self.hotkeys.toggle, hotkey, 1)
+            (self.hotkeys.toggle, hotkey, self.hotkeys.hide_foreground, 1)
+        } else {
+            current.hide_foreground = hotkey;
+            (self.hotkeys.toggle, self.hotkeys.move_foreground, hotkey, 2)
         };
-        if current.toggle.is_some() && current.toggle == current.move_foreground {
+        let chords = [
+            current.toggle,
+            current.move_foreground,
+            current.hide_foreground,
+        ];
+        if chords
+            .iter()
+            .any(|key| key.is_some() && chords.iter().filter(|other| other == &key).count() > 1)
+        {
             self.status = format!("{name} {raw} · {}", self.tr("hotkey_unavailable"));
             return Task::none();
         }
         if let Err(error) = self
             .hotkeys
-            .replace(toggle, foreground, || settings::save(&current))
+            .replace(toggle, foreground, hide, || settings::save(&current))
         {
             let active = if id == TOGGLE_ID {
                 self.hotkeys.toggle
-            } else {
+            } else if id == MOVE_FOREGROUND_ID {
                 self.hotkeys.move_foreground
+            } else {
+                self.hotkeys.hide_foreground
             };
             let active = active.map_or_else(|| "off".into(), HotKey::to_storage);
             self.status = self
@@ -58,12 +87,17 @@ impl App {
             return Task::none();
         }
         self.hotkey_errors[index] = None;
+        if id == HIDE_FOREGROUND_ID {
+            self.hide_hotkey_error = None;
+        }
         let value = hotkey.map_or_else(|| "off".into(), HotKey::to_storage);
         self.status = format!("{name} · {value}");
         if id == TOGGLE_ID {
             self.hotkey_setting = value;
-        } else {
+        } else if id == MOVE_FOREGROUND_ID {
             self.foreground_hotkey_setting = value;
+        } else {
+            self.hide_foreground_hotkey_setting = value;
         }
         Task::none()
     }
@@ -84,6 +118,13 @@ impl App {
                 self.status = self
                     .move_foreground_global(foreground, cursor, win32::foreground_window_target)
                     .unwrap_or_else(|error| errors::describe(self.language, &error));
+                Task::none()
+            }
+            HotKeyEvent::Pressed { id, foreground, .. }
+                if Some(id) == self.hotkeys.hide_foreground.map(HotKey::registration_id) =>
+            {
+                self.status =
+                    self.hide_foreground_global(foreground, win32::foreground_window_target);
                 Task::none()
             }
             // Queued before a shortcut was disabled or reassigned.
@@ -143,6 +184,38 @@ impl App {
             .tr("foreground_moved")
             .replace("{screen}", &(index + 1).to_string()))
     }
+
+    pub(super) fn hide_foreground_global(
+        &mut self,
+        target: Option<WindowTarget>,
+        current: impl FnOnce() -> Option<WindowTarget>,
+    ) -> String {
+        let Some(target) = target else {
+            return self.tr("hide_foreground_gone").into();
+        };
+        if target.pid == std::process::id() {
+            return self.tr("hide_foreground_manager").into();
+        }
+        if current() != Some(target) {
+            return self.tr("hide_foreground_changed").into();
+        }
+        match self.hide_targets(&[target]) {
+            Ok(()) => {
+                if let Ok(screens) = win32::enumerate_screens() {
+                    let screen = win32::cursor_position()
+                        .ok()
+                        .and_then(|point| super::commands::screen_at_cursor(&screens, point))
+                        .and_then(|(index, _)| screens.get(index))
+                        .or_else(|| screens.first());
+                    if let Some(screen) = screen {
+                        let _ = win32::activation_hint(screen, &self.status);
+                    }
+                }
+                self.status.clone()
+            }
+            Err(error) => self.failure("hide_failed", &error),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -183,7 +256,7 @@ mod tests {
         let mut rival = win32::Bindings::new(guard.hwnd());
         let space = HotKey::parse("ctrl+alt+space");
         let move_key = HotKey::parse("ctrl+alt+m");
-        rival.replace(space, None, || Ok(())).unwrap();
+        rival.replace(space, None, None, || Ok(())).unwrap();
         let mut app = App::new(&[]);
         app.register_hotkeys(guard.hwnd());
         assert_eq!(app.hotkeys.toggle, None);
@@ -194,7 +267,7 @@ mod tests {
         let _ = app.update(Message::SaveHotKey);
         assert_eq!(app.hotkeys.toggle, space);
         assert!(app.hotkey_errors[0].is_none());
-        for invalid in ["invalid", "ctrl+alt+m"] {
+        for invalid in ["invalid", "ctrl+alt+space", "ctrl+alt+m"] {
             let _ = app.update(Message::HotKeyInput(invalid.into()));
             let _ = app.update(Message::SaveHotKey);
             assert_eq!(settings::load().toggle, space);
@@ -205,6 +278,8 @@ mod tests {
         let _ = app.update(Message::SaveHotKey);
         assert_eq!(app.hotkeys.toggle, HotKey::parse("ctrl+alt+j"));
         assert_eq!(app.hotkeys.move_foreground, move_key);
+        let hide = HotKey::parse("ctrl+alt+j");
+        assert_eq!(app.hotkeys.hide_foreground, hide);
         let _ = app.update(Message::ForegroundHotKeyInput("off".into()));
         let _ = app.update(Message::SaveForegroundHotKey);
         assert!(app.hotkeys.move_foreground.is_none());
@@ -213,6 +288,7 @@ mod tests {
         reopened.register_hotkeys(guard.hwnd());
         assert_eq!(reopened.hotkeys.toggle, HotKey::parse("ctrl+alt+j"));
         assert_eq!(reopened.hotkeys.move_foreground, None);
+        assert_eq!(reopened.hotkeys.hide_foreground, hide);
     }
 
     #[test]

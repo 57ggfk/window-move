@@ -118,6 +118,36 @@ fn render_manager_fixtures() {
     draw(&app, regular, 1., "context");
     draw(&app, narrow, 1., "context-small");
     app.menu.cancel();
+    app.hidden_panel = true;
+    draw(&app, regular, 1., "hidden-panel-empty");
+    for (index, title) in [(1, "Quarterly report"), (2, "Private draft")] {
+        app.hidden
+            .insert(crate::hidden::HiddenWindow::from_capture(
+                0x1000 + index,
+                400 + index as u32,
+                title.into(),
+                "editor.exe".into(),
+                0,
+                1,
+                Rect {
+                    left: 120,
+                    top: 80,
+                    right: 720,
+                    bottom: 520,
+                },
+                crate::hidden::HiddenPlacement::default(),
+                WindowState::Normal,
+                false,
+            ))
+            .unwrap();
+    }
+    app.hidden_selected.insert(0x1001);
+    draw(&app, regular, 1., "hidden-panel");
+    draw(&app, narrow, 1., "hidden-panel-small");
+    app.privacy_mode = PrivacyMode::Hidden;
+    draw(&app, regular, 1., "hidden-panel-private");
+    app.privacy_mode = PrivacyMode::Normal;
+    app.hidden_panel = false;
     app.apply_choices(LanguageMode::TraditionalChinese, ThemeMode::System);
     app.system_dark = true;
     let _ = app.update(Message::ListPress(11));

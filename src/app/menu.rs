@@ -9,6 +9,8 @@ use iced_cube::{context_menu, dropdown_menu};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum MenuItem {
     Screens,
+    Hide,
+    HideSelected,
     Command(Command),
 }
 
@@ -181,7 +183,7 @@ impl WindowMenu {
 }
 
 impl App {
-    fn menu_entries(&self) -> Vec<dropdown_menu::Entry<MenuItem>> {
+    fn menu_entries(&self, batch_hide: bool) -> Vec<dropdown_menu::Entry<MenuItem>> {
         use dropdown_menu::{item, separator, submenu};
         let cursor = crate::win32::cursor_position()
             .ok()
@@ -214,6 +216,22 @@ impl App {
             }
             entries.push(item(MenuItem::Command(command), self.tr(label)).destructive(close));
         }
+        entries.push(separator());
+        if batch_hide {
+            entries.push(
+                item(
+                    MenuItem::HideSelected,
+                    format!(
+                        "{} ({})",
+                        self.tr("hide_selected"),
+                        self.multi_select().count()
+                    ),
+                )
+                .destructive(true),
+            );
+        } else {
+            entries.push(item(MenuItem::Hide, self.tr("hide")).destructive(true));
+        }
         entries
     }
 
@@ -244,11 +262,15 @@ impl App {
                     self.status = self.tr("target_stale").into();
                     return Task::none();
                 };
-                self.select_window(target.hwnd, false);
+                let batch_hide = self.is_batch_selection()
+                    && self.multi_select.selected.is_selected(target.hwnd);
+                if !batch_hide {
+                    self.select_window(target.hwnd, false);
+                }
                 self.menu.opened_at = index;
                 self.status.clear();
                 self.menu.generation += 1;
-                self.menu.state = context_menu::State::new(self.menu_entries());
+                self.menu.state = context_menu::State::new(self.menu_entries(batch_hide));
                 self.menu.state.update(event);
             }
             Event::Menu(_) => {
@@ -269,6 +291,12 @@ impl App {
                     return Task::none();
                 }
                 let output = self.menu.state.update(event);
+                if let Some(dropdown_menu::Output::Activated(MenuItem::Hide)) = output {
+                    return self.hide_selected();
+                }
+                if let Some(dropdown_menu::Output::Activated(MenuItem::HideSelected)) = output {
+                    return self.hide_selected();
+                }
                 if let Some(dropdown_menu::Output::Activated(MenuItem::Command(command))) = output {
                     return self.run_command(target, command);
                 }

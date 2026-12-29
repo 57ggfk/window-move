@@ -1,4 +1,6 @@
-use crate::global_hotkey::{GlobalHotKeyConfig, HotKey, MOVE_FOREGROUND_ID, TOGGLE_ID};
+use crate::global_hotkey::{
+    GlobalHotKeyConfig, HotKey, HIDE_FOREGROUND_ID, MOVE_FOREGROUND_ID, TOGGLE_ID,
+};
 use crate::layout::LayoutDirection;
 use std::io;
 use std::path::PathBuf;
@@ -118,6 +120,7 @@ pub enum PrivacyMode {
 pub struct Settings {
     pub toggle: Option<HotKey>,
     pub move_foreground: Option<HotKey>,
+    pub hide_foreground: Option<HotKey>,
     pub theme: ThemeMode,
     pub language: LanguageMode,
     pub startup: StartupMode,
@@ -133,6 +136,7 @@ impl Default for Settings {
         Self {
             toggle: hotkeys.toggle,
             move_foreground: hotkeys.move_foreground,
+            hide_foreground: hotkeys.hide_foreground,
             theme: ThemeMode::System,
             language: LanguageMode::System,
             startup: StartupMode::Manual,
@@ -164,6 +168,11 @@ impl Settings {
                 "move_foreground" => {
                     if let Some(parsed) = parse_hotkey(value, MOVE_FOREGROUND_ID) {
                         settings.move_foreground = parsed;
+                    }
+                }
+                "hide_foreground" => {
+                    if let Some(parsed) = parse_hotkey(value, HIDE_FOREGROUND_ID) {
+                        settings.hide_foreground = parsed;
                     }
                 }
                 "theme" => settings.theme = ThemeMode::parse(value),
@@ -208,11 +217,14 @@ impl Settings {
         let hotkeys = GlobalHotKeyConfig {
             toggle: self.toggle,
             move_foreground: self.move_foreground,
+            hide_foreground: self.hide_foreground,
         };
         format!(
-            "toggle={}\nmove_foreground={}\ntheme={}\nlanguage={}\nstartup={}\nexclude_rules={}\nprivacy_mode={}\nfrosted_glass={}\nthumb_mode={}\nlayout_direction={}\n",
+            "toggle={}\nmove_foreground={}\nhide_foreground={}\ntheme={}\nlanguage={}\nstartup={}\nexclude_rules={}\nprivacy_mode={}\nfrosted_glass={}\nthumb_mode={}\nlayout_direction={}\n",
             hotkeys.to_storage(),
             self.move_foreground
+                .map_or_else(|| "off".into(), HotKey::to_storage),
+            self.hide_foreground
                 .map_or_else(|| "off".into(), HotKey::to_storage),
             self.theme.storage(),
             self.language.storage(),
@@ -236,7 +248,7 @@ fn parse_hotkey(raw: &str, id: i32) -> Option<Option<HotKey>> {
     } else {
         HotKey::parse(&normalized)
     };
-    (id == TOGGLE_ID || id == MOVE_FOREGROUND_ID).then_some(parsed)
+    (id == TOGGLE_ID || id == MOVE_FOREGROUND_ID || id == HIDE_FOREGROUND_ID).then_some(parsed)
 }
 
 pub fn path() -> PathBuf {
@@ -277,7 +289,7 @@ pub fn validate(raw: &str, id: i32) -> Option<Option<HotKey>> {
     } else {
         HotKey::parse(&normalized)
     };
-    (id == TOGGLE_ID || id == MOVE_FOREGROUND_ID).then_some(hotkey)
+    (id == TOGGLE_ID || id == MOVE_FOREGROUND_ID || id == HIDE_FOREGROUND_ID).then_some(hotkey)
 }
 
 #[cfg(test)]
@@ -289,6 +301,7 @@ mod tests {
         let defaults = Settings::default();
         assert_eq!(defaults.toggle, HotKey::parse("ctrl+alt+space"));
         assert_eq!(defaults.move_foreground, HotKey::parse("ctrl+alt+m"));
+        assert_eq!(defaults.hide_foreground, None);
         assert_eq!(defaults.theme, ThemeMode::System);
         assert_eq!(defaults.language, LanguageMode::System);
         assert_eq!(defaults.startup, StartupMode::Manual);
@@ -302,9 +315,10 @@ mod tests {
 
     #[test]
     fn invalid_and_unknown_values_fall_back_to_defaults() {
-        let text = "toggle=invalid\nmove_foreground=ctrl+alt+m\ntheme=neon\nlanguage=ja\nstartup=always\nexclude_rules=notepad; ; calc\nthumb_mode=huge\nlayout_direction=grid\nunknown=ignored\n";
+        let text = "toggle=invalid\nmove_foreground=ctrl+alt+m\nhide_foreground=invalid\ntheme=neon\nlanguage=ja\nstartup=always\nexclude_rules=notepad; ; calc\nthumb_mode=huge\nlayout_direction=grid\nunknown=ignored\n";
         let parsed = Settings::parse(text);
         assert_eq!(parsed.toggle, HotKey::parse("ctrl+alt+space"));
+        assert_eq!(parsed.hide_foreground, None);
         assert_eq!(parsed.theme, ThemeMode::System);
         assert_eq!(parsed.language, LanguageMode::System);
         assert_eq!(parsed.startup, StartupMode::Manual);
@@ -315,11 +329,12 @@ mod tests {
 
     #[test]
     fn parses_custom_preferences() {
-        let text = "theme=dark\nlanguage=zh-tw\nstartup=auto\nexclude_rules=PROGRAM:Notepad.EXE; title:Secret; invalid\nprivacy_mode=true\nthumb_mode=compact\nlayout_direction=portrait\n";
+        let text = "theme=dark\nlanguage=zh-tw\nstartup=auto\nhide_foreground=ctrl+alt+j\nexclude_rules=PROGRAM:Notepad.EXE; title:Secret; invalid\nprivacy_mode=true\nthumb_mode=compact\nlayout_direction=portrait\n";
         let parsed = Settings::parse(text);
         assert_eq!(parsed.theme, ThemeMode::Dark);
         assert_eq!(parsed.language, LanguageMode::TraditionalChinese);
         assert_eq!(parsed.startup, StartupMode::Auto);
+        assert_eq!(parsed.hide_foreground, HotKey::parse("ctrl+alt+j"));
         assert_eq!(
             parsed.exclude_rules,
             vec!["program:notepad.exe", "title:secret"]

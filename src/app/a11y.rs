@@ -207,6 +207,17 @@ impl App {
             crate::i18n::tr(language, "offscreen"),
             A11yRole::Button,
         );
+        let hidden = tree.push(
+            Some(toolbar),
+            "window-move:toolbar:hidden",
+            crate::i18n::tr(language, "hidden_title"),
+            A11yRole::Button,
+        );
+        tree.nodes[hidden].name = format!(
+            "{} ({})",
+            crate::i18n::tr(language, "hidden_title"),
+            self.hidden.len()
+        );
         let templates = tree.push(
             Some(toolbar),
             "window-move:toolbar:layout-templates",

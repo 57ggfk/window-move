@@ -5,6 +5,7 @@ mod batch;
 mod cli;
 mod exclusion;
 mod global_hotkey;
+mod hidden;
 mod i18n;
 mod layout;
 mod model;

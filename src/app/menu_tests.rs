@@ -11,6 +11,7 @@ use iced_cube::dropdown_menu;
 mod batch;
 mod batch_desktop;
 mod batch_select;
+mod hidden;
 mod layout_menu;
 mod movement;
 mod rendering;

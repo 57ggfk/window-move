@@ -198,7 +198,9 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
         // mouse press in this same iced batch. A subscription would run later.
         match event {
             Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
-                shell.publish(Message::ControlPressed(modifiers.control()));
+                shell.publish(Message::ControlPressed(
+                    modifiers.control() || modifiers.shift(),
+                ));
             }
             Event::Window(iced::window::Event::Unfocused) => {
                 self.blurred = true;
