@@ -269,9 +269,7 @@ impl App {
             }
             Err(error) => {
                 // Nothing moved: capture or identity failed before the first SetWindowPos.
-                self.status = self
-                    .tr("batch_cancelled")
-                    .replace("{error}", &error.to_string());
+                self.status = self.failure("batch_cancelled", &error);
                 iced::Task::none()
             }
         }
@@ -310,8 +308,11 @@ fn batch_failure_status(
         crate::batch::BatchFailureKind::Failed => app.tr("batch_item_failed"),
     };
     app.tr("batch_failed_item")
-        .replace("{title}", title.unwrap_or("?"))
         .replace("{reason}", reason)
-        .replace("{error}", &failure.message)
         .replace("{skipped}", &skipped.to_string())
+        .replace(
+            "{error}",
+            &crate::i18n::errors::describe(app.language, &failure.error),
+        )
+        .replace("{title}", title.unwrap_or("?"))
 }

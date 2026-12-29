@@ -1,0 +1,427 @@
+use super::*;
+use crate::settings::{LanguageMode, ThemeMode};
+use iced::keyboard::{key::Named, Key, Modifiers};
+
+fn key(named: Named) -> iced::Event {
+    super::super::batch::press(Key::Named(named), Modifiers::empty(), None)
+}
+
+#[test]
+fn keyboard_selects_appearance_without_activating_windows() {
+    use iced::advanced::widget::operation::focusable;
+    let mut app = fixture(LanguageMode::SimplifiedChinese, ThemeMode::System);
+    app.settings = Some(view::Section::ForegroundHotKey);
+    let size = Size::new(480., 320.);
+    let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.));
+    let mut ui = UserInterface::build(app.view(), size, Cache::default(), &mut renderer);
+    ui.operate(&renderer, &mut focusable::focus("toggle-binding".into()));
+    let back = super::super::batch::press(Key::Named(Named::Tab), Modifiers::SHIFT, None);
+    let mut messages = Vec::new();
+    let mut send = |events: &[iced::Event]| {
+        let _ = ui.update(
+            events,
+            mouse::Cursor::Unavailable,
+            &mut renderer,
+            &mut clipboard::Null,
+            &mut messages,
+        );
+        std::mem::take(&mut messages)
+    };
+    let theme = send(&[back.clone(), key(Named::ArrowRight)]);
+    assert!(
+        matches!(
+            theme.as_slice(),
+            [Message::ThemeChanged(toggle_group::Event::Next)]
+        ),
+        "{theme:?}"
+    );
+    assert!(send(&[back, key(Named::Enter)]).is_empty());
+    assert!(send(&[key(Named::ArrowDown)]).is_empty());
+    let selection = send(&[key(Named::Enter)]);
+    assert!(
+        matches!(
+            selection.as_slice(),
+            [Message::LanguageSelected(LanguageMode::TraditionalChinese)]
+        ),
+        "{selection:?}"
+    );
+    assert!(send(&[key(Named::Enter)]).is_empty());
+    assert!(send(&[key(Named::Escape)]).is_empty());
+    let theme = send(&[key(Named::Tab), key(Named::End)]);
+    assert!(
+        matches!(
+            theme.as_slice(),
+            [Message::ThemeChanged(toggle_group::Event::Last)]
+        ),
+        "{theme:?}"
+    );
+}
+
+fn fixture(mode: LanguageMode, theme: ThemeMode) -> App {
+    let mut app = scenario();
+    app.apply_choices(mode, theme);
+    let win = &mut app.windows[0];
+    win.title = "Quarterly report".into();
+    win.program = "editor.exe".into();
+    win.rect = Rect {
+        left: 0,
+        top: 0,
+        right: 1256,
+        bottom: 1038,
+    };
+    app.windows[1].state = WindowState::Maximized;
+    app
+}
+
+fn click_at(app: &App, size: Size, cache: &mut Cache, x: f32, y: f32) -> Vec<Message> {
+    let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.));
+    let mut ui = UserInterface::build(app.view(), size, std::mem::take(cache), &mut renderer);
+    let position = Point::new(x, y);
+    let mut messages = Vec::new();
+    let _ = ui.update(
+        &[
+            iced::Event::Mouse(mouse::Event::CursorMoved { position }),
+            iced::Event::Mouse(ButtonPressed(Button::Left)),
+            iced::Event::Mouse(mouse::Event::ButtonReleased(Button::Left)),
+        ],
+        mouse::Cursor::Available(position),
+        &mut renderer,
+        &mut clipboard::Null,
+        &mut messages,
+    );
+    *cache = ui.into_cache();
+    messages
+}
+
+#[test]
+fn narrow_settings_offer_direct_theme_and_language_selection() {
+    let size = Size::new(480., 320.);
+    for mode in [
+        LanguageMode::SimplifiedChinese,
+        LanguageMode::TraditionalChinese,
+        LanguageMode::English,
+    ] {
+        let mut app = fixture(mode, ThemeMode::System);
+        app.settings = Some(view::Section::ForegroundHotKey);
+        let mut cache = Cache::default();
+        for (x, expected) in [
+            (412., ThemeMode::Dark),
+            (284., ThemeMode::System),
+            (355., ThemeMode::Light),
+        ] {
+            let messages = click_at(&app, size, &mut cache, x, 239.);
+            assert!(
+                matches!(messages.as_slice(), [Message::ThemeChanged(toggle_group::Event::Toggle(selected))] if *selected == expected),
+                "{mode:?}: {messages:?}"
+            );
+        }
+        for (y, expected) in [
+            (40., LanguageMode::System),
+            (72., LanguageMode::SimplifiedChinese),
+            (104., LanguageMode::TraditionalChinese),
+            (136., LanguageMode::English),
+        ] {
+            assert!(click_at(&app, size, &mut cache, 341., 178.).is_empty());
+            let selected = click_at(&app, size, &mut cache, 341., y);
+            assert!(
+                matches!(selected.as_slice(), [Message::LanguageSelected(value)] if *value == expected),
+                "{mode:?} at {y}: {selected:?}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a private desktop and a fresh LOCALAPPDATA under target"]
+fn choice_persistence_and_menu_invalidation() {
+    let _settings = crate::app::menu_tests::IsolatedSettings::new();
+    use crate::settings::{self, Settings};
+    assert!(settings::path().starts_with(std::env::current_dir().unwrap().join("target")));
+    assert!(!settings::path().exists());
+    let legacy = "theme=dark\nlanguage=zh-tw\ntoggle=off\nexclude_rules=program:editor.exe\nthumb_mode=compact\nprivacy_mode=true\n";
+    std::fs::create_dir_all(settings::path().parent().unwrap()).unwrap();
+    std::fs::write(settings::path(), legacy).unwrap();
+    let initial = Settings::parse(legacy);
+    let mut app = App::new(&["layout".into()]);
+    assert_eq!(app.view.theme(), ThemeMode::Dark);
+    assert_eq!(app.language, Language::ZhTw);
+    assert_eq!(app.privacy_mode, PrivacyMode::Hidden);
+    assert_eq!(app.preview_source(), preview::Source::Hidden);
+    let data = scenario();
+    app.screens = data.screens;
+    app.windows = data.windows;
+    app.selected = Some(11);
+    for (language, theme) in [
+        (LanguageMode::English, ThemeMode::Light),
+        (LanguageMode::System, ThemeMode::Dark),
+        (LanguageMode::TraditionalChinese, ThemeMode::System),
+        (LanguageMode::SimplifiedChinese, ThemeMode::Dark),
+    ] {
+        let target = app.windows[0].target();
+        let open = |app: &mut App| {
+            let _ = app.update(Message::Menu(
+                app.menu.generation,
+                context_menu::Event::Open(target, Point::ORIGIN),
+            ));
+            assert!(app.menu.state.is_open());
+        };
+        open(&mut app);
+        let stale = activate(&app, Command::Center);
+        let _ = app.update(Message::LanguageSelected(language));
+        assert!(!app.menu.state.is_open());
+        assert_eq!(app.status, app.tr("language_saved"));
+        assert_eq!(
+            win32::tray::current_menu_labels(),
+            [
+                app.tr("tray_open"),
+                app.tr("check_update"),
+                app.tr("tray_exit")
+            ]
+        );
+        assert_eq!(app.view.mode(), ViewMode::Layout);
+        assert_eq!(app.view.group.items()[1].label, app.tr("a11y_view_layout"));
+        open(&mut app);
+        let _ = app.update(stale);
+        assert_eq!(
+            app.menu
+                .state
+                .menu()
+                .item(MenuItem::Command(Command::Center))
+                .unwrap()
+                .label,
+            app.tr("center")
+        );
+        let screen = MenuItem::Command(Command::MoveToScreen(app.screens[0].target()));
+        assert!(app
+            .menu
+            .state
+            .menu()
+            .item(screen)
+            .unwrap()
+            .label
+            .starts_with(&app.screen_label(0)));
+        let _ = app.update(Message::TemplateMenuToggle);
+        assert_eq!(
+            app.template_menu
+                .state
+                .item(menu::TemplateMenuItem::Single(0))
+                .unwrap()
+                .label,
+            app.tr("template_left_half")
+        );
+        let _ = app.update(Message::LanguageSelected(language));
+        assert!(!app.template_menu.state.is_open());
+        let _ = app.update(Message::ThemeChanged(toggle_group::Event::Toggle(theme)));
+        assert_eq!(app.view.theme(), theme);
+        let reopened = App::new(&[]);
+        assert_eq!(reopened.language_mode, language);
+        assert_eq!(reopened.language, app.language);
+        assert_eq!(reopened.view.theme(), theme);
+        assert_eq!(reopened.privacy_mode, PrivacyMode::Hidden);
+        assert_eq!(reopened.preview_source(), preview::Source::Icon);
+        assert_eq!(app.preview_source(), preview::Source::Hidden);
+        assert_eq!(
+            settings::load(),
+            Settings {
+                language,
+                theme,
+                ..initial.clone()
+            }
+        );
+        app.settings = Some(view::Section::ForegroundHotKey);
+        let tree = app.accessibility_tree();
+        assert!(tree.nodes.iter().all(|node| !node.name.trim().is_empty()));
+        assert!(tree
+            .nodes
+            .iter()
+            .any(|node| node.automation_id == "window-move:settings:language"
+                && node.name.contains(app.language_label(language))));
+        let selected = format!("window-move:settings:theme:{}", theme.storage());
+        assert!(tree
+            .nodes
+            .iter()
+            .any(|node| node.automation_id == selected && node.selected));
+    }
+    let _ = app.update(Message::PrivacySelected(PrivacyMode::Glass));
+    assert_eq!(app.preview_source(), preview::Source::Glass);
+    assert_eq!(app.status, app.tr("privacy_saved"));
+    let _ = app.update(Message::LanguageSelected(LanguageMode::English));
+    assert_eq!(App::new(&[]).privacy_mode, PrivacyMode::Glass);
+
+    // Exercise the successful reset path without registering hotkeys or
+    // touching the user's Windows startup entry.
+    let defaults = Settings::default();
+    settings::save(&defaults).unwrap();
+    let _ = app.apply_defaults(&defaults);
+    assert_eq!(app.privacy_mode, PrivacyMode::Normal);
+    assert_eq!(app.preview_source(), preview::Source::Normal);
+    assert_eq!(app.thumb, ThumbnailMode::Large);
+    assert_eq!(app.view.theme(), ThemeMode::System);
+    assert_eq!(app.language_mode, LanguageMode::System);
+    assert_eq!(win32::tray::current_menu_labels()[0], app.tr("tray_open"));
+    assert_eq!(app.language, App::new(&[]).language);
+    assert_eq!(app.status, app.tr("reset_done"));
+
+    // Block the atomic save in the private profile. Neither choice nor
+    // localized controls should jump ahead of the persisted values.
+    std::fs::create_dir(settings::path().with_extension("txt.tmp")).unwrap();
+    let _ = app.update(Message::LanguageSelected(LanguageMode::TraditionalChinese));
+    assert_eq!(app.language_mode, LanguageMode::System);
+    let _ = app.update(Message::ThemeChanged(toggle_group::Event::Toggle(
+        ThemeMode::Dark,
+    )));
+    assert_eq!(app.view.theme(), ThemeMode::System);
+    assert_eq!(settings::load(), defaults);
+    assert!(app.status.contains("Windows"));
+    let _ = app.update(Message::PrivacySelected(PrivacyMode::Hidden));
+    assert_eq!(app.preview_source(), preview::Source::Hidden);
+    assert!(app.status.contains("Windows"));
+    assert!(!app.status.contains("{error}"));
+    assert_eq!(settings::load(), defaults);
+}
+
+#[test]
+fn localized_rows_actions_and_accessible_names() {
+    for (mode, screen, states, close) in [
+        (
+            LanguageMode::SimplifiedChinese,
+            "屏幕 1",
+            ["正常", "最小化", "最大化"],
+            "关闭",
+        ),
+        (
+            LanguageMode::TraditionalChinese,
+            "螢幕 1",
+            ["正常", "最小化", "最大化"],
+            "關閉",
+        ),
+        (
+            LanguageMode::English,
+            "Screen 1",
+            ["Normal", "Minimized", "Maximized"],
+            "Close",
+        ),
+    ] {
+        let mut app = fixture(mode, ThemeMode::Light);
+        for (state, label) in [
+            WindowState::Normal,
+            WindowState::Minimized,
+            WindowState::Maximized,
+        ]
+        .into_iter()
+        .zip(states)
+        {
+            app.windows[0].state = state;
+            assert_eq!(
+                app.window_meta(&app.windows[0]),
+                format!("{screen} · 1256x1038 · {label}")
+            );
+            let tree = app.accessibility_tree();
+            assert!(tree
+                .nodes
+                .iter()
+                .any(|node| node.hwnd == Some(11) && node.name.contains(label)));
+        }
+        app.windows[0].title = "{state} {program}".into();
+        app.windows[0].topmost = true;
+        let tree = app.accessibility_tree();
+        let row = tree
+            .nodes
+            .iter()
+            .find(|node| node.hwnd == Some(11))
+            .unwrap();
+        assert!(row.name.contains("{state} {program}"));
+        assert!(row.name.contains(app.tr("pinned")));
+        assert!(app.window_meta(&app.windows[0]).ends_with(app.tr("pinned")));
+        assert!(tree
+            .nodes
+            .iter()
+            .any(|node| node.name == app.screen_label(0)));
+        press_row(&mut app, 0, Button::Right);
+        let menu = app.menu.state.menu();
+        assert_eq!(
+            menu.item(MenuItem::Command(Command::Action(WindowAction::Close)))
+                .unwrap()
+                .label,
+            close
+        );
+        for (key, command) in ACTIONS {
+            let label = &menu.item(MenuItem::Command(command)).unwrap().label;
+            assert!(!label.is_empty());
+            assert_eq!(label, app.tr(key));
+        }
+    }
+}
+
+#[test]
+fn diagnostics_keep_cli_text_and_fill_in_the_active_language() {
+    use crate::i18n::errors;
+    use std::io::Error;
+    let stale = Error::other(errors::STALE_HANDLE);
+    let restore = Error::other(errors::RESTORE_FIRST);
+    assert_eq!(stale.to_string(), "stale window handle");
+    assert_eq!(restore.to_string(), "请先还原窗口后再应用模板");
+    for (mode, handle, template) in [
+        (LanguageMode::SimplifiedChinese, "句柄", "模板"),
+        (LanguageMode::TraditionalChinese, "控制代碼", "範本"),
+        (LanguageMode::English, "handle", "template"),
+    ] {
+        let mut app = fixture(mode, ThemeMode::Light);
+        assert!(app.failure("action_failed", &stale).contains(handle));
+        assert!(app.failure("template_failed", &restore).contains(template));
+        let _ = app.update(Message::UpdateChecked(
+            crate::update_check::UpdateOutcome::WindowsError(12029),
+        ));
+        assert!(app.status.contains("12029"));
+        assert!(!app.status.contains('{'));
+    }
+}
+
+#[test]
+#[ignore = "renders localized synthetic fixtures with tiny-skia"]
+fn render_localized_fixtures() {
+    for (mode, lang) in [
+        (LanguageMode::SimplifiedChinese, "cn"),
+        (LanguageMode::TraditionalChinese, "tw"),
+        (LanguageMode::English, "en"),
+    ] {
+        for (theme, tone) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
+            let mut app = fixture(mode, theme);
+            for (size, scale) in [(Size::new(1080., 760.), 1.), (Size::new(480., 320.), 1.5)] {
+                let name = |part| format!("{lang}-{tone}-{part}");
+                app.settings = None;
+                draw(&app, size, scale, &name("list"));
+                press_row(&mut app, 0, Button::Right);
+                draw(&app, size, scale, &name("menu"));
+                super::super::key(&mut app, Named::ArrowDown);
+                super::super::key(&mut app, Named::ArrowRight);
+                draw(&app, size, scale, &name("screens"));
+                app.menu.cancel();
+                app.settings = Some(view::Section::ForegroundHotKey);
+                draw(&app, size, scale, &name("choices"));
+                let mut cache = Cache::default();
+                let y = if size.width == 480. { 178. } else { 140. };
+                let _ = click_at(&app, size, &mut cache, size.width - 120., y);
+                draw_with_cache(&app, size, scale, &name("languages"), cache);
+                app.settings = None;
+                app.view
+                    .group
+                    .update(toggle_group::Event::Toggle(ViewMode::Layout));
+                draw(&app, size, scale, &name("layout"));
+                let target = app.windows[0].target();
+                let _ = app.update(Message::Menu(
+                    app.menu.generation,
+                    context_menu::Event::Open(target, Point::new(90., 50.)),
+                ));
+                draw(&app, size, scale, &name("layout-menu"));
+                app.menu.cancel();
+                let _ = app.update(Message::TemplateMenuToggle);
+                draw(&app, size, scale, &name("templates"));
+                app.template_menu.cancel();
+                app.view
+                    .group
+                    .update(toggle_group::Event::Toggle(ViewMode::List));
+            }
+        }
+    }
+}

@@ -1,6 +1,7 @@
 use super::actions::move_window_rect;
 use super::{capture_position, enumerate_screens, is_current};
 use crate::batch::{BatchFailure, BatchFailureKind};
+use crate::i18n::errors;
 use crate::model::{WindowState, WindowTarget};
 use crate::templates::UndoBatch;
 use std::io;
@@ -30,13 +31,13 @@ pub(crate) fn execute_batch(
     preview_screens: &[crate::model::Screen],
 ) -> io::Result<BatchExecution> {
     if moves.is_empty() {
-        return Err(io::Error::other("没有可移动的窗口"));
+        return Err(io::Error::other(errors::EMPTY_BATCH));
     }
     let screens = enumerate_screens()?;
     let mut entries = Vec::with_capacity(moves.len());
     for item in moves {
         if !is_current(item.target) {
-            return Err(io::Error::other("目标窗口已失效，已取消整组操作"));
+            return Err(io::Error::other(errors::STALE_BATCH));
         }
         let before = capture_position(item.target, &screens)?;
         if let Some(template) = item.template {
@@ -49,7 +50,7 @@ pub(crate) fn execute_batch(
                     crate::templates::plan_single(template, screen, before.placement()).ok()
                 });
             if planned != Some(item.rect) {
-                return Err(io::Error::other("窗口或屏幕已变化，请重新预览"));
+                return Err(io::Error::other(errors::PREVIEW_CHANGED));
             }
         }
         entries.push((item.target, before));
@@ -60,12 +61,12 @@ pub(crate) fn execute_batch(
         let error = if !is_current(item.target) {
             Some((
                 BatchFailureKind::InvalidWindow,
-                io::Error::other("目标窗口已失效").to_string(),
+                io::Error::other(errors::STALE),
             ))
         } else {
             move_window_rect(item.target.hwnd, item.rect)
                 .err()
-                .map(|error| (BatchFailureKind::Failed, error.to_string()))
+                .map(|error| (BatchFailureKind::Failed, error))
                 .or_else(|| {
                     super::window_placement(item.target.hwnd)
                         .filter(|moved| {
@@ -77,16 +78,16 @@ pub(crate) fn execute_batch(
                         .then(|| {
                             (
                                 BatchFailureKind::Failed,
-                                "设置窗口位置后校验失败".to_string(),
+                                io::Error::other(errors::POSITION_FAILED),
                             )
                         })
                 })
         };
-        if let Some((kind, message)) = error {
+        if let Some((kind, error)) = error {
             failure = Some(BatchFailure {
                 hwnd: item.target.hwnd,
                 kind,
-                message,
+                error,
             });
             break;
         }

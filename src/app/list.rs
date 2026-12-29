@@ -30,9 +30,7 @@ impl App {
         // Keep the scrolled list mounted. Screen targets cover the viewport,
         // so empty monitors are reachable even after scrolling a long list.
         let targets = self.screens.iter().enumerate().map(|(index, screen)| {
-            let label = self
-                .tr("a11y_screen_group")
-                .replace("{index}", &(index + 1).to_string());
+            let label = crate::i18n::screen_name(self.language, index);
             let target = container(text(label).size(15)).center(Length::Fill).style(
                 move |theme: &iced::Theme| {
                     let mut style = container::bordered_box(theme);
@@ -149,6 +147,14 @@ impl App {
                 .center(Length::Fill),
             );
         }
+        // Wrap between fields so narrow rows keep a Chinese state together.
+        let metadata = self.window_meta(win);
+        let fields = metadata.split_inclusive(" · ").map(|field| {
+            text(field.to_owned())
+                .size(11)
+                .line_height(iced::Pixels(14.))
+                .into()
+        });
         let info = column![
             container(
                 text(truncate_title(&win.title, 60))
@@ -167,9 +173,7 @@ impl App {
                     .width(Length::Fill)
             )
             .clip(true),
-            text(self.window_meta(win))
-                .size(11)
-                .line_height(iced::Pixels(14.)),
+            iced::widget::Row::with_children(fields).wrap(),
         ]
         .width(Length::Fill)
         .spacing(2);
@@ -201,31 +205,25 @@ impl App {
         self.menu.row(win.target(), area.into())
     }
 
-    fn window_meta(&self, win: &WindowInfo) -> String {
-        format!(
-            "屏幕 {} · {}x{} · {}{}",
-            win.screen + 1,
+    pub(super) fn window_meta(&self, win: &WindowInfo) -> String {
+        let mut label = format!(
+            "{} · {}x{} · {}",
+            crate::i18n::screen_name(self.language, win.screen),
             win.rect.width(),
             win.rect.height(),
-            win.state.as_str(),
-            if win.topmost { " · 置顶" } else { "" }
-        )
+            crate::i18n::state_name(self.language, win.state),
+        );
+        if win.topmost {
+            label.push_str(" · ");
+            label.push_str(self.tr("pinned"));
+        }
+        label
     }
 
-    pub(super) fn screen_label(&self, screen: usize) -> String {
-        self.screens
-            .get(screen)
-            .map(|s| {
-                let (w, h) = s.resolution();
-                format!(
-                    "屏幕 {} · {}x{} · {}%{}",
-                    screen + 1,
-                    w,
-                    h,
-                    s.scale_percent(),
-                    if s.primary { " · 主屏" } else { "" }
-                )
-            })
-            .unwrap_or_else(|| format!("屏幕 {}", screen + 1))
+    pub(super) fn screen_label(&self, index: usize) -> String {
+        self.screens.get(index).map_or_else(
+            || crate::i18n::screen_name(self.language, index),
+            |screen| crate::i18n::screen_label(self.language, index, screen),
+        )
     }
 }

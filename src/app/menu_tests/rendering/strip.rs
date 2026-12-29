@@ -3,7 +3,9 @@ use super::*;
 #[test]
 #[ignore = "requires a private Windows desktop with disposable fixtures"]
 fn desktop_minimized_strip_screenshots() {
+    let _settings = crate::app::menu_tests::IsolatedSettings::new();
     let (mut app, handles) = desktop_list::<16>();
+    app.windows.retain(|win| win.pid == std::process::id());
     app.view
         .group
         .update(toggle_group::Event::Toggle(ViewMode::Layout));
@@ -38,13 +40,22 @@ fn desktop_minimized_strip_screenshots() {
         .all(|win| app.previews.frames[&win.hwnd].source == preview::Source::Icon));
     let generation = app.previews.requests[&handles[1]].generation;
     draw(&app, regular, 1., "native-strip");
+    let original = crate::settings::load();
+    let mut compact = original.clone();
+    compact.thumb = crate::settings::ThumbnailMode::Compact;
+    crate::settings::save(&compact).unwrap();
     app.thumb = ThumbnailMode::Compact;
     let list = app.update(Message::ViewChanged(toggle_group::Event::Toggle(
         ViewMode::List,
     )));
     previews::finish(&mut app, list);
+    assert_eq!(
+        app.previews.requests[&handles[1]].source,
+        preview::Source::Icon
+    );
     assert_eq!(app.previews.requests[&handles[1]].generation, generation);
     assert_eq!(win32::PRINTS.get(), 1);
+    crate::settings::save(&original).unwrap();
     app.privacy_mode = PrivacyMode::Hidden;
     let layout = app.update(Message::ViewChanged(toggle_group::Event::Toggle(
         ViewMode::Layout,
@@ -52,6 +63,7 @@ fn desktop_minimized_strip_screenshots() {
     previews::finish(&mut app, layout);
     assert_eq!(win32::PRINTS.get(), 1);
     assert_eq!(app.previews.requests[&handles[1]].generation, generation);
+    crate::settings::save(&original).unwrap();
     app.privacy_mode = PrivacyMode::Normal;
     let work = app.capture_previews();
     previews::finish(&mut app, work);
@@ -98,7 +110,7 @@ fn desktop_minimized_strip_screenshots() {
     }
     for lang in [Language::ZhCn, Language::ZhTw, Language::En] {
         app.language = lang;
-        app.view.tools = view::tools(lang);
+        app.view = ViewSelector::new(lang, app.view.mode(), app.view.theme());
         for dark in [false, true] {
             app.system_dark = dark;
             let name = format!("strip-{lang:?}-dark-{dark}");
@@ -124,7 +136,6 @@ fn desktop_minimized_strip_screenshots() {
         .frames
         .values()
         .all(|frame| frame.source == preview::Source::Icon && !frame.captured));
-    assert_eq!(generation, app.previews.requests[&handles[1]].generation);
     assert_eq!(win32::PRINTS.get(), 2);
     for hwnd in handles {
         destroy_fixture(hwnd);

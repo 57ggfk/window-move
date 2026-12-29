@@ -63,6 +63,7 @@ pub(super) fn finish(app: &mut App, work: iced::Task<Message>) {
 #[test]
 #[ignore = "requires a private Windows desktop with disposable fixtures"]
 fn desktop_glass_and_compact_use_only_the_requested_source() {
+    let _settings = crate::app::menu_tests::IsolatedSettings::new();
     let (mut app, handles) = desktop_list::<2>();
     for (i, hwnd) in handles.into_iter().enumerate() {
         let hwnd = HWND(hwnd as _);
@@ -198,6 +199,7 @@ fn desktop_glass_and_compact_use_only_the_requested_source() {
 #[test]
 #[ignore = "requires a private Windows desktop with disposable fixtures"]
 fn desktop_glass_cancels_queued_work_and_respects_capture_protection() {
+    let _settings = crate::app::menu_tests::IsolatedSettings::new();
     use windows::Win32::UI::WindowsAndMessaging::{
         SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
     };
@@ -292,6 +294,7 @@ fn list_resumes_before_the_first_layout_resize() {
 #[test]
 #[ignore = "requires a private Windows desktop with disposable fixtures"]
 fn desktop_glass_rechecks_changed_titles_against_current_rules() {
+    let _settings = crate::app::menu_tests::IsolatedSettings::new();
     use windows::core::w;
     use windows::Win32::UI::WindowsAndMessaging::SetWindowTextW;
     let (mut app, [hwnd]) = desktop_list();
@@ -335,10 +338,14 @@ fn privacy_and_icon_choices_have_three_translations() {
             assert!(!label.is_empty() && label != en, "{key}");
         }
     }
-    for lang in [Language::ZhCn, Language::ZhTw, Language::En] {
+    for (mode, lang) in [
+        (LanguageMode::SimplifiedChinese, Language::ZhCn),
+        (LanguageMode::TraditionalChinese, Language::ZhTw),
+        (LanguageMode::English, Language::En),
+    ] {
         let mut app = scenario();
-        app.language = lang;
-        app.view.tools = view::tools(lang);
+        app.apply_choices(mode, ThemeMode::System);
+        assert_eq!(app.language, lang);
         app.thumb = ThumbnailMode::Compact;
         app.privacy_mode = PrivacyMode::Glass;
         app.settings = Some(view::Section::ForegroundHotKey);

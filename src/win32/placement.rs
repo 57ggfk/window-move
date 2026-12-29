@@ -1,5 +1,6 @@
 use super::ffi::{GetWindowPlacement, NativePlacement, RawRect, SetWindowPlacement};
 use super::{is_current, window_placement};
+use crate::i18n::errors;
 use crate::model::{Rect, Screen, ScreenTarget, WindowPlacement, WindowState, WindowTarget};
 use std::io;
 use std::mem;
@@ -37,14 +38,14 @@ pub(crate) fn capture_position(
     screens: &[Screen],
 ) -> io::Result<WindowPosition> {
     if !is_current(target) {
-        return Err(io::Error::other("目标窗口已失效"));
+        return Err(io::Error::other(errors::STALE));
     }
     let placement =
-        window_placement(target.hwnd).ok_or_else(|| io::Error::other("无法读取窗口位置"))?;
+        window_placement(target.hwnd).ok_or_else(|| io::Error::other(errors::READ_POSITION))?;
     let screen = screens
         .iter()
         .find(|screen| screen.monitor == placement.monitor)
-        .ok_or_else(|| io::Error::other("窗口原屏已断开或变化"))?
+        .ok_or_else(|| io::Error::other(errors::SCREEN_LOST))?
         .target();
     let mut native: NativePlacement = unsafe { mem::zeroed() };
     native.length = mem::size_of::<NativePlacement>() as u32;
@@ -64,10 +65,10 @@ pub(crate) fn restore_position(
     screens: &[Screen],
 ) -> io::Result<WindowPlacement> {
     if position.screen.index_in(screens).is_none() {
-        return Err(io::Error::other("窗口原屏已断开或变化"));
+        return Err(io::Error::other(errors::SCREEN_LOST));
     }
     if !is_current(position.target) {
-        return Err(io::Error::other("目标窗口已失效"));
+        return Err(io::Error::other(errors::STALE));
     }
     let mut native = position.native;
     native.show_cmd = match position.placement.state {
@@ -83,7 +84,7 @@ pub(crate) fn restore_position(
         || current.placement.state != position.placement.state
         || current.native.normal_position != position.native.normal_position
     {
-        return Err(io::Error::other("Windows 未能完整恢复窗口位置和状态"));
+        return Err(io::Error::other(errors::RESTORE_FAILED));
     }
     Ok(current.placement)
 }

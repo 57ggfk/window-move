@@ -1,5 +1,6 @@
 use super::{App, Message, UndoBatch};
 use crate::global_hotkey::{HotKey, HotKeyEvent, TOGGLE_ID};
+use crate::i18n::errors;
 use crate::model::WindowTarget;
 use crate::{settings, win32};
 use iced::Task;
@@ -11,23 +12,13 @@ impl App {
         let foreground = HotKey::parse(&self.foreground_hotkey_setting);
         // One busy chord must not disable the other one.
         if let Err(error) = self.hotkeys.replace(toggle, None, || Ok(())) {
-            self.hotkey_errors[0] = format!(
-                "{} {} · {} ({error})",
-                self.tr("toggle_hotkey"),
-                self.hotkey_setting,
-                self.tr("hotkey_unavailable")
-            );
+            self.hotkey_errors[0] = Some((self.hotkey_setting.clone(), error));
         }
         if let Err(error) = self
             .hotkeys
             .replace(self.hotkeys.toggle, foreground, || Ok(()))
         {
-            self.hotkey_errors[1] = format!(
-                "{} {} · {} ({error})",
-                self.tr("foreground_hotkey"),
-                self.foreground_hotkey_setting,
-                self.tr("hotkey_unavailable")
-            );
+            self.hotkey_errors[1] = Some((self.foreground_hotkey_setting.clone(), error));
         }
     }
 
@@ -63,10 +54,10 @@ impl App {
                 .replace("{name}", name)
                 .replace("{key}", raw)
                 .replace("{active}", &active)
-                .replace("{error}", &error.to_string());
+                .replace("{error}", &errors::describe(self.language, &error));
             return Task::none();
         }
-        self.hotkey_errors[index].clear();
+        self.hotkey_errors[index] = None;
         let value = hotkey.map_or_else(|| "off".into(), HotKey::to_storage);
         self.status = format!("{name} · {value}");
         if id == TOGGLE_ID {
@@ -92,7 +83,7 @@ impl App {
             } if Some(id) == self.hotkeys.move_foreground.map(HotKey::registration_id) => {
                 self.status = self
                     .move_foreground_global(foreground, cursor, win32::foreground_window_target)
-                    .unwrap_or_else(|error| error.to_string());
+                    .unwrap_or_else(|error| errors::describe(self.language, &error));
                 Task::none()
             }
             // Queued before a shortcut was disabled or reassigned.
@@ -109,13 +100,13 @@ impl App {
         if win32::is_foreground(self.manager_hwnd) {
             if toggle {
                 if let Err(error) = win32::minimize_manager(self.manager_hwnd) {
-                    self.status = error.to_string();
+                    self.status = errors::describe(self.language, &error);
                 }
             }
             return Task::none();
         }
         if let Err(error) = win32::recall_with_window(self.manager_hwnd) {
-            self.status = format!("唤出失败: {error}");
+            self.status = self.failure("recall_failed", &error);
             return Task::none();
         }
         self.refresh();
@@ -129,26 +120,28 @@ impl App {
         current: impl FnOnce() -> Option<WindowTarget>,
     ) -> std::io::Result<String> {
         use std::io::Error;
-        let target = target.ok_or_else(|| Error::other("前台窗口已失效，未移动"))?;
+        let target = target.ok_or_else(|| Error::other(errors::FOREGROUND_GONE))?;
         if target.pid == std::process::id() {
-            return Err(Error::other("前台是管理器窗口，未移动"));
+            return Err(Error::other(errors::FOREGROUND_MANAGER));
         }
         let screens = win32::enumerate_screens()?;
         let (index, _) = cursor
             .and_then(|point| super::commands::screen_at_cursor(&screens, point))
-            .ok_or_else(|| Error::other("无法确定鼠标所在屏幕，未移动"))?;
+            .ok_or_else(|| Error::other(errors::POINTER_UNKNOWN))?;
         let before = win32::capture_position(target, &screens)?;
         if current() != Some(target) {
-            return Err(Error::other("前台窗口已切换，未移动"));
+            return Err(Error::other(errors::FOREGROUND_CHANGED));
         }
         win32::move_window_to_screen(target.hwnd, index, &screens)?;
         let after = win32::window_placement(target.hwnd)
             .filter(|place| win32::is_current(target) && place.monitor == screens[index].monitor)
-            .ok_or_else(|| Error::other("窗口没有移到鼠标所在屏幕"))?;
+            .ok_or_else(|| Error::other(errors::POINTER_MOVE_FAILED))?;
         if before.changed(after) {
             self.last_move = Some(UndoBatch::single(before));
         }
-        Ok(format!("已将前台窗口移到屏幕 {}", index + 1))
+        Ok(self
+            .tr("foreground_moved")
+            .replace("{screen}", &(index + 1).to_string()))
     }
 }
 
@@ -195,12 +188,12 @@ mod tests {
         app.register_hotkeys(guard.hwnd());
         assert_eq!(app.hotkeys.toggle, None);
         assert_eq!(app.hotkeys.move_foreground, move_key);
-        assert!(app.hotkey_errors[0].contains("ctrl+alt+space"));
+        assert!(app.hotkey_errors[0].as_ref().unwrap().0 == "ctrl+alt+space");
         assert!(!settings::path().exists());
         drop(rival);
         let _ = app.update(Message::SaveHotKey);
         assert_eq!(app.hotkeys.toggle, space);
-        assert!(app.hotkey_errors[0].is_empty());
+        assert!(app.hotkey_errors[0].is_none());
         for invalid in ["invalid", "ctrl+alt+m"] {
             let _ = app.update(Message::HotKeyInput(invalid.into()));
             let _ = app.update(Message::SaveHotKey);

@@ -1,4 +1,5 @@
 use super::{App, Message};
+use crate::i18n::errors;
 use crate::model::{is_offscreen, Screen, ScreenTarget, WindowAction, WindowState, WindowTarget};
 use crate::templates::{LayoutTemplate, UndoBatch};
 use crate::win32;
@@ -17,22 +18,12 @@ pub(super) enum Command {
 pub(super) const ACTIONS: [(&str, Command); 7] = [
     ("center", Command::Center),
     ("activate", Command::Action(WindowAction::Activate)),
-    ("最大化", Command::Action(WindowAction::Maximize)),
-    ("最小化", Command::Action(WindowAction::Minimize)),
-    ("还原", Command::Action(WindowAction::Restore)),
+    ("maximize", Command::Action(WindowAction::Maximize)),
+    ("minimize", Command::Action(WindowAction::Minimize)),
+    ("restore", Command::Action(WindowAction::Restore)),
     ("topmost", Command::Action(WindowAction::ToggleTopmost)),
     ("close", Command::Action(WindowAction::Close)),
 ];
-
-pub(super) fn action_label(key: &'static str) -> &'static str {
-    match key {
-        "center" => "居中到当前屏幕",
-        "activate" => "激活到前台",
-        "topmost" => "置顶/取消置顶",
-        "close" => "关闭",
-        _ => key,
-    }
-}
 
 pub(super) fn screen_at_cursor(
     screens: &[Screen],
@@ -63,7 +54,7 @@ impl App {
         else {
             self.selected = None;
             self.multi_select.selected.retains_existing(&[]);
-            self.status = "目标窗口已失效，请刷新后重新选择".into();
+            self.status = self.tr("target_stale").into();
             return Task::none();
         };
         if let Command::Action(action) = command {
@@ -75,7 +66,7 @@ impl App {
         match self.move_selected(target, command) {
             Ok(position) => self.sync_window(target.hwnd, Some(position)),
             Err(error) => {
-                self.status = format!("移动失败: {error}");
+                self.status = self.failure("move_failed", &error);
                 Task::none()
             }
         }
@@ -91,7 +82,7 @@ impl App {
         if command == Command::RecoverOffscreen {
             let placement = before.placement();
             if placement.state != WindowState::Normal || !is_offscreen(&placement.rect, &screens) {
-                return Err(std::io::Error::other("窗口已可见或状态改变，无需找回"));
+                return Err(std::io::Error::other(errors::ALREADY_VISIBLE));
             }
         }
         let destination = match command {
@@ -105,9 +96,9 @@ impl App {
         };
         let screen = destination
             .and_then(|screen| screen.index_in(&screens))
-            .ok_or_else(|| std::io::Error::other("目标屏幕已断开、发生变化或鼠标不在任何屏幕上"))?;
+            .ok_or_else(|| std::io::Error::other(errors::NO_DESTINATION))?;
         if !win32::is_current(target) {
-            return Err(std::io::Error::other("目标窗口已失效"));
+            return Err(std::io::Error::other(errors::STALE));
         }
         if command == Command::RecoverOffscreen {
             let work = screens[screen].work_rect.unwrap_or(screens[screen].rect);
@@ -122,9 +113,9 @@ impl App {
         }
         let after = win32::window_placement(target.hwnd)
             .filter(|_| win32::is_current(target))
-            .ok_or_else(|| std::io::Error::other("无法读取移动后的窗口位置"))?;
+            .ok_or_else(|| std::io::Error::other(errors::READ_MOVED))?;
         if after.monitor != screens[screen].monitor {
-            return Err(std::io::Error::other("窗口没有移到指定屏幕"));
+            return Err(std::io::Error::other(errors::WRONG_SCREEN));
         }
         if before.changed(after) {
             self.last_move = Some(UndoBatch::single(before));
@@ -134,8 +125,11 @@ impl App {
             .iter()
             .position(|known| known.monitor == after.monitor)
             .map_or_else(
-                || "窗口已移动，请刷新屏幕列表".into(),
-                |index| format!("已移动到屏幕 {}", index + 1),
+                || self.tr("moved_refresh").into(),
+                |index| {
+                    self.tr("moved_screen")
+                        .replace("{screen}", &(index + 1).to_string())
+                },
             );
         if command == Command::RecoverOffscreen
             && win32::is_current(target)
@@ -164,7 +158,9 @@ impl App {
                 .any(|win| win.target() == *target && win32::is_managed(win, &self.exclude_rules))
         }) {
             self.last_move = None;
-            self.status = "撤销失败: 目标窗口已失效".into();
+            self.status = self
+                .tr("undo_failed")
+                .replace("{error}", self.tr("target_stale"));
             return Task::none();
         }
         match win32::enumerate_screens().and_then(|screens| {
@@ -179,7 +175,7 @@ impl App {
         }) {
             Ok(placements) => {
                 self.last_move = None;
-                self.status = "已撤销上次移动".into();
+                self.status = self.tr("undo_done").into();
                 let mut task = Task::none();
                 for (hwnd, placement) in placements {
                     task = Task::batch([task, self.sync_window(hwnd, Some(placement))]);
@@ -187,7 +183,7 @@ impl App {
                 task
             }
             Err(error) => {
-                self.status = format!("撤销失败: {error}");
+                self.status = self.failure("undo_failed", &error);
                 Task::none()
             }
         }
@@ -209,9 +205,7 @@ impl App {
                 task
             }
             Err(error) => {
-                self.status = self
-                    .tr("template_failed")
-                    .replace("{error}", &error.to_string());
+                self.status = self.failure("template_failed", &error);
                 Task::none()
             }
         }
@@ -261,9 +255,7 @@ impl App {
             && matches!(action, WindowAction::ToggleTopmost | WindowAction::Activate);
         self.status = match result {
             Ok(()) => self.tr("action_success").into(),
-            Err(error) => self
-                .tr("action_failed")
-                .replace("{error}", &error.to_string()),
+            Err(error) => self.failure("action_failed", &error),
         };
         if minimized_changed || (recapture && action == WindowAction::ToggleTopmost) {
             return self.sync_window(hwnd, placement);

@@ -4,6 +4,7 @@ use super::ffi::{
     ShowWindow, GWL_EXSTYLE, WS_EX_TOPMOST,
 };
 use super::windows::{window_placement, window_title};
+use crate::i18n::errors;
 use crate::model::{Rect, Screen, WindowAction, WindowPlacement, HWND};
 use std::mem;
 
@@ -21,7 +22,7 @@ fn restore_and_get_rect(hwnd: HWND) -> std::io::Result<Rect> {
         if IsWindow(hwnd) == 0 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
-                "stale window handle",
+                errors::STALE_HANDLE,
             ));
         }
         if IsIconic(hwnd) != 0 {
@@ -31,9 +32,7 @@ fn restore_and_get_rect(hwnd: HWND) -> std::io::Result<Rect> {
             ShowWindow(hwnd, SW_RESTORE);
         }
         if IsIconic(hwnd) != 0 || IsZoomed(hwnd) != 0 {
-            return Err(std::io::Error::other(
-                "could not restore window for movement",
-            ));
+            return Err(std::io::Error::other(errors::RESTORE_MOVE));
         }
         let mut rect: RawRect = mem::zeroed();
         if GetWindowRect(hwnd, &mut rect) == 0 {
@@ -53,7 +52,7 @@ pub(crate) fn move_window_rect(hwnd: HWND, rect: Rect) -> std::io::Result<Window
     if unsafe { IsWindow(hwnd) } == 0 {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            "stale window handle",
+            errors::STALE_HANDLE,
         ));
     }
     let _ = restore_and_get_rect(hwnd)?;
@@ -71,7 +70,7 @@ pub(crate) fn move_window_rect(hwnd: HWND, rect: Rect) -> std::io::Result<Window
             return Err(std::io::Error::last_os_error());
         }
     }
-    window_placement(hwnd).ok_or_else(|| std::io::Error::other("cannot read window after move"))
+    window_placement(hwnd).ok_or_else(|| std::io::Error::other(errors::READ_MOVED))
 }
 
 /// Resolve the target against the actual restored size before positioning the window.
@@ -87,7 +86,7 @@ pub fn move_window_with(
             return Err(std::io::Error::last_os_error());
         }
     }
-    window_placement(hwnd).ok_or_else(|| std::io::Error::other("cannot read window after move"))
+    window_placement(hwnd).ok_or_else(|| std::io::Error::other(errors::READ_MOVED))
 }
 
 /// Move a window to the center of a physical screen.
@@ -97,15 +96,12 @@ pub fn move_window_to_screen(
     screens: &[Screen],
 ) -> std::io::Result<Rect> {
     let screen = screens.get(screen_index).ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "screen index out of range",
-        )
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, errors::SCREEN_RANGE)
     })?;
     if unsafe { IsWindow(hwnd) } == 0 {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            "stale window handle",
+            errors::STALE_HANDLE,
         ));
     }
     let rect = restore_and_get_rect(hwnd)?;
@@ -147,7 +143,7 @@ pub fn apply_window_action(hwnd: HWND, action: WindowAction) -> std::io::Result<
         if IsWindow(hwnd) == 0 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
-                "stale window handle",
+                errors::STALE_HANDLE,
             ));
         }
         let lower_title = window_title(hwnd).to_lowercase();
@@ -157,7 +153,7 @@ pub fn apply_window_action(hwnd: HWND, action: WindowAction) -> std::io::Result<
         {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
-                "manager window actions are disabled",
+                errors::MANAGER_DISABLED,
             ));
         }
         match action {
@@ -191,7 +187,7 @@ pub fn apply_window_action(hwnd: HWND, action: WindowAction) -> std::io::Result<
                 }
                 let current = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST != 0;
                 if current == topmost || IsWindow(hwnd) == 0 {
-                    return Err(std::io::Error::other("could not verify topmost change"));
+                    return Err(std::io::Error::other(errors::VERIFY_TOPMOST));
                 }
             }
             WindowAction::Close => {
@@ -206,7 +202,7 @@ pub fn apply_window_action(hwnd: HWND, action: WindowAction) -> std::io::Result<
                 if SetForegroundWindow(hwnd) == 0 && GetForegroundWindow() != hwnd {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::PermissionDenied,
-                        "Windows 拒绝激活目标窗口",
+                        errors::ACTIVATE_DENIED,
                     ));
                 }
             }

@@ -15,6 +15,7 @@ use iced::{Rectangle, Task};
 
 pub(super) const SEARCH: &str = "window-search";
 pub(super) const LIST: &str = "window-results";
+pub(super) const SIDEBAR: &str = "sidebar";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Shortcut {
@@ -157,7 +158,8 @@ pub(super) fn row_id(hwnd: usize) -> Id {
 // Measure the actual card after layout. Titles can wrap and group headers
 // and thumbnail sizes vary, so the row index alone cannot give a pixel offset.
 pub(super) struct Reveal {
-    target: Id,
+    scroll_id: Id,
+    target: Option<Id>,
     viewport: Option<(Rectangle, f32)>,
     offset: Option<f32>,
 }
@@ -171,9 +173,30 @@ impl Reveal {
 
     pub(super) fn new(hwnd: usize) -> Self {
         Self {
-            target: row_id(hwnd),
+            scroll_id: Id::new(LIST),
+            target: Some(row_id(hwnd)),
             viewport: None,
             offset: None,
+        }
+    }
+
+    pub(super) fn sidebar_focus() -> Self {
+        Self {
+            scroll_id: Id::new(SIDEBAR),
+            target: None,
+            viewport: None,
+            offset: None,
+        }
+    }
+
+    fn reveal(&mut self, row: Rectangle) {
+        if let Some((bounds, current)) = self.viewport {
+            self.offset = Some(reveal_offset(
+                row.y - bounds.y,
+                row.height,
+                current,
+                bounds.height,
+            ));
         }
     }
 }
@@ -195,21 +218,25 @@ impl<T: Send + 'static> Operation<T> for Reveal {
         translation: Vector,
         _: &mut dyn Scrollable,
     ) {
-        if id == Some(&Id::new(LIST)) {
+        if id == Some(&self.scroll_id) {
             self.viewport = Some((bounds, translation.y));
         }
     }
 
     fn container(&mut self, id: Option<&Id>, row: Rectangle) {
-        if id == Some(&self.target) {
-            if let Some((bounds, current)) = self.viewport {
-                self.offset = Some(reveal_offset(
-                    row.y - bounds.y,
-                    row.height,
-                    current,
-                    bounds.height,
-                ));
-            }
+        if self.target.is_some() && id == self.target.as_ref() {
+            self.reveal(row);
+        }
+    }
+
+    fn focusable(
+        &mut self,
+        _: Option<&Id>,
+        bounds: Rectangle,
+        state: &mut dyn operation::focusable::Focusable,
+    ) {
+        if self.target.is_none() && state.is_focused() {
+            self.reveal(bounds);
         }
     }
 
@@ -218,7 +245,7 @@ impl<T: Send + 'static> Operation<T> for Reveal {
             return Outcome::None;
         };
         Outcome::Chain(Box::new(operation::scrollable::scroll_to(
-            Id::new(LIST),
+            self.scroll_id.clone(),
             operation::scrollable::AbsoluteOffset {
                 x: None,
                 y: Some(y),

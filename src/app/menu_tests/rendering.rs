@@ -34,8 +34,23 @@ fn draw(app: &App, size: Size, scale: f32, name: &str) -> Vec<u8> {
 }
 
 fn draw_at(app: &App, size: Size, scale: f32, name: &str, cursor: mouse::Cursor) -> Vec<u8> {
+    draw_with_cache_at(app, size, scale, name, Cache::default(), cursor)
+}
+
+fn draw_with_cache(app: &App, size: Size, scale: f32, name: &str, cache: Cache) -> Vec<u8> {
+    draw_with_cache_at(app, size, scale, name, cache, mouse::Cursor::Unavailable)
+}
+
+fn draw_with_cache_at(
+    app: &App,
+    size: Size,
+    scale: f32,
+    name: &str,
+    cache: Cache,
+    cursor: mouse::Cursor,
+) -> Vec<u8> {
     let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.));
-    let mut ui = UserInterface::build(app.view(), size, Cache::default(), &mut renderer);
+    let mut ui = UserInterface::build(app.view(), size, cache, &mut renderer);
     let theme = app.palette().iced_theme();
     let mut messages = Vec::new();
     let _ = ui.update(
@@ -101,7 +116,7 @@ fn render_manager_fixtures() {
     draw(&app, regular, 1., "context");
     draw(&app, narrow, 1., "context-small");
     app.menu.cancel();
-    app.language = Language::ZhTw;
+    app.apply_choices(LanguageMode::TraditionalChinese, ThemeMode::System);
     app.system_dark = true;
     let _ = app.update(Message::ListPress(11));
     let _ = app.update(Message::ControlPressed(true));
@@ -110,7 +125,7 @@ fn render_manager_fixtures() {
     let _ = app.update(Message::BatchMovePreview(0));
     draw(&app, narrow, 1.5, "preview");
     let mut app = scenario();
-    app.language = Language::ZhCn;
+    app.apply_choices(LanguageMode::SimplifiedChinese, ThemeMode::System);
     app.system_dark = true;
     app.view
         .group
@@ -127,7 +142,7 @@ fn render_manager_fixtures() {
     for lang in [Language::ZhCn, Language::ZhTw, Language::En] {
         let mut app = scenario();
         app.language = lang;
-        app.view.tools = view::tools(lang);
+        app.view = ViewSelector::new(lang, app.view.mode(), app.view.theme());
         app.settings = Some(view::Section::ForegroundHotKey);
         let message = app
             .tr("update_available")
@@ -575,4 +590,5 @@ fn privacy_and_pin_change_the_rendered_thumbnail_in_both_views() {
 }
 
 mod interaction;
+mod localization;
 mod previews;

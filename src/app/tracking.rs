@@ -1,5 +1,6 @@
 use super::{App, Message, ViewMode};
-use crate::model::{Screen, WindowInfo, WindowPlacement, WindowState};
+use crate::model::WindowState;
+use crate::model::{Screen, WindowInfo, WindowPlacement, WindowTarget};
 use crate::win32;
 use iced::Task;
 
@@ -8,7 +9,7 @@ const DESKTOP_QUEUE: usize = 16;
 #[derive(Default)]
 struct DesktopSnapshot {
     screens: Vec<Screen>,
-    placements: Vec<(usize, Option<WindowPlacement>)>,
+    placements: Vec<(WindowTarget, Option<WindowPlacement>)>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -25,16 +26,16 @@ impl DesktopSnapshot {
     pub(super) fn observe(
         &mut self,
         screens: Vec<Screen>,
-        placements: Vec<(usize, Option<WindowPlacement>)>,
+        placements: Vec<(WindowTarget, Option<WindowPlacement>)>,
     ) -> DesktopChange {
         if self.screens != screens {
             self.screens = screens;
             self.placements = placements;
             return DesktopChange::ScreensChanged { moved: Vec::new() };
         }
-        let old_ids: Vec<usize> = self.placements.iter().map(|(hwnd, _)| *hwnd).collect();
-        let new_ids: Vec<usize> = placements.iter().map(|(hwnd, _)| *hwnd).collect();
-        if old_ids != new_ids {
+        let old_ids = self.placements.iter().map(|(target, _)| target);
+        let new_ids = placements.iter().map(|(target, _)| target);
+        if old_ids.ne(new_ids) {
             self.placements = placements;
             return DesktopChange::WindowListChanged;
         }
@@ -43,7 +44,7 @@ impl DesktopSnapshot {
             .iter()
             .zip(placements.iter())
             .filter(|((_, old), (_, new))| old != new)
-            .map(|((hwnd, _), _)| *hwnd)
+            .map(|((target, _), _)| target.hwnd)
             .collect();
         self.placements = placements;
         if changed.is_empty() {
@@ -83,7 +84,7 @@ impl WatchDesktop {
                 let windows = win32::enumerate_windows_excluding(0, &screens, &rules);
                 let placements = windows
                     .iter()
-                    .map(|win| (win.hwnd, win32::window_placement(win.hwnd)))
+                    .map(|win| (win.target(), win32::window_placement(win.hwnd)))
                     .collect();
                 // Back pressure belongs on this watcher thread. A temporarily
                 // full channel must not permanently stop desktop updates.
@@ -131,11 +132,12 @@ impl App {
                     self.strip_offsets.clear();
                     self.last_move = None;
                     self.offscreen_panel = false;
+                    self.previews.clear();
                 }
                 self.status.clear();
             }
             Err(error) => {
-                self.status = format!("枚举失败: {error}");
+                self.status = self.failure("enumeration_failed", &error);
                 self.screens.clear();
                 self.windows.clear();
             }
@@ -187,7 +189,7 @@ impl App {
             self.multi_select.selected.retains_existing(&self.windows);
             self.reveal_strip_items();
             if lost_target {
-                self.status = "目标窗口已失效，请重新选择".into();
+                self.status = self.tr("target_stale").into();
             }
             return Task::none();
         };
@@ -265,6 +267,9 @@ mod preview_tests {
             DesktopChange::ScreensChanged { .. }
         ));
         let first = vec![screen(1)];
+        let original = WindowTarget { hwnd: 11, pid: 1 };
+        let replacement = WindowTarget { hwnd: 11, pid: 2 };
+        let other = WindowTarget { hwnd: 22, pid: 2 };
         let placement = WindowPlacement {
             rect: Rect {
                 right: 800,
@@ -276,11 +281,15 @@ mod preview_tests {
             topmost: false,
         };
         assert_eq!(
-            snapshot.observe(first.clone(), vec![(11, Some(placement))]),
+            snapshot.observe(first.clone(), vec![(original, Some(placement))]),
             DesktopChange::WindowListChanged
         );
         assert_eq!(
-            snapshot.observe(first.clone(), vec![(11, Some(placement))]),
+            snapshot.observe(first.clone(), vec![(replacement, Some(placement))]),
+            DesktopChange::WindowListChanged
+        );
+        assert_eq!(
+            snapshot.observe(first.clone(), vec![(replacement, Some(placement))]),
             DesktopChange::None
         );
         let restored = WindowPlacement {
@@ -288,19 +297,25 @@ mod preview_tests {
             ..placement
         };
         assert_eq!(
-            snapshot.observe(first.clone(), vec![(11, Some(restored))]),
+            snapshot.observe(first.clone(), vec![(replacement, Some(restored))]),
             DesktopChange::PlacementsChanged(vec![11])
         );
         assert_eq!(
-            snapshot.observe(first.clone(), vec![(11, None)]),
+            snapshot.observe(first.clone(), vec![(replacement, None)]),
             DesktopChange::PlacementsChanged(vec![11])
         );
         assert_eq!(
-            snapshot.observe(first.clone(), vec![(11, Some(placement)), (22, None)]),
+            snapshot.observe(
+                first.clone(),
+                vec![(replacement, Some(placement)), (other, None)]
+            ),
             DesktopChange::WindowListChanged
         );
         assert!(matches!(
-            snapshot.observe(vec![screen(1), screen(2)], vec![(11, Some(placement))]),
+            snapshot.observe(
+                vec![screen(1), screen(2)],
+                vec![(replacement, Some(placement))]
+            ),
             DesktopChange::ScreensChanged { .. }
         ));
     }
@@ -321,29 +336,30 @@ mod preview_tests {
     #[test]
     fn resize_waits_for_stable_bounds_and_reports_once() {
         let mut snapshot = DesktopSnapshot::default();
+        let target = WindowTarget { hwnd: 11, pid: 1 };
         for width in [800, 1010, 1280] {
             let change = snapshot.observe(
                 vec![screen(1)],
-                vec![(11, Some(placement(width, WindowState::Normal)))],
+                vec![(target, Some(placement(width, WindowState::Normal)))],
             );
             assert_ne!(change, DesktopChange::None);
         }
         assert_eq!(
             snapshot.observe(
                 vec![screen(1)],
-                vec![(11, Some(placement(1280, WindowState::Normal)))]
+                vec![(target, Some(placement(1280, WindowState::Normal)))]
             ),
             DesktopChange::None
         );
         assert_eq!(
             snapshot.observe(
                 vec![screen(1)],
-                vec![(11, Some(placement(1280, WindowState::Maximized)))]
+                vec![(target, Some(placement(1280, WindowState::Maximized)))]
             ),
             DesktopChange::PlacementsChanged(vec![11])
         );
         assert_eq!(
-            snapshot.observe(vec![screen(1)], vec![(11, None)]),
+            snapshot.observe(vec![screen(1)], vec![(target, None)]),
             DesktopChange::PlacementsChanged(vec![11])
         );
     }
@@ -353,7 +369,7 @@ mod preview_tests {
         let mut snapshot = DesktopSnapshot::default();
         let entries = |state| {
             (1..=24)
-                .map(|hwnd| (hwnd, Some(placement(640, state))))
+                .map(|hwnd| (WindowTarget { hwnd, pid: 1 }, Some(placement(640, state))))
                 .collect()
         };
         let screens = vec![screen(1)];
@@ -429,6 +445,48 @@ mod preview_tests {
             app.previews.requests[&21].source,
             crate::app::preview::Source::Normal
         );
+    }
+
+    #[test]
+    fn full_snapshot_refresh_invalidates_changed_sources_and_drops_missing_targets() {
+        let mut app = App::default();
+        for hwnd in [1, 2, 3, 4, 5] {
+            app.windows.push(WindowInfo {
+                hwnd,
+                pid: 1,
+                title: "Shared".into(),
+                program: "Fixture".into(),
+                screen: 0,
+                rect: placement(800, WindowState::Normal).rect,
+                state: WindowState::Normal,
+                topmost: false,
+            });
+        }
+        let _ = app.capture_previews();
+        let first = app.previews.generation;
+        let handle = image::Handle::from_rgba(1, 1, vec![255; 4]);
+        let stale = Preview {
+            source: crate::app::preview::Source::Normal,
+            list: handle.clone(),
+            layout: handle,
+            captured: true,
+        };
+        for hwnd in 1..=5 {
+            app.previews.accept(hwnd, first, stale.clone());
+        }
+        app.windows[0].pid = 2;
+        app.windows[1].rect.bottom += 100;
+        app.windows[2].state = WindowState::Minimized;
+        app.windows.pop();
+        app.previews.retain_windows(&app.windows);
+        let _ = app.capture_previews();
+        for hwnd in [1, 2, 3, 5] {
+            app.previews.accept(hwnd, first, stale.clone());
+            assert!(!app.previews.frames.contains_key(&hwnd), "stale {hwnd}");
+        }
+        assert!(!app.previews.requests.contains_key(&5));
+        assert_eq!(app.previews.requests[&4].generation, first);
+        assert_eq!(app.previews.frames[&4].layout, stale.layout);
     }
 
     #[test]

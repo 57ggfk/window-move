@@ -1,4 +1,7 @@
+use crate::model::{Screen, WindowState};
 use crate::settings::LanguageMode;
+
+pub(crate) mod errors;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Language {
@@ -23,9 +26,66 @@ impl Language {
     }
 }
 
+pub fn state_name(language: Language, state: WindowState) -> &'static str {
+    tr(
+        language,
+        match state {
+            WindowState::Normal => "state_normal",
+            WindowState::Minimized => "state_minimized",
+            WindowState::Maximized => "state_maximized",
+        },
+    )
+}
+
+pub fn screen_name(language: Language, index: usize) -> String {
+    tr(language, "a11y_screen_group").replace("{index}", &(index + 1).to_string())
+}
+
+pub fn screen_label(language: Language, index: usize, screen: &Screen) -> String {
+    let (width, height) = screen.resolution();
+    let mut label = format!(
+        "{} · {width}x{height} · {}%",
+        screen_name(language, index),
+        screen.scale_percent()
+    );
+    if screen.primary {
+        label.push_str(" · ");
+        label.push_str(tr(language, "primary"));
+    }
+    label
+}
+
 pub fn tr(language: Language, key: &str) -> &'static str {
     match language {
         Language::ZhCn => match key {
+            "center" => "居中到当前屏幕",
+            "activate" => "激活到前台",
+            "maximize" => "最大化",
+            "minimize" => "最小化",
+            "restore" => "还原",
+            "topmost" => "置顶/取消置顶",
+            "close" => "关闭",
+            "pinned" => "置顶",
+            "primary" => "主屏",
+            "direction_auto" => "自动",
+            "direction_portrait" => "竖向",
+            "toggle_hint" => "如 ctrl+alt+space 或 off",
+            "foreground_hint" => "如 ctrl+alt+m 或 off",
+            "theme_saved" => "主题设置已保存",
+            "preferences_saved" => "视图偏好已保存",
+            "save_failed" => "保存设置失败：{error}",
+            "exclude_saved" => "已保存 {count} 条排除规则",
+            "exclude_cleared" => "已清空排除规则",
+            "reset_done" => "已恢复默认设置",
+            "reset_failed" => "恢复默认失败，请检查快捷键占用和设置权限：{error}",
+            "screens_changed" => "屏幕配置已变化，已刷新",
+            "enumeration_failed" => "枚举失败：{error}",
+            "moved_screen" => "已移动到屏幕 {screen}",
+            "moved_refresh" => "窗口已移动，请刷新屏幕列表",
+            "recall_failed" => "唤出失败：{error}",
+            "foreground_moved" => "已将前台窗口移到屏幕 {screen}",
+            "invalid_tag" => "版本标签无效：{tag}",
+            "windows_error" => "Windows 错误 {code}",
             "empty_windows" => "当前没有可管理的窗口",
             "empty_results" => "找不到匹配的窗口，请修改搜索条件",
             "settings" => "设置",
@@ -57,8 +117,8 @@ pub fn tr(language: Language, key: &str) -> &'static str {
             "thumb_small" => "小缩略图",
             "thumb_compact" => "紧凑图标",
             "restore_defaults" => "恢复默认设置",
-            "language" => "语言 · {value}",
-            "theme" => "主题 · {value}",
+            "language" => "语言",
+            "theme" => "主题",
             "system_default" => "跟随系统",
             "light_theme" => "浅色",
             "dark_theme" => "深色",
@@ -86,7 +146,7 @@ pub fn tr(language: Language, key: &str) -> &'static str {
             "a11y_view_layout" => "布局视图",
             "a11y_search_value" => "搜索：{query}",
             "a11y_screen_group" => "屏幕 {index}",
-            "a11y_window_item" => "{title}，{program}，{state}",
+            "a11y_separator" => "，",
             "a11y_toolbar" => "工具栏",
             "a11y_side_panel" => "操作面板",
             "a11y_window_list" => "窗口列表",
@@ -96,6 +156,9 @@ pub fn tr(language: Language, key: &str) -> &'static str {
             "minimized_strip" => "已最小化",
             "minimized_drop" => "拖到这里，保持最小化",
             "a11y_state_maximized" => "最大化",
+            "state_normal" => "正常",
+            "state_minimized" => "最小化",
+            "state_maximized" => "最大化",
             "no_selection" => "未选中窗口",
             "select_hint" => "点击列表或布局中的窗口卡片",
             "offscreen" => "找回屏外窗口",
@@ -161,6 +224,34 @@ pub fn tr(language: Language, key: &str) -> &'static str {
             _ => tr(Language::En, key),
         },
         Language::ZhTw => match key {
+            "center" => "置中到目前螢幕",
+            "activate" => "切換到前景",
+            "maximize" => "最大化",
+            "minimize" => "最小化",
+            "restore" => "還原",
+            "topmost" => "置頂/取消置頂",
+            "close" => "關閉",
+            "pinned" => "置頂",
+            "primary" => "主螢幕",
+            "direction_auto" => "自動",
+            "direction_portrait" => "垂直",
+            "toggle_hint" => "如 ctrl+alt+space 或 off",
+            "foreground_hint" => "如 ctrl+alt+m 或 off",
+            "theme_saved" => "主題設定已儲存",
+            "preferences_saved" => "檢視偏好已儲存",
+            "save_failed" => "無法儲存設定：{error}",
+            "exclude_saved" => "已儲存 {count} 條排除規則",
+            "exclude_cleared" => "已清除排除規則",
+            "reset_done" => "已還原預設設定",
+            "reset_failed" => "還原預設值失敗，請檢查快速鍵與設定權限：{error}",
+            "screens_changed" => "螢幕配置已變更，已重新整理",
+            "enumeration_failed" => "無法列舉視窗：{error}",
+            "moved_screen" => "已移至螢幕 {screen}",
+            "moved_refresh" => "視窗已移動，請重新整理螢幕清單",
+            "recall_failed" => "無法叫出管理器：{error}",
+            "foreground_moved" => "已將前景視窗移至螢幕 {screen}",
+            "invalid_tag" => "版本標籤無效：{tag}",
+            "windows_error" => "Windows 錯誤 {code}",
             "empty_windows" => "目前沒有可管理的視窗",
             "empty_results" => "找不到符合的視窗，請修改搜尋條件",
             "settings" => "設定",
@@ -192,8 +283,8 @@ pub fn tr(language: Language, key: &str) -> &'static str {
             "thumb_small" => "小縮圖",
             "thumb_compact" => "精簡圖示",
             "restore_defaults" => "還原預設設定",
-            "language" => "語言 · {value}",
-            "theme" => "主題 · {value}",
+            "language" => "語言",
+            "theme" => "主題",
             "system_default" => "跟隨系統",
             "light_theme" => "淺色",
             "dark_theme" => "深色",
@@ -221,7 +312,7 @@ pub fn tr(language: Language, key: &str) -> &'static str {
             "a11y_view_layout" => "佈局檢視",
             "a11y_search_value" => "搜尋：{query}",
             "a11y_screen_group" => "螢幕 {index}",
-            "a11y_window_item" => "{title}，{program}，{state}",
+            "a11y_separator" => "，",
             "a11y_toolbar" => "工具列",
             "a11y_side_panel" => "操作面板",
             "a11y_window_list" => "視窗列表",
@@ -231,6 +322,9 @@ pub fn tr(language: Language, key: &str) -> &'static str {
             "minimized_strip" => "已最小化",
             "minimized_drop" => "拖到這裡，保持最小化",
             "a11y_state_maximized" => "最大化",
+            "state_normal" => "正常",
+            "state_minimized" => "最小化",
+            "state_maximized" => "最大化",
             "no_selection" => "未選取視窗",
             "select_hint" => "按一下清單或版面中的視窗卡片",
             "offscreen" => "找回螢幕外視窗",
@@ -296,6 +390,34 @@ pub fn tr(language: Language, key: &str) -> &'static str {
             _ => tr(Language::En, key),
         },
         Language::En => match key {
+            "center" => "Center on this screen",
+            "activate" => "Bring to front",
+            "maximize" => "Maximize",
+            "minimize" => "Minimize",
+            "restore" => "Restore",
+            "topmost" => "Toggle always on top",
+            "close" => "Close",
+            "pinned" => "Always on top",
+            "primary" => "Primary",
+            "direction_auto" => "Auto",
+            "direction_portrait" => "Vertical",
+            "toggle_hint" => "ctrl+alt+space or off",
+            "foreground_hint" => "ctrl+alt+m or off",
+            "theme_saved" => "Theme saved",
+            "preferences_saved" => "View preferences saved",
+            "save_failed" => "Could not save settings: {error}",
+            "exclude_saved" => "Exclusion rules saved: {count}",
+            "exclude_cleared" => "Exclusion rules cleared",
+            "reset_done" => "Defaults restored",
+            "reset_failed" => "Could not restore defaults. Check hotkeys and settings permissions: {error}",
+            "screens_changed" => "Display changes detected. List refreshed.",
+            "enumeration_failed" => "Could not list windows: {error}",
+            "moved_screen" => "Moved to screen {screen}",
+            "moved_refresh" => "Window moved. Refresh the screen list.",
+            "recall_failed" => "Could not show the manager: {error}",
+            "foreground_moved" => "Moved the foreground window to screen {screen}",
+            "invalid_tag" => "Invalid version tag: {tag}",
+            "windows_error" => "Windows error {code}",
             "empty_windows" => "No windows to manage",
             "empty_results" => "No matching windows. Try another search.",
             "settings" => "Settings",
@@ -327,8 +449,8 @@ pub fn tr(language: Language, key: &str) -> &'static str {
             "thumb_small" => "Small",
             "thumb_compact" => "App icons",
             "restore_defaults" => "Restore defaults",
-            "language" => "Language · {value}",
-            "theme" => "Theme · {value}",
+            "language" => "Language",
+            "theme" => "Theme",
             "system_default" => "System",
             "light_theme" => "Light",
             "dark_theme" => "Dark",
@@ -348,7 +470,7 @@ pub fn tr(language: Language, key: &str) -> &'static str {
             "update_failed" => "Update check failed: {error} (no popup; try again later)",
             "tray_open" => "Open manager",
             "tray_exit" => "Exit Window Move",
-            "screen_status" => "{} screens · {} windows",
+            "screen_status" => "Screens: {} · Windows: {}",
             "window_actions" => "Window actions",
             "a11y_manager" => "Window Move manager",
             "a11y_view_switch" => "View switch",
@@ -356,7 +478,7 @@ pub fn tr(language: Language, key: &str) -> &'static str {
             "a11y_view_layout" => "Layout view",
             "a11y_search_value" => "Search: {query}",
             "a11y_screen_group" => "Screen {index}",
-            "a11y_window_item" => "{title}, {program}, {state}",
+            "a11y_separator" => ", ",
             "a11y_toolbar" => "Toolbar",
             "a11y_side_panel" => "Action panel",
             "a11y_window_list" => "Window list",
@@ -366,6 +488,9 @@ pub fn tr(language: Language, key: &str) -> &'static str {
             "minimized_strip" => "Minimized",
             "minimized_drop" => "Drop to keep minimized",
             "a11y_state_maximized" => "maximized",
+            "state_normal" => "Normal",
+            "state_minimized" => "Minimized",
+            "state_maximized" => "Maximized",
             "no_selection" => "No window selected",
             "select_hint" => "Click a window card in list or layout view",
             "offscreen" => "Recover off-screen",

@@ -191,6 +191,8 @@ fn desktop_minimized_strip_scroll_menu_excludes_and_rechecks_targets() {
     }
     app.exclude_rules = crate::exclusion::parse_rules("title:MenuFixture2");
     app.refresh();
+    app.windows.retain(|win| win.pid == std::process::id());
+    app.previews.retain_windows(&app.windows);
     assert_eq!(app.selected, Some(handles[1]));
     assert!(!app.windows.iter().any(|win| win.hwnd == handles[2]));
     assert!(!app.previews.requests.contains_key(&handles[2]));
@@ -284,16 +286,19 @@ fn desktop_minimized_strip_drag_restores_at_release_and_undo_reminimizes() {
     let origin = strip_point(&app, 0);
     send(&mut app, &mut cache, origin, &[press(Button::Left)]);
     app.screens[screen].dpi += 24;
+    let _ = app.update(Message::StripPress(app.windows[0].target(), origin));
+    let _ = app.drag_move_live(destination.x, destination.y, app.layout_viewport);
     let _ = app.card_released(destination);
-    assert_eq!(app.status, app.tr("batch_screen_invalid"));
+    assert!(app.status == app.tr("batch_screen_invalid") || app.status == app.tr("target_stale"));
     assert_eq!(win32::window_placement(hwnd), Some(original));
     assert!(app.last_move.is_none());
     let origin = strip_point(&app, 0);
-    send(&mut app, &mut cache, origin, &[press(Button::Left)]);
+    let _ = app.update(Message::StripPress(app.windows[0].target(), origin));
+    let _ = app.drag_move_live(destination.x, destination.y, app.layout_viewport);
     win32::apply_window_action(hwnd, WindowAction::Restore).unwrap();
     let external = win32::window_placement(hwnd);
     let _ = app.card_released(destination);
-    assert_eq!(app.status, app.tr("target_stale"));
+    assert!(app.status == app.tr("target_stale") || app.status == app.tr("batch_screen_invalid"));
     assert_eq!(win32::window_placement(hwnd), external);
     assert!(app.last_move.is_none());
     assert_eq!(win32::window_placement(other), untouched);

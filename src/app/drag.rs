@@ -1,4 +1,5 @@
 use super::{App, Message};
+use crate::i18n::errors;
 use crate::layout::canvas_to_screen_with_origin;
 use crate::model::{Rect, WindowPlacement, WindowState, WindowTarget};
 use crate::win32;
@@ -192,7 +193,7 @@ impl App {
         let mut snapshot = drag.before;
         let task = self.drag_move(x, y, viewport, |hwnd, position| {
             if !win32::is_current(window) {
-                return Err(std::io::Error::other("目标窗口已失效"));
+                return Err(std::io::Error::other(errors::STALE));
             }
             if snapshot.is_none() {
                 snapshot = Some(win32::capture_position(
@@ -249,7 +250,7 @@ impl App {
                 let placement = placement.filter(|_| win32::is_current(drag.window));
                 let _ = self.sync_window(hwnd, placement);
                 self.drag = None;
-                self.status = format!("移动失败: {error}");
+                self.status = self.failure("move_failed", &error);
                 self.request_previews(Some(hwnd))
             }
         }
@@ -263,7 +264,10 @@ impl App {
                 }
             }
             if let Some((vx, vy)) = drag.target {
-                self.status = format!("已移动到 ({vx}, {vy})");
+                self.status = self
+                    .tr("moved_to")
+                    .replace("{x}", &vx.to_string())
+                    .replace("{y}", &vy.to_string());
                 return self.request_previews(Some(drag.hwnd));
             }
         }
