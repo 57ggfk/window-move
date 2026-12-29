@@ -1,4 +1,4 @@
-use super::preview::{fitted_size, pending_preview, private_preview, pushpin};
+use super::preview::{fitted_size, pushpin};
 use super::view::truncate_title;
 use super::{shortcuts, App, Message, ThumbnailMode};
 use crate::layout::LayoutDirection;
@@ -119,17 +119,11 @@ impl App {
         let thumb_size = match self.thumb {
             ThumbnailMode::Large => (120, 68),
             ThumbnailMode::Small => (80, 46),
-            ThumbnailMode::Compact => (48, 30),
+            ThumbnailMode::Compact => (32, 32),
         };
-        let preview = if self.privacy_mode {
-            private_preview()
-        } else {
-            self.previews
-                .frames
-                .get(&win.hwnd)
-                .map(|preview| &preview.list)
-                .unwrap_or_else(|| pending_preview())
-        };
+        let preview = self
+            .preview_source()
+            .image(self.previews.frames.get(&hwnd), super::ViewMode::List);
         let image = image(preview)
             .width(thumb_size.0)
             .height(thumb_size.1)

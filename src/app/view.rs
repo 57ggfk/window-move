@@ -1,7 +1,7 @@
 use super::commands::{Command, ACTIONS};
 use super::{shortcuts, App, Message, ThumbnailMode, ViewMode};
 use crate::layout::LayoutDirection;
-use crate::settings::LanguageMode;
+use crate::settings::{LanguageMode, PrivacyMode};
 use crate::templates::LayoutTemplate;
 use iced::widget::{column, container, row, scrollable, text, Column};
 use iced::{Alignment, Element, Length};
@@ -427,6 +427,17 @@ impl App {
             .shortcuts(
                 Shortcuts::none().with(iced_cube::primitives::input::Shortcut::EscapeUnfocus),
             );
+        let privacy = |mode, label| {
+            iced::widget::radio(
+                self.tr(label),
+                mode,
+                Some(self.privacy_mode),
+                Message::PrivacySelected,
+            )
+            .size(15)
+            .text_size(13)
+            .spacing(6)
+        };
         let header = row![
             text(self.tr("settings_center"))
                 .size(15)
@@ -464,13 +475,11 @@ impl App {
             exclusion,
             action(self.tr("save_exclusion_rules")).on_press(Message::SaveExclusionRules),
             action(self.tr("clear_exclusion_rules")).on_press(Message::ClearExclusionRules),
-            switch(self.privacy_mode)
-                .label(if self.privacy_mode {
-                    self.tr("privacy_mode_on")
-                } else {
-                    self.tr("privacy_mode_off")
-                })
-                .on_toggle(|_| Message::TogglePrivacyMode),
+            text(self.tr("privacy_title")),
+            privacy(PrivacyMode::Normal, "privacy_normal"),
+            privacy(PrivacyMode::Glass, "privacy_glass"),
+            privacy(PrivacyMode::Hidden, "privacy_hidden"),
+            text(self.tr("privacy_hint")).size(12).width(Length::Fill),
             text(self.tr("view_prefs")),
             action(self.thumbnail_tool().0)
                 .on_press(Message::ThumbnailModeSelected(self.thumbnail_tool().1)),
@@ -490,9 +499,9 @@ impl App {
 
     fn thumbnail_tool(&self) -> (&'static str, ThumbnailMode) {
         match self.thumb {
-            ThumbnailMode::Large => ("大缩略图", ThumbnailMode::Small),
-            ThumbnailMode::Small => ("小缩略图", ThumbnailMode::Compact),
-            ThumbnailMode::Compact => ("紧凑", ThumbnailMode::Large),
+            ThumbnailMode::Large => (self.tr("thumb_large"), ThumbnailMode::Small),
+            ThumbnailMode::Small => (self.tr("thumb_small"), ThumbnailMode::Compact),
+            ThumbnailMode::Compact => (self.tr("thumb_compact"), ThumbnailMode::Large),
         }
     }
 
@@ -547,7 +556,11 @@ impl App {
         .width(116);
         row![
             view_switch,
-            tool,
+            // Reserve a fixed slot so search stays put. Let the button fit
+            // its label so tiny-skia repaints its whole border on a resize.
+            container(tool)
+                .width(88)
+                .padding(iced::Padding::ZERO.right(4)),
             search,
             topmost,
             self.template_menu.view(trigger),

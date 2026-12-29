@@ -106,6 +106,14 @@ impl ThumbnailMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PrivacyMode {
+    #[default]
+    Normal,
+    Glass,
+    Hidden,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub toggle: Option<HotKey>,
@@ -114,7 +122,7 @@ pub struct Settings {
     pub language: LanguageMode,
     pub startup: StartupMode,
     pub exclude_rules: Vec<String>,
-    pub privacy_mode: bool,
+    pub privacy_mode: PrivacyMode,
     pub thumb: ThumbnailMode,
     pub direction: LayoutDirection,
 }
@@ -129,7 +137,7 @@ impl Default for Settings {
             language: LanguageMode::System,
             startup: StartupMode::Manual,
             exclude_rules: Vec::new(),
-            privacy_mode: false,
+            privacy_mode: PrivacyMode::Normal,
             thumb: ThumbnailMode::Large,
             direction: LayoutDirection::Auto,
         }
@@ -139,6 +147,8 @@ impl Default for Settings {
 impl Settings {
     pub fn parse(text: &str) -> Self {
         let mut settings = Self::default();
+        let mut private = false;
+        let mut frosted_glass = false;
         for line in text.lines() {
             let line = line.trim();
             let Some((key, value)) = line.split_once('=') else {
@@ -172,9 +182,8 @@ impl Settings {
                         })
                         .collect();
                 }
-                "privacy_mode" => {
-                    settings.privacy_mode = value.trim().eq_ignore_ascii_case("true");
-                }
+                "privacy_mode" => private = value.eq_ignore_ascii_case("true"),
+                "frosted_glass" => frosted_glass = value.eq_ignore_ascii_case("true"),
                 "thumb_mode" => settings.thumb = ThumbnailMode::parse(value),
                 "layout_direction" => {
                     settings.direction = match value.to_ascii_lowercase().as_str() {
@@ -185,6 +194,13 @@ impl Settings {
                 _ => {}
             }
         }
+        // Older builds understand only privacy_mode. Both protected choices
+        // serialize as true so a downgrade always stops capture.
+        settings.privacy_mode = match (private, frosted_glass) {
+            (true, true) => PrivacyMode::Glass,
+            (true, false) => PrivacyMode::Hidden,
+            (false, _) => PrivacyMode::Normal,
+        };
         settings
     }
 
@@ -194,7 +210,7 @@ impl Settings {
             move_foreground: self.move_foreground,
         };
         format!(
-            "toggle={}\nmove_foreground={}\ntheme={}\nlanguage={}\nstartup={}\nexclude_rules={}\nprivacy_mode={}\nthumb_mode={}\nlayout_direction={}\n",
+            "toggle={}\nmove_foreground={}\ntheme={}\nlanguage={}\nstartup={}\nexclude_rules={}\nprivacy_mode={}\nfrosted_glass={}\nthumb_mode={}\nlayout_direction={}\n",
             hotkeys.to_storage(),
             self.move_foreground
                 .map_or_else(|| "off".into(), HotKey::to_storage),
@@ -202,7 +218,8 @@ impl Settings {
             self.language.storage(),
             self.startup.storage(),
             self.exclude_rules.join(";"),
-            self.privacy_mode,
+            self.privacy_mode != PrivacyMode::Normal,
+            self.privacy_mode == PrivacyMode::Glass,
             self.thumb.storage(),
             match self.direction {
                 LayoutDirection::Auto => "auto",
@@ -275,7 +292,7 @@ mod tests {
         assert_eq!(defaults.theme, ThemeMode::System);
         assert_eq!(defaults.language, LanguageMode::System);
         assert_eq!(defaults.startup, StartupMode::Manual);
-        assert!(!defaults.privacy_mode);
+        assert_eq!(defaults.privacy_mode, PrivacyMode::Normal);
         assert_eq!(defaults.thumb, ThumbnailMode::Large);
         assert_eq!(defaults.direction, LayoutDirection::Auto);
         assert_eq!(Settings::parse(&defaults.serialize()), defaults);
@@ -307,10 +324,28 @@ mod tests {
             parsed.exclude_rules,
             vec!["program:notepad.exe", "title:secret"]
         );
-        assert!(parsed.privacy_mode);
+        assert_eq!(parsed.privacy_mode, PrivacyMode::Hidden);
         assert_eq!(parsed.thumb, ThumbnailMode::Compact);
         assert_eq!(parsed.direction, LayoutDirection::Portrait);
         assert_eq!(Settings::parse(&parsed.serialize()), parsed);
+    }
+
+    #[test]
+    fn only_explicit_glass_opt_in_enables_frosted_capture() {
+        for old in [
+            "privacy_mode=true",
+            "privacy_mode=true\nfrosted_glass=invalid",
+        ] {
+            assert_eq!(Settings::parse(old).privacy_mode, PrivacyMode::Hidden);
+        }
+        let glass = Settings::parse("frosted_glass=true\nprivacy_mode=true");
+        assert_eq!(glass.privacy_mode, PrivacyMode::Glass);
+        assert!(glass.serialize().contains("privacy_mode=true\n"));
+        assert_eq!(Settings::parse(&glass.serialize()), glass);
+        assert_eq!(
+            Settings::parse("privacy_mode=false").privacy_mode,
+            PrivacyMode::Normal
+        );
     }
 
     #[test]

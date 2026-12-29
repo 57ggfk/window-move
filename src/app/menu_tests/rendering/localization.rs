@@ -137,11 +137,15 @@ fn choice_persistence_and_menu_invalidation() {
     use crate::settings::{self, Settings};
     assert!(settings::path().starts_with(std::env::current_dir().unwrap().join("target")));
     assert!(!settings::path().exists());
-    let initial = Settings::parse("theme=dark\nlanguage=zh-tw\ntoggle=off\nexclude_rules=program:editor.exe\nthumb_mode=compact\n");
-    settings::save(&initial).unwrap();
+    let legacy = "theme=dark\nlanguage=zh-tw\ntoggle=off\nexclude_rules=program:editor.exe\nthumb_mode=compact\nprivacy_mode=true\n";
+    std::fs::create_dir_all(settings::path().parent().unwrap()).unwrap();
+    std::fs::write(settings::path(), legacy).unwrap();
+    let initial = Settings::parse(legacy);
     let mut app = App::new(&["layout".into()]);
     assert_eq!(app.view.theme(), ThemeMode::Dark);
     assert_eq!(app.language, Language::ZhTw);
+    assert_eq!(app.privacy_mode, PrivacyMode::Hidden);
+    assert_eq!(app.preview_source(), preview::Source::Hidden);
     let data = scenario();
     app.screens = data.screens;
     app.windows = data.windows;
@@ -212,6 +216,9 @@ fn choice_persistence_and_menu_invalidation() {
         assert_eq!(reopened.language_mode, language);
         assert_eq!(reopened.language, app.language);
         assert_eq!(reopened.view.theme(), theme);
+        assert_eq!(reopened.privacy_mode, PrivacyMode::Hidden);
+        assert_eq!(reopened.preview_source(), preview::Source::Icon);
+        assert_eq!(app.preview_source(), preview::Source::Hidden);
         assert_eq!(
             settings::load(),
             Settings {
@@ -234,11 +241,20 @@ fn choice_persistence_and_menu_invalidation() {
             .iter()
             .any(|node| node.automation_id == selected && node.selected));
     }
+    let _ = app.update(Message::PrivacySelected(PrivacyMode::Glass));
+    assert_eq!(app.preview_source(), preview::Source::Glass);
+    assert_eq!(app.status, app.tr("privacy_saved"));
+    let _ = app.update(Message::LanguageSelected(LanguageMode::English));
+    assert_eq!(App::new(&[]).privacy_mode, PrivacyMode::Glass);
+
     // Exercise the successful reset path without registering hotkeys or
     // touching the user's Windows startup entry.
     let defaults = Settings::default();
     settings::save(&defaults).unwrap();
     let _ = app.apply_defaults(&defaults);
+    assert_eq!(app.privacy_mode, PrivacyMode::Normal);
+    assert_eq!(app.preview_source(), preview::Source::Normal);
+    assert_eq!(app.thumb, ThumbnailMode::Large);
     assert_eq!(app.view.theme(), ThemeMode::System);
     assert_eq!(app.language_mode, LanguageMode::System);
     assert_eq!(win32::tray::current_menu_labels()[0], app.tr("tray_open"));
@@ -256,6 +272,11 @@ fn choice_persistence_and_menu_invalidation() {
     assert_eq!(app.view.theme(), ThemeMode::System);
     assert_eq!(settings::load(), defaults);
     assert!(app.status.contains("Windows"));
+    let _ = app.update(Message::PrivacySelected(PrivacyMode::Hidden));
+    assert_eq!(app.preview_source(), preview::Source::Hidden);
+    assert!(app.status.contains("Windows"));
+    assert!(!app.status.contains("{error}"));
+    assert_eq!(settings::load(), defaults);
 }
 
 #[test]

@@ -4,8 +4,11 @@ use super::ffi::{
     GetWindowRect, IsIconic, PrintWindow, RawRect, SelectObject, SendMessageTimeoutW,
     SetBrushOrgEx, SetStretchBltMode, StretchBlt, HDC,
 };
-use super::windows::{process_path, window_pid};
-use crate::model::HWND;
+use super::windows::{is_current, process_path, window_pid, window_title};
+use crate::exclusion::{is_excluded, ExclusionRule};
+use crate::model::{WindowInfo, HWND};
+use crate::settings::PrivacyMode;
+use image::{imageops, ImageBuffer, Rgba};
 use std::ffi::c_void;
 use std::mem;
 
@@ -20,6 +23,11 @@ const SRCCOPY: u32 = 0x00cc0020;
 pub const ICON_SIZE: i32 = 32;
 const PW_RENDERFULLCONTENT: u32 = 0x00000002;
 const DIB_RGB_COLORS: u32 = 0;
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static PRINTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 struct Surface {
     dc: HDC,
@@ -76,19 +84,23 @@ impl Surface {
         }
     }
 
-    fn pixels(&self) -> Option<Vec<u8>> {
+    fn pixels(&self) -> Option<&[u8]> {
         unsafe {
             if GdiFlush() == 0 {
                 return None;
             }
             let len = (self.width * self.height * 4) as usize;
-            Some(std::slice::from_raw_parts(self.bits, len).to_vec())
+            Some(std::slice::from_raw_parts(self.bits, len))
         }
     }
 
     fn thumbnail(&self, max_width: i32) -> Option<(u32, u32, Vec<u8>)> {
         if self.width <= max_width {
-            return Some((self.width as u32, self.height as u32, self.pixels()?));
+            return Some((
+                self.width as u32,
+                self.height as u32,
+                self.pixels()?.to_vec(),
+            ));
         }
         let height = ((self.height * max_width + self.width / 2) / self.width).max(1);
         let output = Self::new(max_width, height)?;
@@ -112,7 +124,41 @@ impl Surface {
                 return None;
             }
         }
-        Some((max_width as u32, height as u32, output.pixels()?))
+        Some((max_width as u32, height as u32, output.pixels()?.to_vec()))
+    }
+
+    fn glass(&self) -> Option<(u32, u32, Vec<u8>)> {
+        // Borrow the temporary BGRA DIB. Never copy the full frame into a
+        // thumbnail, even for tiny windows or a high-DPI layout.
+        let width = self.width as u32;
+        let height = self.height as u32;
+        let source = ImageBuffer::<Rgba<u8>, _>::from_raw(width, height, self.pixels()?)?;
+        let edge = width.max(height);
+        let fit = |n: u32, limit: u32| {
+            let scaled = u64::from(n) * u64::from(limit) + u64::from(edge / 2);
+            (scaled / u64::from(edge)).max(1) as u32
+        };
+        let grid = 16.min(edge.div_ceil(8));
+        let mut cells = imageops::thumbnail(&source, fit(width, grid), fit(height, grid));
+        if cells.pixels().all(|pixel| pixel.0[..3] == [0; 3]) {
+            return None;
+        }
+        for pixel in cells.pixels_mut() {
+            pixel[3] = 255;
+        }
+        let blurred = imageops::blur(&cells, 1.45);
+        let (w, h) = (fit(width, 256), fit(height, 256));
+        let mut glass = imageops::resize(&blurred, w, h, imageops::FilterType::Triangle);
+        // The themed card supplies the light or dark tint. Keep a subtle
+        // texture on otherwise flat areas, independent of the source.
+        for (x, y, pixel) in glass.enumerate_pixels_mut() {
+            let grain = ((37 * x + 61 * y + 19 * x * y) % 7) as i16 - 3;
+            for channel in &mut pixel.0[..3] {
+                *channel = (i16::from(*channel) + grain).clamp(0, 255) as u8;
+            }
+            pixel[3] = 194;
+        }
+        Some((w, h, glass.into_raw()))
     }
 }
 
@@ -126,7 +172,43 @@ impl Drop for Surface {
     }
 }
 
-pub fn capture_window(hwnd: HWND, max_width: i32) -> Option<(u32, u32, Vec<u8>)> {
+fn may_capture(win: &WindowInfo, rules: &[ExclusionRule]) -> bool {
+    use windows::Win32::{Foundation, UI::WindowsAndMessaging::GetWindowDisplayAffinity};
+    if !is_current(win.target()) || is_excluded(win, rules) {
+        return false;
+    }
+    // Recheck title rules on both sides of PrintWindow. An unrelated
+    // document rename should not permanently suppress the preview.
+    if rules
+        .iter()
+        .any(|rule| matches!(rule, ExclusionRule::Title(_)))
+    {
+        let current = WindowInfo {
+            title: unsafe { window_title(win.hwnd) },
+            ..win.clone()
+        };
+        if current.title.is_empty() || is_excluded(&current, rules) {
+            return false;
+        }
+    }
+    let mut affinity = 0;
+    unsafe {
+        GetWindowDisplayAffinity(Foundation::HWND(win.hwnd as _), &mut affinity).is_ok()
+            && affinity == 0
+    }
+}
+
+pub fn capture_window(
+    win: &WindowInfo,
+    rules: &[ExclusionRule],
+    mode: PrivacyMode,
+    max_width: i32,
+    active: impl Fn() -> bool,
+) -> Option<(u32, u32, Vec<u8>)> {
+    let hwnd = win.hwnd;
+    if mode == PrivacyMode::Hidden || !active() || !may_capture(win, rules) {
+        return None;
+    }
     unsafe {
         let mut rect: RawRect = mem::zeroed();
         if IsIconic(hwnd) != 0 || GetWindowRect(hwnd, &mut rect) == 0 {
@@ -134,8 +216,19 @@ pub fn capture_window(hwnd: HWND, max_width: i32) -> Option<(u32, u32, Vec<u8>)>
         }
         let rect = raw_to_rect(rect);
         let surface = Surface::new(rect.width(), rect.height())?;
-        if PrintWindow(hwnd, surface.dc, PW_RENDERFULLCONTENT) == 0 {
+        if !active() {
             return None;
+        }
+        #[cfg(test)]
+        PRINTS.set(PRINTS.get() + 1);
+        if PrintWindow(hwnd, surface.dc, PW_RENDERFULLCONTENT) == 0
+            || !active()
+            || !may_capture(win, rules)
+        {
+            return None;
+        }
+        if mode == PrivacyMode::Glass {
+            return surface.glass();
         }
         let thumbnail = surface.thumbnail(max_width.max(1))?;
         if thumbnail
@@ -165,7 +258,7 @@ pub(super) fn draw_client(hwnd: HWND) -> Option<(u32, u32, Vec<u8>)> {
             PRF_CLIENT | PRF_ERASEBKGND,
         );
     }
-    let mut pixels = surface.pixels()?;
+    let mut pixels = surface.pixels()?.to_vec();
     for pixel in pixels.chunks_exact_mut(4) {
         pixel.swap(0, 2);
         pixel[3] = 255;
@@ -173,42 +266,69 @@ pub(super) fn draw_client(hwnd: HWND) -> Option<(u32, u32, Vec<u8>)> {
     Some((rect.width() as u32, rect.height() as u32, pixels))
 }
 
-fn draw_icon(icon: usize) -> Option<Vec<u8>> {
+fn draw_icon(icon: usize, size: i32) -> Option<Vec<u8>> {
     if icon == 0 {
         return None;
     }
-    let surface = Surface::new(ICON_SIZE, ICON_SIZE)?;
-    unsafe {
-        let brush = GetStockObject(WHITE_BRUSH);
-        if DrawIconEx(
-            surface.dc, 0, 0, icon, ICON_SIZE, ICON_SIZE, 0, brush, DI_NORMAL,
-        ) == 0
-        {
-            return None;
+    let surface = Surface::new(size, size)?;
+    let draw = |background| unsafe {
+        DrawIconEx(
+            surface.dc,
+            0,
+            0,
+            icon,
+            size,
+            size,
+            0,
+            GetStockObject(background),
+            DI_NORMAL,
+        ) != 0
+    };
+    // Recover straight alpha for both masked and 32-bit icons. Keeping the
+    // white brush background would add a white square to every dark row.
+    const BLACK_BRUSH: i32 = 4;
+    draw(BLACK_BRUSH).then_some(())?;
+    let mut pixels = surface.pixels()?.to_vec();
+    draw(WHITE_BRUSH).then_some(())?;
+    for (pixel, white) in pixels
+        .chunks_exact_mut(4)
+        .zip(surface.pixels()?.chunks_exact(4))
+    {
+        let alpha = 255 - white[0].saturating_sub(pixel[0]);
+        pixel.swap(0, 2);
+        pixel[3] = alpha;
+        if alpha != 0 {
+            for channel in &mut pixel[..3] {
+                *channel = (u16::from(*channel) * 255 / u16::from(alpha)).min(255) as u8;
+            }
         }
     }
-    let mut pixels = surface.pixels()?;
-    for pixel in pixels.chunks_exact_mut(4) {
-        pixel.swap(0, 2);
-        pixel[3] = 255;
-    }
-    Some(pixels)
+    pixels.chunks_exact(4).any(|p| p[3] != 0).then_some(pixels)
 }
 
-pub fn window_icon(hwnd: HWND) -> Option<Vec<u8>> {
+pub fn window_icon(hwnd: HWND, size: i32) -> Option<Vec<u8>> {
     unsafe {
         let mut icon = 0;
+        let dpi = (96 * size / ICON_SIZE) as isize;
         for kind in [1, 2, 0] {
-            if SendMessageTimeoutW(hwnd, WM_GETICON, kind, 0, SMTO_ABORTIFHUNG, 100, &mut icon) == 0
+            if SendMessageTimeoutW(
+                hwnd,
+                WM_GETICON,
+                kind,
+                dpi,
+                SMTO_ABORTIFHUNG,
+                100,
+                &mut icon,
+            ) == 0
             {
                 break;
             }
-            if let Some(pixels) = draw_icon(icon) {
+            if let Some(pixels) = draw_icon(icon, size) {
                 return Some(pixels);
             }
         }
         for index in [GCLP_HICON, GCLP_HICONSM] {
-            if let Some(pixels) = draw_icon(GetClassLongPtrW(hwnd, index)) {
+            if let Some(pixels) = draw_icon(GetClassLongPtrW(hwnd, index), size) {
                 return Some(pixels);
             }
         }
@@ -218,7 +338,7 @@ pub fn window_icon(hwnd: HWND) -> Option<Vec<u8>> {
         if ExtractIconExW(path.as_ptr(), 0, &mut owned_icon, std::ptr::null_mut(), 1) != 1 {
             return None;
         }
-        let pixels = draw_icon(owned_icon);
+        let pixels = draw_icon(owned_icon, size);
         DestroyIcon(owned_icon);
         pixels
     }
@@ -227,6 +347,43 @@ pub fn window_icon(hwnd: HWND) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn glass_keeps_broad_colors_but_discards_fine_detail_and_black_frames() {
+        let sample = |invert: bool| {
+            let surface = Surface::new(512, 256).unwrap();
+            let pixels = unsafe { std::slice::from_raw_parts_mut(surface.bits, 512 * 256 * 4) };
+            for (i, pixel) in pixels.chunks_exact_mut(4).enumerate() {
+                let x = i % 512;
+                let light = (x % 2 == 0) ^ invert;
+                let value = if light { 255 } else { 65 };
+                let color = if x < 256 {
+                    [value, 10, 20]
+                } else {
+                    [20, 10, value]
+                };
+                pixel[..3].copy_from_slice(&color);
+            }
+            surface.glass().unwrap()
+        };
+        let (width, height, pixels) = sample(false);
+        assert_eq!((width, height), (256, 128));
+        assert_eq!(pixels, sample(true).2);
+        assert!(pixels[0] > pixels[2] + 100);
+        assert!(pixels[1022] > pixels[1020] + 100);
+        assert!(pixels.chunks_exact(4).all(|p| (150..220).contains(&p[3])));
+        for (w, h) in [(2, 2), (1, 900), (900, 1), (200, 400)] {
+            let surface = Surface::new(w, h).unwrap();
+            let bytes =
+                unsafe { std::slice::from_raw_parts_mut(surface.bits, (w * h * 4) as usize) };
+            bytes.fill(0);
+            assert!(surface.glass().is_none());
+            unsafe { std::ptr::write_bytes(surface.bits, 100, (w * h * 4) as usize) };
+            let (width, height, _) = surface.glass().unwrap();
+            assert_eq!(width.max(height), 256);
+            assert!(width.min(height) >= 1);
+        }
+    }
 
     #[test]
     fn thumbnail_preserves_all_four_corners() {

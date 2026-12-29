@@ -307,7 +307,19 @@ fn template_menu_does_not_follow_a_recycled_window_handle() {
 
 #[test]
 fn long_list_keeps_scroll_offset_during_drag_and_filters_after_scrolling() {
-    let mut app = scenario();
+    for (thumb, privacy_mode) in [
+        (ThumbnailMode::Large, PrivacyMode::Normal),
+        (ThumbnailMode::Small, PrivacyMode::Glass),
+        (ThumbnailMode::Compact, PrivacyMode::Hidden),
+    ] {
+        let mut app = scenario();
+        app.thumb = thumb;
+        app.privacy_mode = privacy_mode;
+        check_long_list(app);
+    }
+}
+
+fn check_long_list(mut app: App) {
     let mut fixture = app.windows[0].clone();
     app.windows = (1..=200)
         .map(|index| {
@@ -318,12 +330,18 @@ fn long_list_keeps_scroll_offset_during_drag_and_filters_after_scrolling() {
         .collect();
     let mut cache = Cache::default();
     if std::env::var_os("WM_UI_SHOTS").is_some() {
-        draw(&app, Size::new(1080., 760.), 1., "many");
+        draw(
+            &app,
+            Size::new(1080., 760.),
+            1.,
+            &format!("many-{:?}", app.thumb),
+        );
     }
     let point = Point::new(160., 130.);
     send(&mut app, &mut cache, point, &[wheel(-2200.)]);
     let before = app.list_scroll_y;
     assert!(before > 1000.);
+    assert!(app.previews.requests.is_empty());
     send(
         &mut app,
         &mut cache,
@@ -378,7 +396,14 @@ fn desktop_template_batch_rechecks_every_window_before_moving_any() {
 #[test]
 #[ignore = "requires a private Windows desktop with disposable fixtures"]
 fn desktop_list_drop_and_recover_offscreen() {
+    for mode in [ThumbnailMode::Large, ThumbnailMode::Compact] {
+        check_list_drop(mode);
+    }
+}
+
+fn check_list_drop(mode: ThumbnailMode) {
     let (mut app, [one, two]) = desktop_list();
+    app.thumb = mode;
     let first = win32::window_placement(one);
     let other = win32::window_placement(two);
     let mut cache = Cache::default();

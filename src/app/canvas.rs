@@ -1,4 +1,4 @@
-use super::preview::{fitted_size, pending_preview, private_preview, pushpin, Preview};
+use super::preview::{fitted_size, pushpin, Preview, Source};
 use super::{App, Drag, Message};
 use crate::layout::{
     hit_test, layout_card_rect, layout_dim_alpha, layout_draw_order, scrolled_layout, LayoutAxis,
@@ -62,7 +62,7 @@ impl App {
             palette: self.palette(),
             previews: self.previews.frames.clone(),
             preview_revision: self.previews.revision,
-            privacy_mode: self.privacy_mode,
+            source: self.preview_source(),
             scroll: self.layout_scroll,
             viewport: self.layout_viewport,
             drag: self.drag.clone(),
@@ -83,7 +83,7 @@ pub(super) struct LayoutCanvas {
     palette: crate::theme::ThemePalette,
     previews: HashMap<usize, Preview>,
     preview_revision: u64,
-    privacy_mode: bool,
+    source: Source,
     scroll: i32,
     viewport: Size,
     drag: Option<Drag>,
@@ -274,14 +274,9 @@ impl canvas::Program<Message> for LayoutCanvas {
                 let top_left = Point::new(card.left as f32, card.top as f32);
                 let size = Size::new(card.width() as f32, card.height() as f32);
                 frame.fill_rectangle(top_left, size, fill);
-                let handle = if self.privacy_mode {
-                    private_preview()
-                } else {
-                    self.previews
-                        .get(&win.hwnd)
-                        .map(|preview| &preview.layout)
-                        .unwrap_or_else(|| pending_preview())
-                };
+                let handle = self
+                    .source
+                    .image(self.previews.get(&win.hwnd), super::ViewMode::Layout);
                 let available =
                     Size::new((size.width - 2.0).max(1.0), (size.height - 2.0).max(1.0));
                 let fitted = fitted_size(handle, available);
@@ -366,7 +361,7 @@ struct CanvasKey {
     drag: Option<(usize, bool)>,
     scroll: i32,
     preview_revision: u64,
-    privacy_mode: bool,
+    source: Source,
     windows: Vec<(usize, Rect, usize, bool)>,
 }
 
@@ -393,7 +388,7 @@ impl LayoutCanvas {
             drag: self.drag.as_ref().map(|drag| (drag.hwnd, drag.moved)),
             scroll,
             preview_revision: self.preview_revision,
-            privacy_mode: self.privacy_mode,
+            source: self.source,
             windows: self
                 .windows
                 .iter()

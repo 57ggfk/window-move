@@ -138,6 +138,7 @@ impl App {
                 self.windows.clear();
             }
         }
+        self.previews.retain_windows(&self.windows);
         self.selected = selected
             .filter(|target| self.windows.iter().any(|win| win.target() == *target))
             .map(|target| target.hwnd);
@@ -327,6 +328,7 @@ mod preview_tests {
         let frame = |shade| {
             let handle = image::Handle::from_rgba(1, 1, vec![shade, shade, shade, 255]);
             Preview {
+                source: crate::app::preview::Source::Normal,
                 list: handle.clone(),
                 layout: handle,
                 captured: true,
