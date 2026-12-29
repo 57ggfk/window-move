@@ -64,16 +64,15 @@ pub enum TemplatesError {
     TooFewWindows,
 }
 
-/// Work area used by template calculations, inset from the physical monitor rect.
+/// Keep the template margin inside the monitor's usable desktop area.
 pub fn work_area(screen: &Screen) -> Rect {
-    let inset = WORK_AREA_INSET
-        .min(screen.rect.width() / 4)
-        .min(screen.rect.height() / 4);
+    let rect = screen.work_rect.unwrap_or(screen.rect);
+    let inset = WORK_AREA_INSET.min(rect.width() / 4).min(rect.height() / 4);
     Rect {
-        left: screen.rect.left + inset,
-        top: screen.rect.top + inset,
-        right: screen.rect.right - inset,
-        bottom: screen.rect.bottom - inset,
+        left: rect.left + inset,
+        top: rect.top + inset,
+        right: rect.right - inset,
+        bottom: rect.bottom - inset,
     }
 }
 
@@ -81,18 +80,9 @@ fn usable(area: Rect) -> bool {
     area.width() >= MIN_TEMPLATE_SIZE && area.height() >= MIN_TEMPLATE_SIZE
 }
 
-/// Target screen for template operations: pointer screen, selected window's
-/// screen, then the primary/first screen. Never picks a disconnected screen.
-pub fn target_screen_index(
-    screens: &[Screen],
-    pointer_screen: Option<usize>,
-    selected_screen: Option<usize>,
-) -> Option<usize> {
-    pointer_screen
-        .or(selected_screen)
-        .or_else(|| screens.iter().position(|screen| screen.primary))
-        .or_else(|| (0 < screens.len()).then_some(0))
-        .filter(|&index| index < screens.len())
+/// Resolve the live window placement by monitor identity, even after reordering.
+pub fn target_screen_index(screens: &[Screen], monitor: usize) -> Option<usize> {
+    screens.iter().position(|screen| screen.monitor == monitor)
 }
 
 /// Select windows eligible for a quick arrangement on `screen_index`.
@@ -365,6 +355,7 @@ mod tests {
                 bottom: top + height,
             },
             primary: true,
+            work_rect: None,
             dpi: 96,
         }
     }
@@ -593,28 +584,50 @@ mod tests {
     }
 
     #[test]
-    fn target_screen_prefers_pointer_then_selection_then_primary() {
-        let screens = [
-            Screen {
-                primary: false,
-                ..fixture_screen(0, 0, 1920, 1080)
-            },
-            Screen {
-                monitor: 2,
-                rect: Rect {
-                    left: 1920,
-                    top: 0,
-                    right: 3840,
-                    bottom: 1080,
-                },
-                primary: true,
-                dpi: 96,
-            },
-        ];
-        assert_eq!(target_screen_index(&screens, Some(0), Some(1)), Some(0));
-        assert_eq!(target_screen_index(&screens, None, Some(0)), Some(0));
-        assert_eq!(target_screen_index(&screens, None, None), Some(1));
-        assert_eq!(target_screen_index(&screens, Some(9), Some(9)), None);
-        assert_eq!(target_screen_index(&[], None, None), None);
+    fn target_screen_follows_selection() {
+        let mut negative = fixture_screen(-1600, -200, 1600, 1100);
+        negative.monitor = 42;
+        negative.primary = false;
+        negative.work_rect = Some(Rect {
+            left: -1540,
+            top: -160,
+            right: 0,
+            bottom: 850,
+        });
+        let mut screens = [fixture_screen(0, 0, 1920, 1080), negative];
+        assert_eq!(target_screen_index(&screens, 42), Some(1));
+        screens.swap(0, 1);
+        assert_eq!(target_screen_index(&screens, 42), Some(0));
+        assert_eq!(target_screen_index(&screens[1..], 42), None);
+        let screen = &screens[0];
+        let current = WindowPlacement {
+            rect: screen.rect,
+            monitor: 42,
+            state: WindowState::Normal,
+            topmost: false,
+        };
+        let area = Rect {
+            left: -1532,
+            top: -152,
+            right: -8,
+            bottom: 842,
+        };
+        assert_eq!(work_area(screen), area);
+        for template in LayoutTemplate::ALL {
+            let rects = if template.is_arrangement() {
+                plan_arrange(template, screen, 3, &[current.rect; 3]).unwrap()
+            } else {
+                vec![plan_single(template, screen, current).unwrap()]
+            };
+            for rect in rects {
+                assert!(
+                    rect.left >= area.left
+                        && rect.top >= area.top
+                        && rect.right <= area.right
+                        && rect.bottom <= area.bottom,
+                    "{template:?} {rect:?}"
+                );
+            }
+        }
     }
 }

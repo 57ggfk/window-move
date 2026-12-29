@@ -1,10 +1,15 @@
 use super::commands::{action_label, Command, ACTIONS};
 use super::{shortcuts, App, Message, ThumbnailMode, ViewMode};
 use crate::layout::LayoutDirection;
-use crate::templates::{target_screen_index, LayoutTemplate};
-use iced::widget::{button, column, container, row, scrollable, text, text_input};
+use crate::templates::LayoutTemplate;
+use iced::widget::{column, container, row, scrollable, text, Column};
 use iced::{Alignment, Element, Length};
+use iced_cube::primitives::{
+    button::{Size, Variant},
+    input::Shortcuts,
+};
 use iced_cube::toggle_group::{self, toggle_group};
+use iced_cube::{button, input, lucide, switch, toolbar};
 
 /// Truncate a title so it fits within `max_chars` display columns.
 pub(super) fn truncate_title(title: &str, max_chars: usize) -> String {
@@ -22,6 +27,48 @@ pub(super) fn truncate_title(title: &str, max_chars: usize) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Section {
     ForegroundHotKey,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Tool {
+    Offscreen,
+    Settings,
+    Refresh,
+}
+
+pub(super) fn tools(language: crate::i18n::Language) -> toolbar::State<Tool> {
+    let label = |key| crate::i18n::tr(language, key);
+    toolbar::State::new([
+        toolbar::button(Tool::Offscreen, lucide!(MonitorUp), label("offscreen")),
+        toolbar::button(Tool::Settings, lucide!(Settings), label("settings")),
+        toolbar::button(Tool::Refresh, lucide!(RefreshCw), label("refresh")),
+    ])
+}
+
+fn action<'a>(
+    label: impl text::IntoFragment<'a>,
+) -> iced_cube::primitives::button::Button<'a, Message> {
+    button(label)
+        .size(Size::Sm)
+        .variant(Variant::Outline)
+        .width(Length::Fill)
+        .align_x(Alignment::Start)
+}
+
+fn side_scroll(content: Column<'_, Message>) -> Element<'_, Message> {
+    container(
+        scrollable(
+            content
+                .padding(iced::Padding::ZERO.right(14))
+                .width(Length::Fill),
+        )
+        .height(Length::Fill),
+    )
+    .padding(8)
+    .width(220)
+    .height(Length::Fill)
+    .style(container::bordered_box)
+    .into()
 }
 
 impl App {
@@ -46,12 +93,24 @@ impl App {
         } else {
             text(&self.status)
         };
-        let undo = button(self.tr("undo")).on_press_maybe(
-            (self.last_move.is_some() && self.drag.is_none() && !self.menu.state.is_open())
-                .then_some(Message::UndoMove),
-        );
-        let status_bar =
-            row![container(status).padding(6).width(Length::Fill), undo].align_y(Alignment::Center);
+        let undo = button(self.tr("undo"))
+            .size(Size::Sm)
+            .variant(Variant::Secondary)
+            .on_press_maybe(
+                (self.last_move.is_some() && self.drag.is_none() && !self.menu.state.is_open())
+                    .then_some(Message::UndoMove),
+            );
+        let status_bar = row![
+            container(
+                scrollable(container(status.size(13)).padding(iced::Padding::ZERO.right(14)))
+                    .height(Length::Shrink)
+            )
+            .max_height(52)
+            .width(Length::Fill),
+            undo
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
         let view = column![toolbar, content, status_bar].padding(8).spacing(6);
         self.route_input(view.into())
     }
@@ -60,7 +119,10 @@ impl App {
         if self.is_batch_selection() {
             return self.batch_panel();
         }
-        let Some(win) = self.selected_window() else {
+        let Some(win) = self.selected_window().filter(|win| {
+            self.view.mode() == ViewMode::Layout
+                || crate::search::window_matches_query(win, &self.query)
+        }) else {
             return container(
                 column![
                     text(self.tr("window_actions")).size(16),
@@ -78,25 +140,14 @@ impl App {
         let mut menu = column![
             text(self.tr("window_actions")).size(16),
             text(truncate_title(&win.title, 30)).size(13),
-            text(&win.program).size(12),
+            text(truncate_title(&win.program, 24))
+                .size(12)
+                .wrapping(text::Wrapping::WordOrGlyph),
         ]
         .spacing(4);
         let target = win.target();
-        let cursor = crate::win32::cursor_position()
-            .ok()
-            .and_then(|point| super::commands::screen_at_cursor(&self.screens, point))
-            .map(|(index, _)| index);
-        let selected_screen = self.screens.get(win.screen).map(|screen| screen.monitor);
-        let screen_index = target_screen_index(
-            &self.screens,
-            cursor,
-            selected_screen.and_then(|monitor| {
-                self.screens
-                    .iter()
-                    .position(|screen| screen.monitor == monitor)
-            }),
-        );
-        if let Some(index) = screen_index {
+        if win.screen < self.screens.len() {
+            let index = win.screen;
             menu = menu.push(
                 text(
                     self.tr("template_screen")
@@ -107,7 +158,8 @@ impl App {
         }
         for (index, screen) in self.screens.iter().enumerate() {
             menu = menu.push(
-                button(text(format!("{} {}", self.tr("move_to_screen"), index + 1)))
+                action(format!("{} {}", self.tr("move_to_screen"), index + 1))
+                    .variant(Variant::Primary)
                     .on_press(Message::Run(target, Command::MoveToScreen(screen.target())))
                     .width(Length::Fill),
             );
@@ -118,8 +170,8 @@ impl App {
             .filter(|template| !template.is_arrangement())
         {
             menu = menu.push(
-                button(self.tr(template.label_key()))
-                    .on_press(Message::Template(target, *template))
+                action(self.tr(template.label_key()))
+                    .on_press(Message::Run(target, Command::Template(*template)))
                     .width(Length::Fill),
             );
         }
@@ -129,28 +181,31 @@ impl App {
             .filter(|template| template.is_arrangement())
         {
             menu = menu.push(
-                button(self.tr(template.label_key()))
-                    .on_press(Message::Template(target, *template))
+                action(self.tr(template.label_key()))
+                    .on_press(Message::Run(target, Command::Template(*template)))
                     .width(Length::Fill),
             );
         }
-        for (label, command) in ACTIONS {
-            let label = if label == "center" {
-                self.tr("template_center")
-            } else {
-                action_label(label)
-            };
-            menu = menu.push(button(label).on_press(Message::Run(target, command)));
-        }
+        menu = menu.push(iced_cube::separator());
         menu = menu.push(
-            button(self.tr("move_to_cursor")).on_press(Message::Run(target, Command::MoveToCursor)),
+            iced::widget::button(text(self.tr("move_to_cursor")).size(13))
+                .style(iced::widget::button::secondary)
+                .width(Length::Fill)
+                .on_press(Message::Run(target, Command::MoveToCursor)),
         );
-        container(scrollable(menu))
-            .padding(10)
-            .width(220)
-            .height(Length::Fill)
-            .style(container::rounded_box)
-            .into()
+        for (label, command) in ACTIONS {
+            let variant = if command == Command::Action(crate::model::WindowAction::Close) {
+                Variant::Destructive
+            } else {
+                Variant::Outline
+            };
+            menu = menu.push(
+                action(action_label(label))
+                    .variant(variant)
+                    .on_press(Message::Run(target, command)),
+            );
+        }
+        side_scroll(menu)
     }
 
     /// Sidebar for two or more selected windows. Every action shows a preview
@@ -178,7 +233,8 @@ impl App {
         panel = panel.push(text(self.tr("move_to_screen")).size(12));
         for index in 0..self.screens.len() {
             panel = panel.push(
-                button(text(format!("{} {}", self.tr("move_to_screen"), index + 1)))
+                action(format!("{} {}", self.tr("move_to_screen"), index + 1))
+                    .variant(Variant::Primary)
                     .on_press(Message::BatchMovePreview(index))
                     .width(Length::Fill),
             );
@@ -189,21 +245,16 @@ impl App {
             .filter(|template| !template.is_arrangement())
         {
             panel = panel.push(
-                button(self.tr(template.label_key()))
+                action(self.tr(template.label_key()))
                     .on_press(Message::BatchTemplatePreview(*template))
                     .width(Length::Fill),
             );
         }
         panel =
-            panel.push(button(self.tr("batch_save_layout")).on_press(Message::SaveLayoutPreview));
+            panel.push(action(self.tr("batch_save_layout")).on_press(Message::SaveLayoutPreview));
         panel = panel
-            .push(button(self.tr("batch_restore_layout")).on_press(Message::RestoreLayoutPreview));
-        container(scrollable(panel))
-            .padding(10)
-            .width(220)
-            .height(Length::Fill)
-            .style(container::rounded_box)
-            .into()
+            .push(action(self.tr("batch_restore_layout")).on_press(Message::RestoreLayoutPreview));
+        side_scroll(panel)
     }
 
     fn batch_preview_panel(
@@ -218,14 +269,10 @@ impl App {
                 .replace("{template}", self.tr(template.label_key())),
             BatchKind::Restore => self.tr("batch_preview_restore").to_string(),
         };
-        let heading = if matches!(preview.kind, BatchKind::Restore) {
-            heading
+        let heading = if matches!(preview.kind, BatchKind::Move) {
+            format!("{heading} {}", preview.screen + 1)
         } else {
-            format!(
-                "{heading} {}",
-                self.tr("batch_preview_screen")
-                    .replace("{screen}", &(preview.screen + 1).to_string())
-            )
+            heading
         };
         let mut panel = column![
             text(heading).size(14),
@@ -233,7 +280,17 @@ impl App {
         ]
         .spacing(6);
         for win in &preview.windows {
-            panel = panel.push(text(format!("• {}", truncate_title(&win.title, 26))).size(12));
+            let title = truncate_title(&win.title, 26);
+            let label = if matches!(preview.kind, BatchKind::Template(_)) {
+                format!(
+                    "{} · {title}",
+                    self.tr("batch_preview_screen")
+                        .replace("{screen}", &(win.screen + 1).to_string())
+                )
+            } else {
+                format!("• {title}")
+            };
+            panel = panel.push(text(label).size(12));
         }
         for item in &preview.unresolved {
             let mut line = column![text(format!(
@@ -255,7 +312,7 @@ impl App {
                         .map(|win| truncate_title(&win.title, 22))
                         .unwrap_or_default();
                     line = line.push(
-                        button(text(format!("↦ {title}")).size(11))
+                        iced::widget::button(text(format!("↦ {title}")).size(12))
                             .on_press(Message::ResolveRestoreMatch(item.saved.hwnd, *hwnd)),
                     );
                 }
@@ -266,47 +323,79 @@ impl App {
             .unresolved
             .iter()
             .any(|item| !item.ambiguous.is_empty());
-        panel = panel.push(
-            button(self.tr("batch_confirm"))
-                .on_press_maybe((!unresolved_blocks).then_some(Message::ConfirmBatch)),
-        );
-        panel = panel.push(button(self.tr("batch_cancel")).on_press(Message::CancelBatch));
-        container(scrollable(panel))
-            .padding(10)
+        let confirm = button(self.tr("batch_confirm"))
+            .size(Size::Sm)
+            .on_press_maybe((!unresolved_blocks).then_some(Message::ConfirmBatch));
+        let cancel = button(self.tr("batch_cancel"))
+            .variant(Variant::Outline)
+            .size(Size::Sm)
+            .on_press(Message::CancelBatch);
+        column![side_scroll(panel), row![confirm, cancel].spacing(4).wrap()]
+            .spacing(6)
             .width(220)
             .height(Length::Fill)
-            .style(container::rounded_box)
             .into()
     }
 
     fn settings_panel(&self) -> Element<'_, Message> {
-        let binding = text_input("如 ctrl+alt+space 或 off", &self.hotkey_setting)
+        let binding = input("如 ctrl+alt+space 或 off", &self.hotkey_setting)
+            .id("toggle-binding")
             .on_input(Message::HotKeyInput)
             .on_submit(Message::SaveHotKey)
-            .padding(4);
-        let foreground = text_input("如 ctrl+alt+m 或 off", &self.foreground_hotkey_setting)
+            .shortcuts(
+                Shortcuts::none().with(iced_cube::primitives::input::Shortcut::EscapeUnfocus),
+            );
+        let foreground = input("如 ctrl+alt+m 或 off", &self.foreground_hotkey_setting)
+            .id("foreground-binding")
             .on_input(Message::ForegroundHotKeyInput)
             .on_submit(Message::SaveForegroundHotKey)
-            .padding(4);
-        let exclusion = text_input("program:notepad.exe; title:secret", &self.exclusion_input)
+            .shortcuts(
+                Shortcuts::none().with(iced_cube::primitives::input::Shortcut::EscapeUnfocus),
+            );
+        let exclusion = input("program:notepad.exe; title:secret", &self.exclusion_input)
+            .id("exclusion-rules")
             .on_input(Message::ExclusionInput)
             .on_submit(Message::SaveExclusionRules)
-            .padding(4);
-        column![
-            text(self.tr("settings_center")).size(16),
+            .shortcuts(
+                Shortcuts::none().with(iced_cube::primitives::input::Shortcut::EscapeUnfocus),
+            );
+        use crate::settings::{LanguageMode, ThemeMode};
+        let (language, next_language) = match self.language_mode {
+            LanguageMode::System => (self.tr("system_default"), LanguageMode::SimplifiedChinese),
+            LanguageMode::SimplifiedChinese => ("简体中文", LanguageMode::TraditionalChinese),
+            LanguageMode::TraditionalChinese => ("繁體中文", LanguageMode::English),
+            LanguageMode::English => ("English", LanguageMode::System),
+        };
+        let (theme, next_theme) = match self.theme_mode {
+            ThemeMode::System => (self.tr("system_default"), ThemeMode::Light),
+            ThemeMode::Light => (self.tr("light_theme"), ThemeMode::Dark),
+            ThemeMode::Dark => (self.tr("dark_theme"), ThemeMode::System),
+        };
+        let header = row![
+            text(self.tr("settings_center"))
+                .size(15)
+                .width(Length::Fill),
+            button(self.tr("back"))
+                .size(Size::Sm)
+                .variant(Variant::Outline)
+                .on_press(Message::SettingsSection(None))
+        ]
+        .align_y(Alignment::Center);
+        let settings = column![
             text(self.tr("toggle_hotkey")),
             binding,
-            button(self.tr("save_hotkey")).on_press(Message::SaveHotKey),
+            action(self.tr("save_hotkey")).on_press(Message::SaveHotKey),
             text(self.tr("foreground_hotkey")),
             foreground,
-            button(self.tr("save_foreground_hotkey")).on_press(Message::SaveForegroundHotKey),
-            button(if self.startup_mode == crate::settings::StartupMode::Auto {
-                self.tr("autostart_on")
-            } else {
-                self.tr("autostart_off")
-            })
-            .on_press(Message::ToggleStartup),
-            button(self.tr("check_update"))
+            action(self.tr("save_foreground_hotkey")).on_press(Message::SaveForegroundHotKey),
+            switch(self.startup_mode == crate::settings::StartupMode::Auto)
+                .label(if self.startup_mode == crate::settings::StartupMode::Auto {
+                    self.tr("autostart_on")
+                } else {
+                    self.tr("autostart_off")
+                })
+                .on_toggle(|_| Message::ToggleStartup),
+            action(self.tr("check_update"))
                 .on_press_maybe((!self.update_checking).then_some(Message::CheckUpdate)),
             text(
                 self.tr("current_version")
@@ -315,110 +404,119 @@ impl App {
             .size(11),
             text(self.tr("exclusion_rules")),
             exclusion,
-            button(self.tr("save_exclusion_rules")).on_press(Message::SaveExclusionRules),
-            button(self.tr("clear_exclusion_rules")).on_press(Message::ClearExclusionRules),
-            button(if self.privacy_mode {
-                self.tr("privacy_mode_on")
-            } else {
-                self.tr("privacy_mode_off")
-            })
-            .on_press(Message::TogglePrivacyMode),
+            action(self.tr("save_exclusion_rules")).on_press(Message::SaveExclusionRules),
+            action(self.tr("clear_exclusion_rules")).on_press(Message::ClearExclusionRules),
+            switch(self.privacy_mode)
+                .label(if self.privacy_mode {
+                    self.tr("privacy_mode_on")
+                } else {
+                    self.tr("privacy_mode_off")
+                })
+                .on_toggle(|_| Message::TogglePrivacyMode),
             text(self.tr("view_prefs")),
-            button("缩略图：大/小/紧凑").on_press(Message::ThumbnailModeSelected(
-                match self.thumb {
-                    super::ThumbnailMode::Large => super::ThumbnailMode::Small,
-                    super::ThumbnailMode::Small => super::ThumbnailMode::Compact,
-                    super::ThumbnailMode::Compact => super::ThumbnailMode::Large,
-                }
-            )),
-            button("两种视图排列：自动/竖向").on_press(Message::Direction(match self.direction {
-                LayoutDirection::Auto => LayoutDirection::Portrait,
-                LayoutDirection::Portrait => LayoutDirection::Auto,
-            })),
-            button(self.tr("restore_defaults")).on_press(Message::RestoreDefaults),
-            button(self.tr("language")).on_press(Message::LanguageSelected(
-                match self.language_mode {
-                    crate::settings::LanguageMode::System =>
-                        crate::settings::LanguageMode::SimplifiedChinese,
-                    crate::settings::LanguageMode::SimplifiedChinese =>
-                        crate::settings::LanguageMode::TraditionalChinese,
-                    crate::settings::LanguageMode::TraditionalChinese =>
-                        crate::settings::LanguageMode::English,
-                    crate::settings::LanguageMode::English => crate::settings::LanguageMode::System,
-                }
-            )),
-            button(self.tr("theme")).on_press(Message::ThemeModeSelected(match self.theme_mode {
-                crate::settings::ThemeMode::System => crate::settings::ThemeMode::Light,
-                crate::settings::ThemeMode::Light => crate::settings::ThemeMode::Dark,
-                crate::settings::ThemeMode::Dark => crate::settings::ThemeMode::System,
-            })),
-            button(self.tr("back")).on_press(Message::SettingsSection(None)),
+            action(self.thumbnail_tool().0)
+                .on_press(Message::ThumbnailModeSelected(self.thumbnail_tool().1)),
+            action(self.direction_tool().0).on_press(Message::Direction(self.direction_tool().1)),
+            action(self.tr("language").replace("{value}", language))
+                .on_press(Message::LanguageSelected(next_language)),
+            action(self.tr("theme").replace("{value}", theme))
+                .on_press(Message::ThemeModeSelected(next_theme)),
+            iced_cube::separator(),
+            action(self.tr("restore_defaults"))
+                .variant(Variant::Destructive)
+                .on_press(Message::RestoreDefaults),
         ]
-        .spacing(6)
-        .padding(10)
-        .width(220)
-        .height(Length::Fill)
-        .into()
+        .spacing(8);
+        column![header, side_scroll(settings)]
+            .spacing(6)
+            .width(220)
+            .height(Length::Fill)
+            .into()
+    }
+
+    fn thumbnail_tool(&self) -> (&'static str, ThumbnailMode) {
+        match self.thumb {
+            ThumbnailMode::Large => ("大缩略图", ThumbnailMode::Small),
+            ThumbnailMode::Small => ("小缩略图", ThumbnailMode::Compact),
+            ThumbnailMode::Compact => ("紧凑", ThumbnailMode::Large),
+        }
+    }
+
+    fn direction_tool(&self) -> (&'static str, LayoutDirection) {
+        match self.direction {
+            LayoutDirection::Auto => ("自动", LayoutDirection::Portrait),
+            LayoutDirection::Portrait => ("竖向", LayoutDirection::Auto),
+        }
     }
 
     pub(super) fn toolbar(&self) -> Element<'_, Message> {
         let view_switch = toggle_group(&self.view.group)
             .variant(toggle_group::Variant::Outline)
+            .height(32.)
             .on_event(Message::ViewChanged);
-        let tool = match self.view.mode() {
+        let (label, message) = match self.view.mode() {
             ViewMode::List => {
-                let (label, next) = match self.thumb {
-                    ThumbnailMode::Large => ("大缩略图", ThumbnailMode::Small),
-                    ThumbnailMode::Small => ("小缩略图", ThumbnailMode::Compact),
-                    ThumbnailMode::Compact => ("紧凑", ThumbnailMode::Large),
-                };
-                button(label).on_press(Message::ThumbnailMode(next))
+                let (label, next) = self.thumbnail_tool();
+                (label, Message::ThumbnailMode(next))
             }
             ViewMode::Layout => {
-                let (label, next) = match self.direction {
-                    LayoutDirection::Auto => ("自动", LayoutDirection::Portrait),
-                    LayoutDirection::Portrait => ("竖向", LayoutDirection::Auto),
-                };
-                button(label).on_press(Message::Direction(next))
+                let (label, next) = self.direction_tool();
+                (label, Message::Direction(next))
             }
         };
-        let search = text_input(self.tr("search"), &self.query)
+        let tool = button(label)
+            .size(Size::Sm)
+            .variant(Variant::Outline)
+            .on_press(message);
+        let search = input(self.tr("search"), &self.query)
             .id(shortcuts::SEARCH)
+            .size(iced_cube::primitives::input::Size::Sm)
+            .shortcuts(
+                Shortcuts::none().with(iced_cube::primitives::input::Shortcut::EscapeUnfocus),
+            )
             .on_submit(Message::SearchSubmitted)
             .on_input(Message::Query)
-            .padding(4)
-            .width(180);
-        let mut toolbar = row![
+            .clearable(Message::Query(String::new()))
+            .width(176);
+        let topmost = switch(self.manager_topmost)
+            .label(self.tr("always_on_top"))
+            .on_toggle(|_| Message::ToggleManagerTopmost);
+        let trigger = button(self.tr("layout_templates"))
+            .size(Size::Sm)
+            .variant(Variant::Outline)
+            .on_press_maybe(self.template_target().map(|_| Message::TemplateMenuToggle));
+        let tools = container(
+            toolbar::toolbar(&self.view.tools)
+                .edge(false)
+                .on_event(Message::Tool),
+        )
+        .width(116);
+        row![
             view_switch,
             tool,
             search,
-            iced::widget::toggler(self.manager_topmost)
-                .label(self.tr("always_on_top"))
-                .on_toggle(|_| Message::ToggleManagerTopmost),
-            button(self.tr("offscreen"))
-                .on_press(Message::ShowOffscreenPanel(!self.offscreen_panel)),
-            button(self.tr("settings"))
-                .on_press(Message::SettingsSection(Some(Section::ForegroundHotKey))),
-            button(self.tr("refresh")).on_press(Message::Refresh),
+            topmost,
+            self.template_menu.view(trigger),
+            tools
         ]
         .spacing(6)
         .align_y(Alignment::Center)
         .wrap()
-        .into();
-        if self.selected_window().is_some() {
-            let template_button =
-                button(self.tr("layout_templates")).on_press(Message::TemplateMenuToggle);
-            toolbar = row![toolbar, self.template_menu.view(template_button),]
-                .spacing(6)
-                .align_y(Alignment::Center)
-                .wrap()
-                .into();
-        }
-        toolbar
+        .into()
     }
 
     fn offscreen_panel_view(&self) -> Element<'_, Message> {
-        let mut content = column![text(self.tr("offscreen_title")).size(16)];
+        let mut content = column![].spacing(6);
+        let header = row![
+            text(self.tr("offscreen_title"))
+                .size(15)
+                .width(Length::Fill),
+            button(self.tr("back"))
+                .size(Size::Sm)
+                .variant(Variant::Outline)
+                .on_press(Message::ShowOffscreenPanel(false))
+        ]
+        .align_y(Alignment::Center);
         if self.offscreen_candidates().is_empty() {
             content = content.push(text(self.tr("offscreen_empty")).size(12));
         } else {
@@ -429,7 +527,7 @@ impl App {
                     continue;
                 }
                 content = content.push(
-                    button(column![
+                    iced::widget::button(column![
                         text(truncate_title(&win.title, 24)).size(12),
                         text(&win.program).size(11),
                     ])
@@ -438,13 +536,10 @@ impl App {
                 );
             }
         }
-        content =
-            content.push(button(self.tr("back")).on_press(Message::ShowOffscreenPanel(false)));
-        container(scrollable(content))
-            .padding(10)
+        column![header, side_scroll(content)]
+            .spacing(6)
             .width(220)
             .height(Length::Fill)
-            .style(container::rounded_box)
             .into()
     }
 }

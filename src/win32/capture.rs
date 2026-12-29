@@ -150,6 +150,29 @@ pub fn capture_window(hwnd: HWND, max_width: i32) -> Option<(u32, u32, Vec<u8>)>
     }
 }
 
+#[cfg(test)]
+pub(super) fn draw_client(hwnd: HWND) -> Option<(u32, u32, Vec<u8>)> {
+    let rect = super::window_placement(hwnd)?.rect;
+    let surface = Surface::new(rect.width(), rect.height())?;
+    const WM_PRINTCLIENT: u32 = 0x318;
+    const PRF_ERASEBKGND: isize = 8;
+    const PRF_CLIENT: isize = 4;
+    unsafe {
+        super::ffi::SendMessageW(
+            hwnd,
+            WM_PRINTCLIENT,
+            surface.dc as usize,
+            PRF_CLIENT | PRF_ERASEBKGND,
+        );
+    }
+    let mut pixels = surface.pixels()?;
+    for pixel in pixels.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+        pixel[3] = 255;
+    }
+    Some((rect.width() as u32, rect.height() as u32, pixels))
+}
+
 fn draw_icon(icon: usize) -> Option<Vec<u8>> {
     if icon == 0 {
         return None;

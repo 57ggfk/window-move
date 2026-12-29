@@ -144,7 +144,7 @@ fn batch_move_reports_unusable_windows_before_creating_a_preview() {
 }
 
 #[test]
-fn batch_template_uses_the_pointer_or_selected_screen_and_excludes_arrangements() {
+fn batch_template_uses_each_selected_screen_and_excludes_arrangements() {
     let mut app = three();
     select_two(&mut app);
     let _ = app.update(Message::BatchTemplatePreview(LayoutTemplate::LeftHalf));
@@ -289,6 +289,7 @@ fn switching_screens_cancels_a_pending_preview_like_the_undo_record() {
             bottom: 720,
         },
         primary: true,
+        work_rect: None,
         dpi: 96,
     }];
     let _ = app.update(Message::DesktopScreensChanged(changed));

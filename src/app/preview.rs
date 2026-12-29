@@ -6,7 +6,7 @@ use crate::win32;
 use iced::widget::image;
 use iced::Task;
 use placeholder::notepad_placeholder;
-pub(super) use placeholder::pending_preview;
+pub(super) use placeholder::{pending_preview, pin_badge, private_preview};
 use std::collections::HashMap;
 
 const MAX_LAYOUT_EDGE: i32 = 1920;

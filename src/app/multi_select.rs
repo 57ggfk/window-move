@@ -53,8 +53,8 @@ impl App {
     /// A plain click selects one window; Ctrl+click toggles one window.
     /// A pending preview is cancelled by either kind of click.
     pub(super) fn select_window(&mut self, hwnd: usize, extended: bool) {
+        self.template_menu.cancel();
         self.multi_select.preview = None;
-        self.selected = Some(hwnd);
         self.multi_select.selected.apply(
             hwnd,
             if extended {
@@ -63,6 +63,11 @@ impl App {
                 BatchSelection::Single
             },
         );
+        self.selected = if self.multi_select.selected.is_selected(hwnd) {
+            Some(hwnd)
+        } else {
+            self.multi_select.selected.handles().next()
+        };
         self.status.clear();
     }
 
@@ -80,19 +85,6 @@ impl App {
         }
     }
 
-    fn batch_target_screen(&self) -> usize {
-        let cursor = crate::win32::cursor_position()
-            .ok()
-            .and_then(|point| super::commands::screen_at_cursor(&self.screens, point))
-            .map(|(index, _)| index);
-        crate::templates::target_screen_index(
-            &self.screens,
-            cursor,
-            self.selected_window().map(|win| win.screen),
-        )
-        .unwrap_or(0)
-    }
-
     pub(super) fn preview_batch_move(&mut self, screen: usize) {
         self.menu.cancel();
         let result = plan_batch_moves(
@@ -106,15 +98,13 @@ impl App {
 
     pub(super) fn preview_batch_template(&mut self, template: LayoutTemplate) {
         self.menu.cancel();
-        let screen = self.batch_target_screen();
         let result = plan_batch_templates(
             &self.windows,
             &self.selected_handles(),
             &self.screens,
-            screen,
             template,
         );
-        self.set_batch_preview(result, BatchKind::Template(template), screen);
+        self.set_batch_preview(result, BatchKind::Template(template), 0);
     }
 
     fn set_batch_preview(&mut self, result: BatchPlanResult, kind: BatchKind, screen: usize) {
@@ -237,10 +227,15 @@ impl App {
             .map(|item| BatchMove {
                 target: item.target,
                 rect: item.rect,
+                template: match preview.kind {
+                    BatchKind::Template(template) => Some(template),
+                    _ => None,
+                },
+                screen: item.screen,
             })
             .collect();
         self.multi_select.preview = None;
-        match crate::win32::execute_batch(&moves) {
+        match crate::win32::execute_batch(&moves, &self.screens) {
             Ok(execution) => {
                 self.last_move = Some(execution.undo);
                 let failed_index = execution.failure.as_ref().and_then(|failure| {

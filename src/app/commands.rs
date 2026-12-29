@@ -24,13 +24,13 @@ pub(super) const ACTIONS: [(&str, Command); 7] = [
     ("close", Command::Action(WindowAction::Close)),
 ];
 
-pub(super) fn action_label(key: &str) -> &'static str {
+pub(super) fn action_label(key: &'static str) -> &'static str {
     match key {
         "center" => "居中到当前屏幕",
         "activate" => "激活到前台",
         "topmost" => "置顶/取消置顶",
         "close" => "关闭",
-        _ => "",
+        _ => key,
     }
 }
 
@@ -47,7 +47,14 @@ pub(super) fn screen_at_cursor(
 impl App {
     pub(super) fn run_command(&mut self, target: WindowTarget, command: Command) -> Task<Message> {
         self.menu.cancel();
-        if self.selected != Some(target.hwnd) {
+        if command == Command::RecoverOffscreen && self.offscreen_panel {
+            if !self.windows.iter().any(|win| win.target() == target) {
+                self.status = self.tr("target_stale").into();
+                return Task::none();
+            }
+            self.select_window(target.hwnd, false);
+        }
+        if self.selected != Some(target.hwnd) || self.is_batch_selection() {
             return Task::none();
         }
         let Some(win) = self
@@ -59,14 +66,6 @@ impl App {
             self.status = "目标窗口已失效，请刷新后重新选择".into();
             return Task::none();
         };
-        if command == Command::RecoverOffscreen {
-            let rect = win.rect;
-            let state = win.state;
-            if state != WindowState::Normal || !is_offscreen(&rect, &self.screens) {
-                self.status = "窗口已可见或状态改变，无需找回".into();
-                return Task::none();
-            }
-        }
         if let Command::Action(action) = command {
             return self.perform_action(win.hwnd, action);
         }
@@ -89,12 +88,16 @@ impl App {
     ) -> std::io::Result<crate::model::WindowPlacement> {
         let screens = win32::enumerate_screens()?;
         let before = win32::capture_position(target, &screens)?;
+        if command == Command::RecoverOffscreen {
+            let placement = before.placement();
+            if placement.state != WindowState::Normal || !is_offscreen(&placement.rect, &screens) {
+                return Err(std::io::Error::other("窗口已可见或状态改变，无需找回"));
+            }
+        }
         let destination = match command {
             Command::MoveToScreen(screen) => Some(screen),
-            Command::MoveToCursor => {
-                screen_at_cursor(&screens, win32::cursor_position()?).map(|(_, screen)| screen)
-            }
-            Command::RecoverOffscreen => {
+            Command::RecoverOffscreen if screens.len() == 1 => Some(screens[0].target()),
+            Command::MoveToCursor | Command::RecoverOffscreen => {
                 screen_at_cursor(&screens, win32::cursor_position()?).map(|(_, screen)| screen)
             }
             Command::Center => Some(before.screen()),
@@ -106,7 +109,17 @@ impl App {
         if !win32::is_current(target) {
             return Err(std::io::Error::other("目标窗口已失效"));
         }
-        win32::move_window_to_screen(target.hwnd, screen, &screens)?;
+        if command == Command::RecoverOffscreen {
+            let work = screens[screen].work_rect.unwrap_or(screens[screen].rect);
+            win32::move_window_with(target.hwnd, &|rect| {
+                (
+                    work.left + (work.width() - rect.width()).max(0) / 2,
+                    work.top + (work.height() - rect.height()).max(0) / 2,
+                )
+            })?;
+        } else {
+            win32::move_window_to_screen(target.hwnd, screen, &screens)?;
+        }
         let after = win32::window_placement(target.hwnd)
             .filter(|_| win32::is_current(target))
             .ok_or_else(|| std::io::Error::other("无法读取移动后的窗口位置"))?;
@@ -124,6 +137,13 @@ impl App {
                 || "窗口已移动，请刷新屏幕列表".into(),
                 |index| format!("已移动到屏幕 {}", index + 1),
             );
+        if command == Command::RecoverOffscreen
+            && win32::is_current(target)
+            && win32::apply_window_action(target.hwnd, WindowAction::Activate).is_err()
+        {
+            self.status.push_str(" · ");
+            self.status.push_str(self.tr("activation_failed"));
+        }
         Ok(after)
     }
 
@@ -169,24 +189,8 @@ impl App {
         }
     }
 
-    pub(super) fn apply_template(
-        &mut self,
-        target: WindowTarget,
-        template: LayoutTemplate,
-    ) -> Task<Message> {
-        self.menu.cancel();
-        if !win32::is_current(target) {
-            self.selected = None;
-            self.multi_select.selected.retains_existing(&[]);
-            self.status = self.tr("target_stale").into();
-            return Task::none();
-        }
-        let pointer_screen = win32::cursor_position()
-            .ok()
-            .and_then(|point| screen_at_cursor(&self.screens, point))
-            .map(|(index, _)| index);
-        let selected_hwnd = Some(target.hwnd);
-        match win32::apply_template(template, target, selected_hwnd, pointer_screen) {
+    fn apply_template(&mut self, target: WindowTarget, template: LayoutTemplate) -> Task<Message> {
+        match win32::apply_template(template, target) {
             Ok((batch, _)) => {
                 self.last_move = Some(batch.clone());
                 self.status = self
@@ -209,6 +213,39 @@ impl App {
         }
     }
 
+    pub(super) fn activate_card(&mut self, target: WindowTarget) -> Task<Message> {
+        let screen = self
+            .selected_window()
+            .and_then(|win| self.screens.get(win.screen))
+            .cloned();
+        if self.selected_window().map(|win| win.target()) != Some(target) {
+            return Task::none();
+        }
+        let success = win32::is_current(target)
+            && win32::apply_window_action(target.hwnd, WindowAction::Activate).is_ok();
+        let current = win32::window_placement(target.hwnd).filter(|_| win32::is_current(target));
+        let (task, label) = if let Some(placement) = current {
+            let activated = success
+                && placement.state != WindowState::Minimized
+                && win32::is_foreground(target.hwnd);
+            (
+                self.sync_window(target.hwnd, Some(placement)),
+                if activated {
+                    "activated"
+                } else {
+                    "activation_failed"
+                },
+            )
+        } else {
+            (self.update(Message::Refresh), "target_stale")
+        };
+        self.status = self.tr(label).into();
+        if let Some(screen) = screen {
+            win32::activation_hint(&screen, &self.status);
+        }
+        task
+    }
+
     fn perform_action(&mut self, hwnd: usize, action: WindowAction) -> Task<Message> {
         let result = win32::apply_window_action(hwnd, action);
         let recapture = result.is_ok()
@@ -219,6 +256,9 @@ impl App {
                 .tr("action_failed")
                 .replace("{error}", &error.to_string()),
         };
+        if recapture && action == WindowAction::ToggleTopmost {
+            return self.sync_window(hwnd, win32::window_placement(hwnd));
+        }
         if recapture {
             self.request_previews(Some(hwnd))
         } else {

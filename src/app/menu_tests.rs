@@ -13,6 +13,7 @@ mod batch_desktop;
 mod batch_select;
 mod layout_menu;
 mod movement;
+mod rendering;
 
 #[test]
 fn offscreen_candidates_only_include_normal_non_intersecting_windows() {
@@ -26,6 +27,7 @@ fn offscreen_candidates_only_include_normal_non_intersecting_windows() {
             bottom: 1080,
         },
         primary: true,
+        work_rect: None,
         dpi: 96,
     }];
     let offscreen = Rect {
@@ -87,6 +89,7 @@ fn sample() -> App {
             monitor: i + 1,
             rect,
             primary: i == 0,
+            work_rect: None,
             dpi: 96,
         })
         .collect();
@@ -319,15 +322,21 @@ fn template_menu_exposes_single_templates_and_quick_arrange() {
     let mut app = sample();
     app.selected = Some(11);
     let entries = menu::TemplateMenu::entries(&app);
-    assert_eq!(entries.len(), 9);
+    assert_eq!(entries.len(), 10);
     let mut menu_state = menu::TemplateMenu::default();
-    menu_state.toggle(menu::TemplateMenu::entries(&app));
+    menu_state.open(
+        app.template_target().unwrap(),
+        menu::TemplateMenu::entries(&app),
+    );
     let template = menu_state.on_event(iced_cube::dropdown_menu::Event::Activate(
         menu::TemplateMenuItem::Single(0),
     ));
     assert_eq!(template, Some(crate::templates::LayoutTemplate::LeftHalf));
     let mut menu_state = menu::TemplateMenu::default();
-    menu_state.toggle(menu::TemplateMenu::entries(&app));
+    menu_state.open(
+        app.template_target().unwrap(),
+        menu::TemplateMenu::entries(&app),
+    );
     let template = menu_state.on_event(iced_cube::dropdown_menu::Event::Activate(
         menu::TemplateMenuItem::Arrange(0),
     ));
@@ -558,9 +567,9 @@ fn desktop_template_moves_the_selected_window_and_undoes_it() {
     app.selected = Some(second);
     let before = win32::window_placement(second).unwrap();
     let target = app.windows[1].target();
-    let _ = app.update(Message::Template(
+    let _ = app.update(Message::Run(
         target,
-        crate::templates::LayoutTemplate::LeftHalf,
+        Command::Template(crate::templates::LayoutTemplate::LeftHalf),
     ));
     let expected = crate::i18n::tr(app.language, "template_applied").replace(
         "{template}",

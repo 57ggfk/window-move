@@ -10,6 +10,8 @@ use std::io;
 pub(crate) struct BatchMove {
     pub target: WindowTarget,
     pub rect: crate::model::Rect,
+    pub template: Option<crate::templates::LayoutTemplate>,
+    pub screen: usize,
 }
 
 pub(crate) struct BatchExecution {
@@ -23,7 +25,10 @@ pub(crate) struct BatchExecution {
 /// move; a failed capture cancels the whole batch without touching a window.
 /// Once a move fails, the remaining windows are left alone so the caller can
 /// report exactly which item failed and which ones were skipped.
-pub(crate) fn execute_batch(moves: &[BatchMove]) -> io::Result<BatchExecution> {
+pub(crate) fn execute_batch(
+    moves: &[BatchMove],
+    preview_screens: &[crate::model::Screen],
+) -> io::Result<BatchExecution> {
     if moves.is_empty() {
         return Err(io::Error::other("没有可移动的窗口"));
     }
@@ -33,7 +38,21 @@ pub(crate) fn execute_batch(moves: &[BatchMove]) -> io::Result<BatchExecution> {
         if !is_current(item.target) {
             return Err(io::Error::other("目标窗口已失效，已取消整组操作"));
         }
-        entries.push((item.target, capture_position(item.target, &screens)?));
+        let before = capture_position(item.target, &screens)?;
+        if let Some(template) = item.template {
+            let screen = screens
+                .iter()
+                .find(|s| s.monitor == before.screen().monitor);
+            let planned = screen
+                .filter(|screen| Some(*screen) == preview_screens.get(item.screen))
+                .and_then(|screen| {
+                    crate::templates::plan_single(template, screen, before.placement()).ok()
+                });
+            if planned != Some(item.rect) {
+                return Err(io::Error::other("窗口或屏幕已变化，请重新预览"));
+            }
+        }
+        entries.push((item.target, before));
     }
 
     let mut failure = None;

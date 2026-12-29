@@ -1,0 +1,520 @@
+use super::*;
+use crate::i18n::Language;
+use crate::templates::LayoutTemplate;
+use iced::advanced::renderer::{Headless, Style};
+use iced_runtime::{user_interface::Cache, UserInterface};
+
+fn scenario() -> App {
+    let mut app = sample();
+    app.screens[1].rect = Rect {
+        left: -1600,
+        top: -120,
+        right: 0,
+        bottom: 780,
+    };
+    app.screens[1].dpi = 144;
+    app.windows[1].screen = 1;
+    app.windows[1].rect = Rect {
+        left: -1400,
+        top: 100,
+        right: -600,
+        bottom: 600,
+    };
+    app.windows[0].title =
+        "Fixture 11 — Long document title with a lengthy suffix · 測試視窗標題與搜尋結果".into();
+    app.selected = Some(11);
+    app.hotkey_setting = "ctrl+alt+space".into();
+    app.foreground_hotkey_setting = "ctrl+alt+m".into();
+    app.manager_topmost = true;
+    app
+}
+
+fn draw(app: &App, size: Size, scale: f32, name: &str) -> Vec<u8> {
+    let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.));
+    let mut ui = UserInterface::build(app.view(), size, Cache::default(), &mut renderer);
+    let theme = app.palette().iced_theme();
+    let cursor = mouse::Cursor::Unavailable;
+    let mut messages = Vec::new();
+    let _ = ui.update(
+        &[iced::Event::Window(iced::window::Event::RedrawRequested(
+            iced::time::Instant::now(),
+        ))],
+        cursor,
+        &mut renderer,
+        &mut clipboard::Null,
+        &mut messages,
+    );
+    ui.draw(
+        &mut renderer,
+        &theme,
+        &Style {
+            text_color: theme.palette().text,
+        },
+        cursor,
+    );
+    let pixels = Size::new((size.width * scale) as u32, (size.height * scale) as u32);
+    let rgba = renderer.screenshot(pixels, scale, theme.palette().background);
+    assert_eq!(rgba.len(), (pixels.width * pixels.height * 4) as usize);
+    save(name, pixels, &rgba);
+    rgba
+}
+
+fn save(name: &str, pixels: Size<u32>, rgba: &[u8]) {
+    if let Some(folder) = std::env::var_os("WM_UI_SHOTS") {
+        let path = std::path::PathBuf::from(folder);
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(
+            path.join(format!("{name}-{}x{}.rgba", pixels.width, pixels.height)),
+            rgba,
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+#[ignore = "renders synthetic fixtures with tiny-skia"]
+fn render_manager_fixtures() {
+    let narrow = Size::new(480., 320.);
+    let regular = Size::new(1080., 760.);
+    let mut app = scenario();
+    draw(&app, regular, 1., "actions");
+    draw(&app, narrow, 1., "small");
+    app.settings = Some(view::Section::ForegroundHotKey);
+    app.status = app
+        .tr("update_available")
+        .replace("{latest}", "2.0")
+        .replace("{current}", "1.0");
+    draw(&app, narrow, 1., "settings");
+    draw(&app, regular, 1., "preferences");
+    app.settings = None;
+    app.status.clear();
+    let _ = app.update(Message::TemplateMenuToggle);
+    draw(&app, regular, 1., "templates");
+    draw(&app, narrow, 1., "templates-small");
+    app.template_menu.cancel();
+    press_row(&mut app, 0, Button::Right);
+    draw(&app, regular, 1., "context");
+    draw(&app, narrow, 1., "context-small");
+    app.menu.cancel();
+    app.language = Language::ZhTw;
+    app.system_dark = true;
+    let _ = app.update(Message::ListPress(11));
+    let _ = app.update(Message::ControlPressed(true));
+    let _ = app.update(Message::ListPress(22));
+    draw(&app, regular, 1., "batch");
+    let _ = app.update(Message::BatchMovePreview(0));
+    draw(&app, narrow, 1.5, "preview");
+    let mut app = scenario();
+    app.language = Language::ZhCn;
+    app.system_dark = true;
+    app.view
+        .group
+        .update(toggle_group::Event::Toggle(ViewMode::Layout));
+    draw(&app, Size::new(1440., 900.), 1.25, "layout");
+    app.view
+        .group
+        .update(toggle_group::Event::Toggle(ViewMode::List));
+    app.selected = None;
+    app.windows.clear();
+    draw(&app, narrow, 1., "empty");
+    app.query = "nonmatching".into();
+    draw(&app, narrow, 1., "no-results");
+    for lang in [Language::ZhCn, Language::ZhTw, Language::En] {
+        let mut app = scenario();
+        app.language = lang;
+        app.view.tools = view::tools(lang);
+        app.settings = Some(view::Section::ForegroundHotKey);
+        let message = app
+            .tr("update_available")
+            .replace("{latest}", "1.0.1")
+            .replace("{current}", "1.0.0");
+        app.status = format!("{message}\n{message}\n{message}");
+        app.system_dark = lang == Language::ZhTw;
+        draw(
+            &app,
+            Size::new(480., 320.),
+            1.5,
+            &format!("settings-long-{lang:?}"),
+        );
+    }
+}
+
+// Replay the locked tiny-skia compositor's damage pass into a retained buffer.
+// A fresh Headless::screenshot alone cannot catch shadows outside a dirty rect.
+#[test]
+fn partial_redraw_preserves_untouched_pixels() {
+    use iced::advanced::graphics::{damage, Viewport};
+    use iced::Rectangle;
+    let size = Size::new(900, 480);
+    let viewport = Viewport::with_physical_size(size, 1.);
+    let bounds = Rectangle::with_size(viewport.logical_size());
+    let mut app = scenario();
+    app.thumb = ThumbnailMode::Compact;
+    let theme = app.palette().iced_theme();
+    let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.));
+    let mut buffer = tiny_skia::Pixmap::new(size.width, size.height).unwrap();
+    let mut mask = tiny_skia::Mask::new(size.width, size.height).unwrap();
+    let mut cache = Cache::default();
+    let mut last = Vec::new();
+    let mut mismatches = Vec::new();
+    let mut toolbar_pixels = None;
+    for name in [
+        "row",
+        "menu",
+        "submenu",
+        "dismissed",
+        "template-hover",
+        "closed",
+    ] {
+        app.menu.cancel();
+        app.template_menu.cancel();
+        if name == "menu" || name == "submenu" {
+            press_row(&mut app, 0, Button::Right);
+        }
+        if name == "template-hover" {
+            let _ = app.update(Message::TemplateMenuToggle);
+        }
+        for i in 0..=8 {
+            let mut ui = UserInterface::build(app.view(), bounds.size(), cache, &mut renderer);
+            let point = if name == "template-hover" {
+                Point::new(610., if i % 2 == 0 { 100. } else { 167. })
+            } else {
+                Point::new(450., if i % 2 == 0 { 186. } else { 225. })
+            };
+            let cursor = mouse::Cursor::Available(point);
+            let mut messages = Vec::new();
+            let _ = ui.update(
+                &[
+                    iced::Event::Mouse(mouse::Event::CursorMoved { position: point }),
+                    iced::Event::Window(iced::window::Event::RedrawRequested(
+                        iced::time::Instant::now(),
+                    )),
+                ],
+                cursor,
+                &mut renderer,
+                &mut clipboard::Null,
+                &mut messages,
+            );
+            ui.draw(
+                &mut renderer,
+                &theme,
+                &Style {
+                    text_color: theme.palette().text,
+                },
+                cursor,
+            );
+            cache = ui.into_cache();
+            let layers = renderer.layers();
+            let dirty = damage::diff(
+                &last,
+                layers,
+                |layer| vec![layer.bounds],
+                iced_tiny_skia::Layer::damage,
+            );
+            let mut dirty = damage::group(dirty, bounds);
+            if name == "row" && i > 0 {
+                // A title, preview or overlapping overlay changes part of the row.
+                dirty = vec![Rectangle {
+                    x: 150.,
+                    y: 88.,
+                    width: 150.,
+                    height: 75.,
+                }];
+            }
+            last = layers.to_vec();
+            renderer.draw(
+                &mut buffer.as_mut(),
+                &mut mask,
+                &viewport,
+                &dirty,
+                theme.palette().background,
+            );
+            for message in messages {
+                if matches!(
+                    message,
+                    Message::Menu(
+                        _,
+                        context_menu::Event::Menu(dropdown_menu::Event::Highlight(..))
+                    ) | Message::TemplateMenu(_, dropdown_menu::Event::Highlight(..))
+                ) {
+                    let _ = app.update(message);
+                }
+            }
+            if name == "submenu" {
+                let item = if i % 2 == 0 {
+                    MenuItem::Command(Command::Center)
+                } else {
+                    MenuItem::Screens
+                };
+                let _ = app.menu.state.update(context_menu::Event::Menu(
+                    dropdown_menu::Event::Highlight(item),
+                ));
+            }
+            if i == 8 || (i == 1 && name == "menu") {
+                let clean = renderer.screenshot(size, 1., theme.palette().background);
+                let mut actual = buffer.data().to_vec();
+                for pixel in actual.chunks_exact_mut(4) {
+                    pixel.swap(0, 2);
+                }
+                save(if i == 1 { "menu-start" } else { name }, size, &actual);
+                let toolbar = &clean[..size.width as usize * 32 * 4];
+                if let Some(previous) = &toolbar_pixels {
+                    assert!(toolbar == previous, "toolbar obscured by {name}");
+                } else {
+                    toolbar_pixels = Some(toolbar.to_vec());
+                }
+                let count = actual
+                    .chunks_exact(4)
+                    .zip(clean.chunks_exact(4))
+                    .filter(|(a, b)| a != b)
+                    .count();
+                if count != 0 {
+                    mismatches.push((name, count));
+                }
+            }
+        }
+    }
+    assert!(mismatches.is_empty(), "changed pixels: {mismatches:?}");
+}
+
+#[test]
+fn template_heading_is_not_a_command_and_reopening_drops_old_choices() {
+    let mut app = scenario();
+    let _ = app.update(Message::TemplateMenuToggle);
+    let generation = app.template_menu.generation;
+    assert!(app.template_menu.state.entries()[0].as_item().is_none());
+    let _ = app.update(Message::TemplateMenuToggle);
+    assert!(!app.template_menu.state.is_open());
+    let _ = app.update(Message::TemplateMenuToggle);
+    assert_ne!(generation, app.template_menu.generation);
+    let _ = app.update(Message::ListPress(22));
+    assert!(!app.template_menu.state.is_open());
+    let _ = app.update(Message::ControlPressed(true));
+    let _ = app.update(Message::ListPress(11));
+    let _ = app.update(Message::TemplateMenuToggle);
+    assert!(!app.template_menu.state.is_open());
+}
+
+#[test]
+fn selection_does_not_shift_the_clicked_row() {
+    let renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.));
+    for width in [480., 600., 1080., 1440.] {
+        let mut app = scenario();
+        let mut heights = Vec::new();
+        for selected in [None, Some(11)] {
+            app.selected = selected;
+            let mut view = app.view();
+            let mut tree = Tree::new(view.as_widget());
+            let node = view.as_widget_mut().layout(
+                &mut tree,
+                &renderer,
+                &Limits::new(Size::ZERO, Size::new(width, 320.)),
+            );
+            heights.push(node.children()[0].size().height);
+        }
+        assert_eq!(heights[0], heights[1], "width {width}");
+    }
+}
+
+#[derive(Default)]
+struct SideScroll {
+    offset: f32,
+    limit: f32,
+}
+
+impl iced::advanced::widget::Operation for SideScroll {
+    fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation)) {
+        visit(self);
+    }
+    fn scrollable(
+        &mut self,
+        _: Option<&iced::advanced::widget::Id>,
+        bounds: iced::Rectangle,
+        content: iced::Rectangle,
+        translation: iced::Vector,
+        _: &mut dyn iced::advanced::widget::operation::Scrollable,
+    ) {
+        if bounds.x > 220. && bounds.y < 250. && bounds.width <= 220. {
+            self.offset = translation.y;
+            self.limit = content.height - bounds.height;
+        }
+    }
+}
+
+fn wheel_in_side_panel(mode: ViewMode, settings: bool, size: Size, scale: f32) {
+    let mut app = scenario();
+    app.view.group.update(toggle_group::Event::Toggle(mode));
+    app.settings = settings.then_some(view::Section::ForegroundHotKey);
+    app.display_scale = scale;
+    let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.));
+    let mut cache = Cache::default();
+    for dy in [0., -96., -3000., -96., 120., 3000., 96.] {
+        let mut ui = UserInterface::build(app.view(), size, cache, &mut renderer);
+        let mut messages = Vec::new();
+        let _ = ui.update(
+            &[
+                wheel(dy),
+                iced::Event::Window(iced::window::Event::RedrawRequested(
+                    iced::time::Instant::now(),
+                )),
+            ],
+            mouse::Cursor::Available(Point::new(size.width - 95., size.height / 2.)),
+            &mut renderer,
+            &mut clipboard::Null,
+            &mut messages,
+        );
+        let mut scroll = SideScroll::default();
+        ui.operate(&renderer, &mut scroll);
+        if settings
+            && mode == ViewMode::Layout
+            && dy == -3000.
+            && std::env::var_os("WM_UI_SHOTS").is_some()
+        {
+            let theme = app.palette().iced_theme();
+            ui.draw(
+                &mut renderer,
+                &theme,
+                &Style {
+                    text_color: theme.palette().text,
+                },
+                mouse::Cursor::Unavailable,
+            );
+            let pixels = Size::new((size.width * scale) as u32, (size.height * scale) as u32);
+            save(
+                &format!("settings-bottom-{}", size.height),
+                pixels,
+                &renderer.screenshot(pixels, scale, theme.palette().background),
+            );
+        }
+        cache = ui.into_cache();
+        for msg in messages {
+            match msg {
+                Message::LayoutResized(size) => app.layout_viewport = size,
+                Message::LayoutScroll(_) => panic!("wheel over sidebar reached canvas"),
+                _ => {}
+            }
+        }
+        assert!(scroll.limit > 120., "no sidebar scroll range in {mode:?}");
+        match dy as i32 {
+            -3000 => assert!((scroll.offset - scroll.limit).abs() < 1.),
+            3000 | 96 => assert_eq!(scroll.offset, 0.),
+            120 => assert!(scroll.offset > 0. && scroll.offset < scroll.limit),
+            -96 => assert!(scroll.offset > 0.),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn wheel_stays_over_actions_in_both_views() {
+    wheel_in_side_panel(ViewMode::List, false, Size::new(960., 420.), 1.);
+    wheel_in_side_panel(ViewMode::Layout, false, Size::new(960., 420.), 1.);
+}
+
+#[test]
+fn settings_scroll_to_the_last_control_in_both_views() {
+    for mode in [ViewMode::List, ViewMode::Layout] {
+        for (size, scale) in [
+            (Size::new(480., 320.), 1.5),
+            (Size::new(960., 420.), 1.25),
+            (Size::new(1080., 720.), 1.),
+        ] {
+            wheel_in_side_panel(mode, true, size, scale);
+        }
+    }
+}
+
+#[test]
+fn batch_templates_use_each_windows_own_screen() {
+    let mut app = scenario();
+    app.select_window(11, false);
+    app.select_window(22, true);
+    for template in menu::SINGLE_TEMPLATES {
+        app.preview_batch_template(template);
+        let preview = app.batch_preview().unwrap();
+        for (planned, win) in preview.windows.iter().zip(&app.windows) {
+            assert_eq!(planned.screen, win.screen);
+            let area = crate::templates::work_area(&app.screens[win.screen]);
+            assert!(
+                planned.rect.left >= area.left
+                    && planned.rect.top >= area.top
+                    && planned.rect.right <= area.right
+                    && planned.rect.bottom <= area.bottom
+            );
+        }
+    }
+}
+
+#[test]
+fn ctrl_unselect_keeps_the_remaining_target_active() {
+    let mut app = scenario();
+    app.select_window(11, false);
+    app.select_window(22, true);
+    app.select_window(22, true);
+    assert_eq!(app.selected, Some(11));
+    app.select_window(11, true);
+    assert_eq!(app.selected, None);
+}
+
+#[test]
+fn privacy_and_pin_change_the_rendered_thumbnail_in_both_views() {
+    for mode in [ViewMode::List, ViewMode::Layout] {
+        let mut app = scenario();
+        app.view.group.update(toggle_group::Event::Toggle(mode));
+        let size = Size::new(980., 560.);
+        let pinned = |rgba: &[u8]| {
+            rgba.chunks_exact(4)
+                .filter(|p| p[0] > 195 && p[1] < 85 && p[2] < 95)
+                .count()
+        };
+        let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.));
+        let mut contents: UserInterface<Message, iced::Theme, iced::Renderer> =
+            UserInterface::build(
+                iced::widget::column![
+                    iced::widget::text("TEST 123").size(48),
+                    iced::widget::text("Private fixture 123456").size(18)
+                ],
+                Size::new(240., 136.),
+                Cache::default(),
+                &mut renderer,
+            );
+        contents.draw(
+            &mut renderer,
+            &iced::Theme::Light,
+            &Style {
+                text_color: iced::Color::BLACK,
+            },
+            mouse::Cursor::Unavailable,
+        );
+        let pixels = renderer.screenshot(Size::new(240, 136), 1., iced::Color::WHITE);
+        let handle = iced::widget::image::Handle::from_rgba(240, 136, pixels);
+        let sample = Preview {
+            list: handle.clone(),
+            layout: handle,
+            captured: true,
+        };
+        app.previews.frames.insert(11, sample.clone());
+        let normal = draw(&app, size, 1., &format!("{mode:?}-normal"));
+        app.windows[0].topmost = true;
+        let pin = draw(&app, size, 1., &format!("{mode:?}-pinned"));
+        app.privacy_mode = true;
+        let _ = app.capture_previews();
+        let masked = draw(&app, size, 1., &format!("{mode:?}-private"));
+        app.windows[0].topmost = false;
+        let hidden = draw(&app, size, 1., &format!("{mode:?}-unpin"));
+        assert!(normal != hidden, "{mode:?} unchanged private preview");
+        assert!(
+            pinned(&pin) > pinned(&normal) + 50 && pinned(&masked) > pinned(&hidden) + 50,
+            "{mode:?} missing pin"
+        );
+        app.privacy_mode = false;
+        app.layout_viewport = size;
+        let task = app.capture_previews();
+        assert!(task.units() > 0);
+        let generation = app.previews.generation;
+        app.previews.accept(11, generation, sample);
+        assert!(normal == draw(&app, size, 1., &format!("{mode:?}-restored")));
+    }
+}
+
+mod interaction;

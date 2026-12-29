@@ -35,6 +35,7 @@ unsafe extern "system" fn monitor_cb(
         screens.push(Screen {
             monitor: monitor as usize,
             rect: raw_to_rect(info.monitor_rect),
+            work_rect: Some(raw_to_rect(info.work_rect)),
             primary: info.flags & MONITORINFOF_PRIMARY != 0,
             dpi,
         });

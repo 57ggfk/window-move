@@ -1,4 +1,4 @@
-use super::preview::{pending_preview, Preview};
+use super::preview::{pending_preview, pin_badge, private_preview, Preview};
 use super::{App, Drag, Message};
 use crate::layout::{
     hit_test, layout_card_rect, layout_dim_alpha, layout_draw_order, scrolled_layout, LayoutAxis,
@@ -35,10 +35,18 @@ impl App {
 
     pub(super) fn layout_view(&self) -> Element<'_, Message> {
         self.menu.canvas(
-            canvas(self.layout_canvas())
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into(),
+            // The tiny-skia geometry cache clips paths but not raster images.
+            // Stack draws its upper child in a layer clipped to the actual viewport.
+            iced::widget::stack![
+                iced::widget::Space::new()
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+                canvas(self.layout_canvas())
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+            ]
+            .clip(true)
+            .into(),
         )
     }
 
@@ -53,6 +61,7 @@ impl App {
             palette: self.palette(),
             previews: self.previews.frames.clone(),
             preview_revision: self.previews.revision,
+            privacy_mode: self.privacy_mode,
             scroll: self.layout_scroll,
             viewport: self.layout_viewport,
             drag: self.drag.clone(),
@@ -72,6 +81,7 @@ pub(super) struct LayoutCanvas {
     palette: crate::theme::ThemePalette,
     previews: HashMap<usize, Preview>,
     preview_revision: u64,
+    privacy_mode: bool,
     scroll: i32,
     viewport: Size,
     drag: Option<Drag>,
@@ -83,11 +93,14 @@ impl canvas::Program<Message> for LayoutCanvas {
 
     fn update(
         &self,
-        _state: &mut Self::State,
+        state: &mut Self::State,
         event: &iced::Event,
         bounds: Rectangle,
         cursor: iced::mouse::Cursor,
     ) -> Option<canvas::Action<Message>> {
+        if matches!(event, iced::Event::Window(iced::window::Event::Unfocused)) {
+            state.pressed = false;
+        }
         if (bounds.width, bounds.height) != (self.viewport.width, self.viewport.height) {
             return Some(canvas::Action::publish(Message::LayoutResized(
                 bounds.size(),
@@ -113,6 +126,8 @@ impl canvas::Program<Message> for LayoutCanvas {
             iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)) => {
                 let position = cursor.position_in(bounds)?;
                 let hwnd = self.hit(position.x, position.y, bounds)?;
+                // A fast click can deliver release before App sees DragStart.
+                state.pressed = true;
                 return Some(
                     canvas::Action::publish(Message::DragStart(
                         hwnd,
@@ -125,7 +140,7 @@ impl canvas::Program<Message> for LayoutCanvas {
                 );
             }
             iced::Event::Mouse(iced::mouse::Event::CursorMoved { .. }) => {
-                if self.drag.is_some() {
+                if self.drag.is_some() || state.pressed {
                     if let Some(pos) = cursor.position().map(local) {
                         return Some(
                             canvas::Action::publish(Message::DragMove(
@@ -140,11 +155,16 @@ impl canvas::Program<Message> for LayoutCanvas {
                 }
             }
             iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => {
-                if self.drag.is_some() {
-                    return Some(canvas::Action::publish(Message::DragEnd).and_capture());
+                if std::mem::take(&mut state.pressed) || self.drag.is_some() {
+                    let end = cursor
+                        .position()
+                        .map(local)
+                        .map_or(Message::DragEnd, Message::CardReleased);
+                    return Some(canvas::Action::publish(end).and_capture());
                 }
             }
             iced::Event::Mouse(iced::mouse::Event::WheelScrolled { delta }) => {
+                cursor.position_in(bounds)?;
                 let dy = match delta {
                     iced::mouse::ScrollDelta::Lines { y, .. } => *y * 60.0,
                     iced::mouse::ScrollDelta::Pixels { y, .. } => *y,
@@ -208,6 +228,9 @@ impl canvas::Program<Message> for LayoutCanvas {
                         .with_color(palette.screen_border)
                         .with_width(1.5),
                 );
+                if rect.top < 0 || rect.top as f32 + 20. > bounds.height {
+                    continue;
+                }
                 let label = self.screen_label(s);
                 frame.fill_text(iced::widget::canvas::Text {
                     content: label,
@@ -250,11 +273,14 @@ impl canvas::Program<Message> for LayoutCanvas {
                 let top_left = Point::new(card.left as f32, card.top as f32);
                 let size = Size::new(card.width() as f32, card.height() as f32);
                 frame.fill_rectangle(top_left, size, fill);
-                let handle = self
-                    .previews
-                    .get(&win.hwnd)
-                    .map(|preview| &preview.layout)
-                    .unwrap_or_else(|| pending_preview());
+                let handle = if self.privacy_mode {
+                    private_preview()
+                } else {
+                    self.previews
+                        .get(&win.hwnd)
+                        .map(|preview| &preview.layout)
+                        .unwrap_or_else(|| pending_preview())
+                };
                 let available =
                     Size::new((size.width - 2.0).max(1.0), (size.height - 2.0).max(1.0));
                 let fitted = match handle {
@@ -270,6 +296,16 @@ impl canvas::Program<Message> for LayoutCanvas {
                     Rectangle::new(origin, fitted),
                     canvas::Image::new(handle).opacity(alpha),
                 );
+                if win.topmost {
+                    let edge = 22_f32.min(fitted.width).min(fitted.height);
+                    frame.draw_svg(
+                        Rectangle::new(
+                            Point::new(origin.x + fitted.width - edge, origin.y),
+                            Size::new(edge, edge),
+                        ),
+                        &pin_badge(),
+                    );
+                }
                 if alpha < 1.0 {
                     frame.stroke_rectangle(
                         top_left,
@@ -303,7 +339,7 @@ impl canvas::Program<Message> for LayoutCanvas {
                     palette.scroll_track,
                 );
                 let content_h = track_h + max_scroll as f32;
-                let thumb_h = (track_h * track_h / content_h).clamp(30.0, track_h);
+                let thumb_h = (track_h * track_h / content_h).clamp(30.0_f32.min(track_h), track_h);
                 let thumb_y = (track_h - thumb_h) * (clamped_scroll as f32 / max_scroll as f32);
                 frame.fill_rectangle(
                     Point::new(track_x, thumb_y),
@@ -323,7 +359,7 @@ struct CanvasKey {
     width: u32,
     height: u32,
     axis: LayoutAxis,
-    screen_count: usize,
+    screens: Vec<Screen>,
     window_count: usize,
     dark: bool,
     selected: Option<usize>,
@@ -332,11 +368,13 @@ struct CanvasKey {
     drag: Option<(usize, bool)>,
     scroll: i32,
     preview_revision: u64,
-    windows: Vec<(usize, Rect, usize)>,
+    privacy_mode: bool,
+    windows: Vec<(usize, Rect, usize, bool)>,
 }
 
 #[derive(Default)]
 pub(super) struct LayoutCanvasState {
+    pressed: bool,
     cache: canvas::Cache,
     version: std::cell::RefCell<Option<CanvasKey>>,
 }
@@ -347,7 +385,7 @@ impl LayoutCanvas {
             width: bounds.width as u32,
             height: bounds.height as u32,
             axis,
-            screen_count: self.screens.len(),
+            screens: self.screens.clone(),
             window_count: self.windows.len(),
             dark: self.palette.screen_bg.r < 0.5,
             selected: self.selected,
@@ -356,10 +394,11 @@ impl LayoutCanvas {
             drag: self.drag.as_ref().map(|drag| (drag.hwnd, drag.moved)),
             scroll,
             preview_revision: self.preview_revision,
+            privacy_mode: self.privacy_mode,
             windows: self
                 .windows
                 .iter()
-                .map(|window| (window.hwnd, window.rect, window.screen))
+                .map(|window| (window.hwnd, window.rect, window.screen, window.topmost))
                 .collect(),
         }
     }

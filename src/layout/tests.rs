@@ -11,6 +11,7 @@ fn screen(left: i32, top: i32, right: i32, bottom: i32, primary: bool) -> Screen
             bottom,
         },
         primary,
+        work_rect: None,
         dpi: 96,
     }
 }

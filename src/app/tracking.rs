@@ -204,6 +204,7 @@ mod preview_tests {
                 ..Rect::default()
             },
             primary: monitor == 1,
+            work_rect: None,
             dpi: 96,
         }
     }

@@ -6,6 +6,42 @@ pub(in crate::app) fn pending_preview() -> &'static image::Handle {
     PENDING.get_or_init(|| notepad_placeholder(240, 136, None))
 }
 
+// Generate a frosted surface once from soft colour fields. It never receives
+// window pixels: privacy mode must work even before the first capture.
+pub(in crate::app) fn private_preview() -> &'static image::Handle {
+    static FROST: std::sync::OnceLock<image::Handle> = std::sync::OnceLock::new();
+    FROST.get_or_init(|| {
+        let mut pixels = Vec::with_capacity(240 * 136 * 4);
+        for y in 0..136 {
+            for x in 0..240 {
+                let glow = |cx: f32, cy: f32| {
+                    let dx = (x as f32 - cx) / 66.;
+                    let dy = (y as f32 - cy) / 48.;
+                    (-(dx * dx + dy * dy) * 0.5).exp()
+                };
+                let sky = glow(34., 94.);
+                let lilac = glow(203., 36.);
+                let grain = ((x * 37 + y * 61 + x * y * 19) % 11) as f32;
+                pixels.extend_from_slice(&[
+                    (112. + 47. * sky + 81. * lilac + grain) as u8,
+                    (142. + 69. * sky + 36. * lilac + grain) as u8,
+                    (186. + 47. * sky + 51. * lilac + grain) as u8,
+                    255,
+                ]);
+            }
+        }
+        image::Handle::from_rgba(240, 136, pixels)
+    })
+}
+
+pub(in crate::app) fn pin_badge() -> iced::widget::svg::Handle {
+    static PIN: std::sync::OnceLock<iced::widget::svg::Handle> = std::sync::OnceLock::new();
+    PIN.get_or_init(|| iced::widget::svg::Handle::from_memory(br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="11" fill="#d82945" stroke="white" stroke-width="1.5"/>
+        <path fill="white" transform="rotate(35 12 12)" d="M8 5h8v2h-1v4l2.5 2V14H13l-1 6-1-6H6.5v-1L9 11V7H8z"/>
+    </svg>"##.as_slice())).clone()
+}
+
 pub(super) fn notepad_placeholder(
     width: usize,
     height: usize,

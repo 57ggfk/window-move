@@ -10,6 +10,7 @@ mod actions;
 mod autostart;
 mod batch;
 mod capture;
+mod feedback;
 mod ffi;
 mod language;
 mod manager_icon;
@@ -29,6 +30,7 @@ pub(crate) use actions::{
 };
 pub(crate) use batch::{execute_batch, BatchMove};
 pub(crate) use capture::{capture_window, window_icon, ICON_SIZE};
+pub(crate) use feedback::{activation_hint, double_click};
 pub(crate) use language::user_default_ui_language;
 pub(crate) use manager_icon::set_manager_icons;
 pub(crate) use placement::{capture_position, restore_position, WindowPosition};

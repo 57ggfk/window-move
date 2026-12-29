@@ -9,6 +9,41 @@ use iced::{Size, Task};
 
 impl App {
     pub(super) fn update(&mut self, message: Message) -> Task<Message> {
+        if matches!(
+            message,
+            Message::Blur
+                | Message::ControlPressed(true)
+                | Message::ViewChanged(_)
+                | Message::Menu(..)
+                | Message::TemplateMenuToggle
+                | Message::Query(_)
+                | Message::Shortcut(_)
+                | Message::Refresh
+                | Message::DragEnd
+                | Message::ListDragEnd
+                | Message::ListDropTarget(_)
+                | Message::LayoutScroll(_)
+                | Message::LayoutResized(_)
+                | Message::Tool(_)
+                | Message::Run(..)
+        ) {
+            self.last_click = None;
+        }
+        if self.template_menu.state.is_open()
+            && matches!(
+                message,
+                Message::ViewChanged(_)
+                    | Message::LanguageSelected(_)
+                    | Message::Refresh
+                    | Message::DesktopScreensChanged(_)
+                    | Message::DesktopWindowListChanged
+                    | Message::SettingsSection(_)
+                    | Message::ShowOffscreenPanel(_)
+                    | Message::DisplayScale(_)
+            )
+        {
+            self.template_menu.cancel();
+        }
         match message {
             Message::Shortcut(key) => {
                 return self.handle_shortcut(key, crate::win32::manager_focused())
@@ -32,6 +67,21 @@ impl App {
                 return self.drag_end();
             }
             Message::SearchSubmitted => {}
+            Message::Tool(event) => {
+                use super::view::{Section, Tool};
+                if let Some(iced_cube::toolbar::Output::Activated(tool)) =
+                    self.view.tools.update(event)
+                {
+                    let action = match tool {
+                        Tool::Offscreen => Message::ShowOffscreenPanel(!self.offscreen_panel),
+                        Tool::Settings => Message::SettingsSection(
+                            self.settings.is_none().then_some(Section::ForegroundHotKey),
+                        ),
+                        Tool::Refresh => Message::Refresh,
+                    };
+                    return self.update(action);
+                }
+            }
             Message::Refresh => {
                 self.refresh();
                 self.previews.clear();
@@ -39,8 +89,8 @@ impl App {
             }
             Message::ListPress(hwnd) => self.list_press(hwnd),
             Message::ListDragStart(hwnd, x, y) => self.list_drag_start(hwnd, x, y),
-            Message::ListDragMove(x, y) => return self.list_drag_move(x, y),
-            Message::ListDragEnd => return self.list_drag_end(),
+            Message::ListDragMove(x, y) => self.list_drag_move(x, y),
+            Message::ListDragEnd => self.list_drag_end(),
             Message::ListDropTarget(screen) => return self.list_drop_target(screen),
             Message::GlobalHotKey(ToggleMessage::Pressed) => return self.toggle_global(),
             Message::GlobalForegroundMove(ForegroundMoveMessage::Pressed) => {
@@ -90,8 +140,9 @@ impl App {
                 if let Err(error) = settings::save(&current) {
                     self.status = format!("排除规则保存失败: {error}");
                 } else {
-                    self.save_privacy_settings(&current);
+                    let task = self.save_privacy_settings(&current);
                     self.status = format!("已保存 {} 条排除规则", self.exclude_rules.len());
+                    return task;
                 }
             }
             Message::ClearExclusionRules => {
@@ -101,8 +152,9 @@ impl App {
                 if let Err(error) = settings::save(&current) {
                     self.status = format!("清空排除规则失败: {error}");
                 } else {
-                    self.save_privacy_settings(&current);
+                    let task = self.save_privacy_settings(&current);
                     self.status = "已清空排除规则".into();
+                    return task;
                 }
             }
             Message::TogglePrivacyMode => {
@@ -112,12 +164,13 @@ impl App {
                 if let Err(error) = settings::save(&current) {
                     self.status = format!("隐私模式保存失败: {error}");
                 } else {
-                    self.save_privacy_settings(&current);
+                    let task = self.save_privacy_settings(&current);
                     self.status = if self.privacy_mode {
                         "隐私模式已开启，已清理预览缓存".into()
                     } else {
                         "隐私模式已关闭，恢复缩略图抓取".into()
                     };
+                    return task;
                 }
             }
             Message::SaveHotKey => {
@@ -171,6 +224,7 @@ impl App {
                 self.language_mode = mode;
                 self.language =
                     crate::i18n::Language::resolve(mode, crate::win32::user_default_ui_language());
+                self.view.tools = super::view::tools(self.language);
                 crate::win32::set_tray_language(self.language);
                 let mut current = settings::load();
                 current.language = mode;
@@ -243,17 +297,19 @@ impl App {
                     .map_or_else(|| "off".into(), |key| key.to_storage());
                 self.theme_mode = defaults.theme;
                 self.system_dark = crate::win32::system_uses_dark();
-                self.save_privacy_settings(&defaults);
+                let task = self.save_privacy_settings(&defaults);
                 self.thumb = super::ThumbnailMode::Large;
                 self.direction = defaults.direction;
                 self.status = "已恢复默认设置".into();
-                return Task::none();
+                return task;
             }
             Message::ListScrolled(y) => {
                 // iced also reports the initial viewport and changes in its size.
                 if self.list_scroll_y != y {
+                    self.last_click = None;
                     self.list_scroll_y = y;
                     self.menu.cancel();
+                    self.template_menu.cancel();
                 }
             }
             Message::LayoutScroll(delta) => {
@@ -281,6 +337,8 @@ impl App {
             }
             Message::Query(q) => {
                 self.menu.cancel();
+                self.template_menu.cancel();
+                self.list_drag_end();
                 self.query = q;
             }
             Message::Menu(generation, event) => return self.menu_event(generation, event),
@@ -292,27 +350,39 @@ impl App {
             }
             Message::Run(target, command) => return self.run_command(target, command),
             Message::TemplateMenu(generation, event) => {
-                if generation != self.template_menu.generation {
+                if generation != self.template_menu.generation
+                    || !self.template_menu.state.is_open()
+                {
+                    return Task::none();
+                }
+                let target = self.template_target();
+                if target != self.template_menu.target {
+                    self.template_menu.cancel();
+                    self.status = self.tr("target_stale").into();
                     return Task::none();
                 }
                 let template = self.template_menu.on_event(event);
-                if let Some(template) = template {
+                if !self.template_menu.state.is_open() {
                     self.template_menu.cancel();
-                    if let Some(target) =
-                        self.selected_window().map(crate::model::WindowInfo::target)
-                    {
-                        return self.run_command(target, Command::Template(template));
-                    }
+                }
+                if let (Some(target), Some(template)) = (target, template) {
+                    return self.run_command(target, Command::Template(template));
                 }
                 return Task::none();
             }
             Message::TemplateMenuToggle => {
                 self.menu.cancel();
+                let Some(target) = self
+                    .template_target()
+                    .filter(|_| !self.template_menu.state.is_open())
+                else {
+                    self.template_menu.cancel();
+                    return Task::none();
+                };
                 let entries = super::menu::TemplateMenu::entries(self);
-                self.template_menu.toggle(entries);
+                self.template_menu.open(target, entries);
                 return Task::none();
             }
-            Message::Template(target, template) => return self.apply_template(target, template),
             Message::UndoMove => return self.undo_move(),
             Message::SaveLayoutPreview => self.save_layout_preview(),
             Message::RestoreLayoutPreview => self.preview_layout_restore(),
@@ -395,6 +465,7 @@ impl App {
                 return self.drag_move_live(cx, cy, Size::new(vw, vh));
             }
             Message::DragEnd => return self.drag_end(),
+            Message::CardReleased(position) => return self.card_released(position),
         }
         Task::none()
     }

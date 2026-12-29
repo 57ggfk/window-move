@@ -51,6 +51,7 @@ mod offscreen_tests {
                 bottom,
             },
             primary: true,
+            work_rect: None,
             dpi: 96,
         }
     }
@@ -111,6 +112,8 @@ mod offscreen_tests {
 pub struct Screen {
     pub monitor: usize,
     pub rect: Rect,
+    /// Desktop area excluding taskbars and docked app bars.
+    pub work_rect: Option<Rect>,
     pub primary: bool,
     pub dpi: u32,
 }

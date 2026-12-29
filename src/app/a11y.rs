@@ -201,14 +201,13 @@ impl App {
             crate::i18n::tr(language, "offscreen"),
             A11yRole::Button,
         );
-        if self.selected_window().is_some() {
-            tree.push(
-                Some(toolbar),
-                "window-move:toolbar:layout-templates",
-                crate::i18n::tr(language, "layout_templates"),
-                A11yRole::Button,
-            );
-        }
+        let templates = tree.push(
+            Some(toolbar),
+            "window-move:toolbar:layout-templates",
+            crate::i18n::tr(language, "layout_templates"),
+            A11yRole::Button,
+        );
+        tree.nodes[templates].enabled = self.template_target().is_some();
         tree.push(
             Some(toolbar),
             "window-move:toolbar:settings",
@@ -228,7 +227,7 @@ impl App {
             crate::i18n::tr(language, "a11y_side_panel"),
             A11yRole::Group,
         );
-        if let Some(win) = self.selected_window() {
+        if self.settings.is_none() && !self.offscreen_panel && self.template_target().is_some() {
             for (index, _screen) in self.screens.iter().enumerate() {
                 tree.push(
                     Some(side_panel),
@@ -255,7 +254,6 @@ impl App {
                 crate::i18n::tr(language, "move_to_cursor"),
                 A11yRole::Button,
             );
-            let _ = win;
         }
 
         if self.menu.state.is_open() || self.template_menu.state.is_open() {
@@ -303,6 +301,7 @@ mod tests {
                 bottom: 1080,
             },
             primary,
+            work_rect: None,
             dpi: 96,
         }
     }

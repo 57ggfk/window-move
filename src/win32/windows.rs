@@ -1,8 +1,8 @@
 use super::ffi::{
-    raw_to_rect, CloseHandle, EnumWindows, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
-    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed,
-    MonitorFromWindow, OpenProcess, QueryFullProcessImageNameW, RawRect, GWL_EXSTYLE,
-    WS_EX_TOPMOST,
+    raw_to_rect, CloseHandle, EnumWindows, GetMonitorInfoW, GetWindowLongPtrW, GetWindowPlacement,
+    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+    IsWindowVisible, IsZoomed, MonitorFromWindow, MonitorInfo, NativePlacement, OpenProcess,
+    QueryFullProcessImageNameW, RawRect, GWL_EXSTYLE, WS_EX_TOPMOST,
 };
 use crate::exclusion::{is_excluded, ExclusionRule};
 use crate::model::{Screen, WindowInfo, WindowPlacement, WindowState, WindowTarget, HWND};
@@ -63,9 +63,32 @@ pub fn window_placement(hwnd: HWND) -> Option<WindowPlacement> {
         } else {
             WindowState::Normal
         };
+        let monitor = MonitorFromWindow(hwnd, 2);
+        // GetWindowRect returns the shell's off-screen icon position when minimized.
+        // Use the normal frame for drawing and hit testing the minimized card.
+        if state == WindowState::Minimized {
+            let mut placement: NativePlacement = mem::zeroed();
+            placement.length = mem::size_of::<NativePlacement>() as u32;
+            let mut info: MonitorInfo = mem::zeroed();
+            info.cb_size = mem::size_of::<MonitorInfo>() as u32;
+            if GetWindowPlacement(hwnd, &mut placement) != 0
+                && GetMonitorInfoW(monitor, &mut info) != 0
+            {
+                rect = placement.normal_position;
+                const WS_EX_TOOLWINDOW: isize = 0x80;
+                if GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW == 0 {
+                    let x = info.work_rect.left - info.monitor_rect.left;
+                    let y = info.work_rect.top - info.monitor_rect.top;
+                    rect.left += x;
+                    rect.right += x;
+                    rect.top += y;
+                    rect.bottom += y;
+                }
+            }
+        }
         Some(WindowPlacement {
             rect: raw_to_rect(rect),
-            monitor: MonitorFromWindow(hwnd, 2) as usize,
+            monitor: monitor as usize,
             state,
             topmost: GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST != 0,
         })

@@ -27,7 +27,7 @@ mod view_tests;
 use crate::exclusion::{parse_rules, ExclusionRule};
 use crate::layout::LayoutDirection;
 use crate::model::{is_offscreen, Screen, WindowInfo, WindowPlacement, WindowState, WindowTarget};
-use crate::templates::{LayoutTemplate, UndoBatch};
+use crate::templates::UndoBatch;
 use commands::Command;
 use drag::Drag;
 use foreground_move::ForegroundMoveMessage;
@@ -46,11 +46,13 @@ enum ViewMode {
 
 struct ViewSelector {
     group: toggle_group::State<ViewMode>,
+    tools: iced_cube::toolbar::State<view::Tool>,
 }
 
 impl Default for ViewSelector {
     fn default() -> Self {
         Self {
+            tools: view::tools(crate::i18n::Language::default()),
             group: toggle_group::State::single([
                 toggle_group::item(ViewMode::List, "列表视图"),
                 toggle_group::item(ViewMode::Layout, "布局视图"),
@@ -82,11 +84,12 @@ enum Message {
     Blur,
     SearchSubmitted,
     Refresh,
+    Tool(iced_cube::toolbar::Event<view::Tool>),
     ListPress(usize),
     ListDragStart(usize, f32, f32),
     ListDragMove(f32, f32),
     ListDragEnd,
-    ListDropTarget(usize),
+    ListDropTarget(crate::model::ScreenTarget),
     GlobalHotKey(ToggleMessage),
     GlobalForegroundMove(ForegroundMoveMessage),
     SystemThemeChanged(SystemThemeMessage),
@@ -119,6 +122,7 @@ enum Message {
     DragStart(usize, f32, f32, f32, f32),
     DragMove(f32, f32, f32, f32),
     DragEnd,
+    CardReleased(iced::Point),
     Menu(u64, context_menu::Event<MenuItem, WindowTarget>),
     TemplateMenu(u64, iced_cube::dropdown_menu::Event<menu::TemplateMenuItem>),
     TemplateMenuToggle,
@@ -131,7 +135,6 @@ enum Message {
     ResolveRestoreMatch(usize, usize),
     ConfirmBatch,
     CancelBatch,
-    Template(WindowTarget, LayoutTemplate),
     ToggleManagerTopmost,
     WindowId(Option<iced::window::Id>),
     DesktopScreensChanged(Vec<crate::model::Screen>),
@@ -152,6 +155,7 @@ struct App {
     multi_select: multi_select::BatchState,
     control_pressed: bool,
     drag: Option<Drag>,
+    last_click: Option<drag::CardClick>,
     last_move: Option<UndoBatch>,
     thumb: ThumbnailMode,
     direction: LayoutDirection,
@@ -215,6 +219,7 @@ impl App {
             direction: settings.direction,
             ..Self::default()
         };
+        app.view.tools = view::tools(app.language);
         if args.iter().any(|arg| arg == "layout") {
             app.view
                 .group
@@ -226,6 +231,16 @@ impl App {
     pub(super) fn selected_window(&self) -> Option<&WindowInfo> {
         self.selected
             .and_then(|sel| self.windows.iter().find(|w| w.hwnd == sel))
+    }
+
+    fn template_target(&self) -> Option<WindowTarget> {
+        if self.is_batch_selection() || self.batch_preview().is_some() {
+            return None;
+        }
+        match self.view.mode() {
+            ViewMode::List => self.visible_target(),
+            ViewMode::Layout => self.selected_window().map(WindowInfo::target),
+        }
     }
 
     fn tr(&self, key: &str) -> &'static str {
@@ -246,13 +261,16 @@ impl App {
             .collect()
     }
 
-    fn save_privacy_settings(&mut self, current: &crate::settings::Settings) {
+    fn save_privacy_settings(
+        &mut self,
+        current: &crate::settings::Settings,
+    ) -> iced::Task<Message> {
         self.exclusion_input = current.exclude_rules.join(";");
         self.exclude_rules = parse_rules(&self.exclusion_input);
         self.privacy_mode = current.privacy_mode;
         self.refresh();
         self.previews.clear();
-        let _ = self.capture_previews();
+        self.capture_previews()
     }
 }
 
