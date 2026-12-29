@@ -1,4 +1,4 @@
-use super::preview::{pending_preview, pin_badge, private_preview};
+use super::preview::{fitted_size, pending_preview, private_preview, pushpin};
 use super::view::truncate_title;
 use super::{shortcuts, App, Message, ThumbnailMode};
 use crate::layout::LayoutDirection;
@@ -138,8 +138,21 @@ impl App {
             .content_fit(iced::ContentFit::Contain);
         let mut thumbnail = iced::widget::stack![image];
         if win.topmost {
-            let badge = iced::widget::svg(pin_badge()).width(20).height(20);
-            thumbnail = thumbnail.push(container(badge).align_right(Length::Fill));
+            let bounds = iced::Size::new(thumb_size.0 as f32, thumb_size.1 as f32);
+            let fitted = fitted_size(preview, bounds);
+            let edge = 18_f32
+                .min(bounds.height * 0.5)
+                .min(fitted.width)
+                .min(fitted.height);
+            let pin = iced::widget::svg(pushpin()).width(edge).height(edge);
+            thumbnail = thumbnail.push(
+                container(
+                    container(pin)
+                        .align_right(fitted.width)
+                        .height(fitted.height),
+                )
+                .center(Length::Fill),
+            );
         }
         let info = column![
             container(

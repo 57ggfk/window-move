@@ -1,11 +1,11 @@
-use super::preview::{pending_preview, pin_badge, private_preview, Preview};
+use super::preview::{fitted_size, pending_preview, private_preview, pushpin, Preview};
 use super::{App, Drag, Message};
 use crate::layout::{
     hit_test, layout_card_rect, layout_dim_alpha, layout_draw_order, scrolled_layout, LayoutAxis,
     LayoutDirection, LayoutGeometry,
 };
 use crate::model::{Rect, Screen, WindowInfo};
-use iced::widget::{canvas, image};
+use iced::widget::canvas;
 use iced::{Element, Length, Point, Rectangle, Size};
 use iced_cube::{context_menu, dropdown_menu};
 use std::collections::HashMap;
@@ -283,11 +283,7 @@ impl canvas::Program<Message> for LayoutCanvas {
                 };
                 let available =
                     Size::new((size.width - 2.0).max(1.0), (size.height - 2.0).max(1.0));
-                let fitted = match handle {
-                    image::Handle::Rgba { width, height, .. } => iced::ContentFit::Contain
-                        .fit(Size::new(*width as f32, *height as f32), available),
-                    _ => available,
-                };
+                let fitted = fitted_size(handle, available);
                 let origin = Point::new(
                     top_left.x + (size.width - fitted.width) / 2.0,
                     top_left.y + (size.height - fitted.height) / 2.0,
@@ -297,13 +293,13 @@ impl canvas::Program<Message> for LayoutCanvas {
                     canvas::Image::new(handle).opacity(alpha),
                 );
                 if win.topmost {
-                    let edge = 22_f32.min(fitted.width).min(fitted.height);
+                    let edge = 18_f32.min(fitted.width).min(fitted.height);
                     frame.draw_svg(
                         Rectangle::new(
                             Point::new(origin.x + fitted.width - edge, origin.y),
                             Size::new(edge, edge),
                         ),
-                        &pin_badge(),
+                        &pushpin(),
                     );
                 }
                 if alpha < 1.0 {

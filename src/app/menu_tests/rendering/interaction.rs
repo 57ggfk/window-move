@@ -99,6 +99,60 @@ fn desktop_find_select_move_template_undo_and_pin() {
 }
 
 #[test]
+#[ignore = "requires a private Windows desktop with disposable fixtures"]
+fn desktop_pin_on_captured_previews() {
+    use iced::futures::executor::block_on_stream;
+    use iced_runtime::{task, Action};
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowLongPtrW, GWL_STYLE, WS_BORDER, WS_POPUP, WS_VISIBLE,
+    };
+
+    let (mut app, [hwnd]) = desktop_list();
+    let target = app.windows[0].target();
+    app.selected = Some(hwnd);
+    let size = Size::new(980., 560.);
+    app.layout_viewport = size;
+    for dark in [false, true] {
+        if dark {
+            // Paint this test-owned STATIC as SS_BLACKRECT with a thin border.
+            const SS_BLACKRECT: u32 = 4;
+            let style = WS_POPUP.0 | WS_VISIBLE.0 | WS_BORDER.0 | SS_BLACKRECT;
+            unsafe { SetWindowLongPtrW(HWND(hwnd as _), GWL_STYLE, style as isize) };
+        }
+        app.system_dark = dark;
+        let stream = task::into_stream(app.request_previews(Some(hwnd))).unwrap();
+        for event in block_on_stream(stream) {
+            if let Action::Output(message) = event {
+                let _ = app.update(message);
+            }
+        }
+        assert!(app.previews.frames[&hwnd].captured);
+        for pinned in [true, false] {
+            let _ = app.update(Message::Run(
+                target,
+                Command::Action(WindowAction::ToggleTopmost),
+            ));
+            assert_eq!(win32::window_placement(hwnd).unwrap().topmost, pinned);
+            assert_eq!(app.selected_window().unwrap().topmost, pinned);
+            for mode in [ViewMode::List, ViewMode::Layout] {
+                app.view.group.update(toggle_group::Event::Toggle(mode));
+                let background = if dark { "dark" } else { "light" };
+                let state = if pinned { "on" } else { "off" };
+                let name = format!("{mode:?}-{background}-{state}");
+                draw(&app, size, 1., &name);
+                if pinned && std::env::var_os("WM_UI_SHOTS").is_some() {
+                    app.thumb = ThumbnailMode::Compact;
+                    draw(&app, size, 1.5, &format!("{name}-150"));
+                    app.thumb = ThumbnailMode::Large;
+                }
+            }
+        }
+    }
+    destroy_fixture(hwnd);
+}
+
+#[test]
 fn toolbar_actions_do_not_jump_when_switching_panels() {
     let mut app = scenario();
     let mut cache = Cache::default();

@@ -503,10 +503,14 @@ fn privacy_and_pin_change_the_rendered_thumbnail_in_both_views() {
         app.windows[0].topmost = false;
         let hidden = draw(&app, size, 1., &format!("{mode:?}-unpin"));
         assert!(normal != hidden, "{mode:?} unchanged private preview");
-        assert!(
-            pinned(&pin) > pinned(&normal) + 50 && pinned(&masked) > pinned(&hidden) + 50,
-            "{mode:?} missing pin"
-        );
+        // A pin should remain legible without covering the preview with a solid badge.
+        for (on, off) in [(&pin, &normal), (&masked, &hidden)] {
+            let red_pixels = pinned(on).saturating_sub(pinned(off));
+            assert!(
+                (25..=112).contains(&red_pixels),
+                "{mode:?} pin covers {red_pixels} red pixels"
+            );
+        }
         app.privacy_mode = false;
         app.layout_viewport = size;
         let task = app.capture_previews();
