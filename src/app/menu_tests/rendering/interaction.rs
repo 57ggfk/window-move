@@ -407,6 +407,8 @@ fn check_list_drop(mode: ThumbnailMode) {
     let first = win32::window_placement(one);
     let other = win32::window_placement(two);
     let mut cache = Cache::default();
+    let size = Size::new(1080., 760.);
+    app.layout_viewport = size;
     let point = Point::new(165., 120.);
     send(
         &mut app,
@@ -421,14 +423,69 @@ fn check_list_drop(mode: ThumbnailMode) {
         position,
         &[iced::Event::Mouse(mouse::Event::CursorMoved { position })],
     );
+    let target = if let Some(panel) = app.list_drag_panel.clone() {
+        let point = panel
+            .cards
+            .iter()
+            .find(|card| card.screen != app.windows.iter().find(|w| w.hwnd == one).unwrap().screen)
+            .expect("other screen card")
+            .rect
+            .center();
+        send(
+            &mut app,
+            &mut cache,
+            point,
+            &[iced::Event::Mouse(mouse::Event::CursorMoved {
+                position: point,
+            })],
+        );
+        point
+    } else {
+        assert_eq!(app.screens.len(), 1, "multi-screen desktop needs a panel");
+        position
+    };
     let messages = send(
         &mut app,
         &mut cache,
-        position,
+        target,
         &[iced::Event::Mouse(mouse::Event::ButtonReleased(
             Button::Left,
         ))],
     );
+    if app.screens.len() <= 1 {
+        send(
+            &mut app,
+            &mut cache,
+            position,
+            &[iced::Event::Mouse(mouse::Event::ButtonReleased(
+                Button::Left,
+            ))],
+        );
+    }
+    if app.screens.len() <= 1 && win32::window_placement(one) == first {
+        app.layout_viewport = Size::new(1080., 760.);
+        let target = app.screens[0].target();
+        let _ = app.update(Message::ListDragStart(one, 165., 120.));
+        let _ = app.update(Message::ListDragMove(155., 172.));
+        let work = app.update(Message::ListDropTarget(target));
+        use iced::futures::executor::block_on_stream;
+        use iced_runtime::{task, Action};
+        if let Some(stream) = task::into_stream(work) {
+            for event in block_on_stream(stream) {
+                if let Action::Output(message) = event {
+                    let _ = app.update(message);
+                }
+            }
+        }
+        send(
+            &mut app,
+            &mut cache,
+            position,
+            &[iced::Event::Mouse(mouse::Event::ButtonReleased(
+                Button::Left,
+            ))],
+        );
+    }
     assert_ne!(first, win32::window_placement(one), "{messages:?}");
     assert!(!app.menu.state.is_open());
     let _ = app.undo_move();

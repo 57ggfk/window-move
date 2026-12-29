@@ -151,6 +151,13 @@ fn desktop_glass_and_compact_use_only_the_requested_source() {
     }
     // Exercise the same controls as the toolbar and preferences panel.
     if crate::settings::path().starts_with(std::env::current_dir().unwrap().join("target")) {
+        let _ = std::fs::remove_file(crate::settings::path());
+        let tmp = crate::settings::path().with_extension("txt.tmp");
+        if tmp.is_dir() {
+            let _ = std::fs::remove_dir_all(&tmp);
+        } else {
+            let _ = std::fs::remove_file(&tmp);
+        }
         for mode in [PrivacyMode::Hidden, PrivacyMode::Glass, PrivacyMode::Normal] {
             let work = app.update(Message::PrivacySelected(mode));
             finish(&mut app, work);

@@ -1,13 +1,21 @@
 use super::preview::{fitted_size, pushpin};
 use super::view::truncate_title;
 use super::{shortcuts, App, Message, ThumbnailMode};
-use crate::layout::LayoutDirection;
 use crate::model::WindowInfo;
 use crate::search::window_matches_query;
 use iced::widget::{column, container, image, mouse_area, row, scrollable, text, Column};
 use iced::{Alignment, Element, Length};
 
 impl App {
+    pub(super) fn list_area(&self) -> iced::Rectangle {
+        let content_width = (self.layout_viewport.width - 236.0).max(0.0);
+        let content_height = (self.layout_viewport.height - 64.0).max(0.0);
+        iced::Rectangle::new(
+            iced::Point::ORIGIN,
+            iced::Size::new(content_width, content_height),
+        )
+    }
+
     pub(super) fn list_view(&self) -> Element<'_, Message> {
         let list = scrollable(
             self.base_grouped_list()
@@ -19,55 +27,36 @@ impl App {
         .width(Length::Fill)
         .height(Length::Fill);
         let stack = iced::widget::stack![list].clip(true);
-        if self.screens.is_empty()
-            || !self
-                .drag
-                .as_ref()
-                .is_some_and(|drag| drag.list && drag.moved)
-        {
+        let Some(panel) = self.list_drag_panel.as_ref().filter(|panel| {
+            !panel.cards.is_empty()
+                && self.screens.len() > 1
+                && self
+                    .drag
+                    .as_ref()
+                    .is_some_and(|drag| drag.list && drag.moved)
+        }) else {
             return stack.into();
-        }
-        // Keep the scrolled list mounted. Screen targets cover the viewport,
-        // so empty monitors are reachable even after scrolling a long list.
-        let targets = self.screens.iter().enumerate().map(|(index, screen)| {
-            let label = crate::i18n::screen_name(self.language, index);
-            let target = container(text(label).size(15)).center(Length::Fill).style(
-                move |theme: &iced::Theme| {
-                    let mut style = container::bordered_box(theme);
-                    style.background = Some(theme.palette().background.scale_alpha(0.93).into());
-                    style
-                },
-            );
-            let highlight = container(iced::widget::Space::new())
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .style(|theme: &iced::Theme| container::Style {
-                    background: Some(theme.palette().primary.scale_alpha(0.15).into()),
-                    border: iced::Border {
-                        width: 2.,
-                        color: theme.palette().primary,
-                        radius: 4.0.into(),
-                    },
-                    ..Default::default()
-                });
-            mouse_area(iced::widget::hover(target, highlight))
-                .interaction(iced::mouse::Interaction::Grabbing)
-                .on_release(Message::ListDropTarget(screen.target()))
-                .into()
-        });
-        let zones: Element<'_, Message> = match self.direction {
-            LayoutDirection::Auto => iced::widget::Row::with_children(targets)
-                .spacing(4)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into(),
-            LayoutDirection::Portrait => Column::with_children(targets)
-                .spacing(4)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into(),
         };
-        stack.push(zones).into()
+        let hover = self.drag.as_ref().and_then(|drag| drag.list_hover);
+        let sources: Vec<&WindowInfo> = self
+            .windows
+            .iter()
+            .filter(|win| {
+                self.selected == Some(win.hwnd) || self.multi_select().is_selected(win.hwnd)
+            })
+            .collect();
+        let window_rects: Vec<crate::model::Rect> = sources.iter().map(|win| win.rect).collect();
+        stack
+            .push(super::list_drag::view(
+                panel,
+                &self.screens,
+                sources.as_slice(),
+                hover,
+                self.multi_select().count().max(1),
+                self.language,
+                &window_rects,
+            ))
+            .into()
     }
 
     pub(super) fn window_groups(&self) -> Vec<(usize, Vec<&WindowInfo>)> {
