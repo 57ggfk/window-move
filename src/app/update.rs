@@ -6,6 +6,19 @@ use iced::{Size, Task};
 
 impl App {
     pub(super) fn update(&mut self, message: Message) -> Task<Message> {
+        if self.drag.as_ref().is_some_and(|drag| drag.minimized)
+            && matches!(
+                message,
+                Message::Query(_)
+                    | Message::LayoutResized(_)
+                    | Message::DisplayScale(_)
+                    | Message::Direction(_)
+                    | Message::Menu(..)
+                    | Message::Composing(true)
+            )
+        {
+            self.drag = None;
+        }
         if matches!(
             message,
             Message::Blur
@@ -20,6 +33,7 @@ impl App {
                 | Message::ListDragEnd
                 | Message::ListDropTarget(_)
                 | Message::LayoutScroll(_)
+                | Message::StripScroll(..)
                 | Message::LayoutResized(_)
                 | Message::Tool(_)
                 | Message::Run(..)
@@ -218,6 +232,7 @@ impl App {
                     if self.view.mode() == ViewMode::Layout {
                         // Switching away drops the list's scrollable widget state.
                         self.list_scroll_y = 0.0;
+                        self.reveal_strip_items();
                         return self.capture_previews();
                     }
                     // A layout with no viewport may have deferred all capture.
@@ -301,6 +316,8 @@ impl App {
                     self.template_menu.cancel();
                 }
             }
+            Message::StripScroll(screen, step) => self.scroll_strip(screen, step),
+            Message::StripPress(target, point) => self.press_strip(target, point),
             Message::LayoutScroll(delta) => {
                 let scroll = self
                     .layout_scroll
@@ -316,6 +333,7 @@ impl App {
                 self.menu.cancel();
                 self.layout_viewport = size;
                 self.layout_scroll = 0;
+                self.reveal_strip_items();
                 return self.capture_previews();
             }
             Message::DisplayScale(scale) => {
@@ -334,11 +352,14 @@ impl App {
                 self.list_drag_end();
                 self.query = q;
                 self.on_query_changed();
+                self.strip_offsets.clear();
+                self.reveal_strip_items();
             }
             Message::Menu(generation, event) => return self.menu_event(generation, event),
             Message::Direction(dir) => {
                 self.menu.cancel();
                 self.direction = dir;
+                self.reveal_strip_items();
                 self.save_view_preferences();
                 return self.capture_previews();
             }
@@ -435,11 +456,16 @@ impl App {
                 return self.capture_previews();
             }
             Message::DesktopWindowPlacement(hwnd, placement) => {
-                if !self.drag.as_ref().is_some_and(|drag| drag.hwnd == hwnd)
-                    && crate::win32::window_placement(hwnd) == placement
+                if !self
+                    .drag
+                    .as_ref()
+                    .is_some_and(|drag| drag.hwnd == hwnd && !drag.minimized)
                 {
-                    let task = self.sync_window(hwnd, placement);
-                    return iced::Task::batch([task, self.request_previews(Some(hwnd))]);
+                    // A queued observation can predate a synchronous drop or undo.
+                    let current = crate::win32::window_placement(hwnd);
+                    if current == placement {
+                        return self.sync_window(hwnd, placement);
+                    }
                 }
             }
             Message::PreviewReady(hwnd, generation, preview) => {

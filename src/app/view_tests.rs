@@ -1,6 +1,40 @@
 use super::*;
 use iced::Point;
 
+// These tests exercise real settings persistence. Isolate the child process
+// instead of changing LOCALAPPDATA underneath other Rust test threads.
+pub(super) fn with_temp_preferences(test: impl FnOnce()) {
+    let thread = std::thread::current();
+    let name = thread.name().unwrap();
+    if std::env::var("WM_VIEW_TEST_CHILD").as_deref() == Ok(name) {
+        assert!(
+            crate::settings::path().starts_with(std::env::current_dir().unwrap().join("target"))
+        );
+        test();
+        return;
+    }
+    let root = std::env::current_dir()
+        .unwrap()
+        .join("target")
+        .join(format!(
+            "view-test-{}-{:?}",
+            std::process::id(),
+            thread.id()
+        ));
+    std::fs::create_dir(&root).unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .env("LOCALAPPDATA", &root)
+        .env("WM_VIEW_TEST_CHILD", name)
+        .args(["--exact", name])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let file = root.join("Window Move/settings.txt");
+    std::fs::remove_file(&file).unwrap();
+    std::fs::remove_dir(file.parent().unwrap()).unwrap();
+    std::fs::remove_dir(root).unwrap();
+}
+
 #[test]
 fn startup_selects_exactly_one_view() {
     for (args, expected) in [
@@ -43,6 +77,10 @@ fn switching_preserves_search_and_selection_and_skips_repeated_previews() {
 
 #[test]
 fn toolbar_clicks_switch_views_and_only_offer_the_active_tool() {
+    with_temp_preferences(toolbar_clicks);
+}
+
+fn toolbar_clicks() {
     use iced::advanced::{clipboard, layout::Limits, mouse, widget::Tree, Layout, Shell};
 
     let mut app = App::default();
@@ -89,6 +127,9 @@ fn toolbar_clicks_switch_views_and_only_offer_the_active_tool() {
     click(&mut app, 0, 0.25);
     assert_eq!(app.view.mode(), ViewMode::List);
     assert_eq!(app.thumb, ThumbnailMode::Small);
+    let saved = crate::settings::load();
+    assert_eq!(saved.thumb, crate::settings::ThumbnailMode::Small);
+    assert_eq!(saved.direction, LayoutDirection::Portrait);
 }
 
 #[test]

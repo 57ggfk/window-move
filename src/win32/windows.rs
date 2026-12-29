@@ -1,8 +1,8 @@
 use super::ffi::{
     raw_to_rect, CloseHandle, EnumWindows, GetMonitorInfoW, GetWindowLongPtrW, GetWindowPlacement,
     GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-    IsWindowVisible, IsZoomed, MonitorFromWindow, MonitorInfo, NativePlacement, OpenProcess,
-    QueryFullProcessImageNameW, RawRect, GWL_EXSTYLE, WS_EX_TOPMOST,
+    IsWindowVisible, IsZoomed, MonitorFromRect, MonitorFromWindow, MonitorInfo, NativePlacement,
+    OpenProcess, QueryFullProcessImageNameW, RawRect, GWL_EXSTYLE, WS_EX_TOPMOST,
 };
 use crate::exclusion::{is_excluded, ExclusionRule};
 use crate::model::{Screen, WindowInfo, WindowPlacement, WindowState, WindowTarget, HWND};
@@ -13,6 +13,24 @@ use std::path::PathBuf;
 
 pub fn is_current(target: WindowTarget) -> bool {
     unsafe { IsWindowVisible(target.hwnd) != 0 && window_pid(target.hwnd) == Some(target.pid) }
+}
+
+/// A document can be renamed between a desktop snapshot and an action.
+pub(crate) fn is_managed(win: &WindowInfo, rules: &[ExclusionRule]) -> bool {
+    if !is_current(win.target()) || is_excluded(win, rules) {
+        return false;
+    }
+    if !rules
+        .iter()
+        .any(|rule| matches!(rule, ExclusionRule::Title(_)))
+    {
+        return true;
+    }
+    let current = WindowInfo {
+        title: unsafe { window_title(win.hwnd) },
+        ..win.clone()
+    };
+    !current.title.is_empty() && !is_excluded(&current, rules)
 }
 
 // A cloaked top-level surface can still have WS_VISIBLE and a title.
@@ -66,10 +84,15 @@ pub(super) unsafe fn process_path(pid: u32) -> Option<Vec<u16>> {
     Some(path)
 }
 
+pub(super) fn uses_workspace(hwnd: HWND) -> bool {
+    const WS_EX_TOOLWINDOW: isize = 0x80;
+    unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW == 0 }
+}
+
 pub fn window_placement(hwnd: HWND) -> Option<WindowPlacement> {
     unsafe {
         let mut rect: RawRect = mem::zeroed();
-        if IsWindowVisible(hwnd) == 0 || GetWindowRect(hwnd, &mut rect) == 0 {
+        if IsWindowVisible(hwnd) == 0 {
             return None;
         }
         let state = if IsIconic(hwnd) != 0 {
@@ -79,20 +102,29 @@ pub fn window_placement(hwnd: HWND) -> Option<WindowPlacement> {
         } else {
             WindowState::Normal
         };
-        let monitor = MonitorFromWindow(hwnd, 2);
-        // GetWindowRect returns the shell's off-screen icon position when minimized.
-        // Use the normal frame for drawing and hit testing the minimized card.
+        let mut monitor = MonitorFromWindow(hwnd, 2);
+        // An iconic GetWindowRect is a shell sentinel. Keep the monitor even
+        // when the app cannot supply a usable restore rectangle.
         if state == WindowState::Minimized {
             let mut placement: NativePlacement = mem::zeroed();
             placement.length = mem::size_of::<NativePlacement>() as u32;
             let mut info: MonitorInfo = mem::zeroed();
             info.cb_size = mem::size_of::<MonitorInfo>() as u32;
-            if GetWindowPlacement(hwnd, &mut placement) != 0
-                && GetMonitorInfoW(monitor, &mut info) != 0
-            {
-                rect = placement.normal_position;
-                const WS_EX_TOOLWINDOW: isize = 0x80;
-                if GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW == 0 {
+            let normal = GetWindowPlacement(hwnd, &mut placement) != 0;
+            let raw = placement.normal_position;
+            if normal && raw_to_rect(raw).valid_restore_bounds() {
+                // A new restore location can be on another monitor while the
+                // shell still remembers where the window was minimized.
+                if GetMonitorInfoW(monitor, &mut info) == 0
+                    || !raw_to_rect(raw).intersects(&raw_to_rect(info.monitor_rect))
+                {
+                    monitor = MonitorFromRect(&raw, 2);
+                    if GetMonitorInfoW(monitor, &mut info) == 0 {
+                        return None;
+                    }
+                }
+                rect = raw;
+                if uses_workspace(hwnd) {
                     let x = info.work_rect.left - info.monitor_rect.left;
                     let y = info.work_rect.top - info.monitor_rect.top;
                     rect.left += x;
@@ -101,6 +133,8 @@ pub fn window_placement(hwnd: HWND) -> Option<WindowPlacement> {
                     rect.bottom += y;
                 }
             }
+        } else if GetWindowRect(hwnd, &mut rect) == 0 {
+            return None;
         }
         Some(WindowPlacement {
             rect: raw_to_rect(rect),
@@ -126,7 +160,10 @@ unsafe extern "system" fn window_cb(hwnd: HWND, data: isize) -> i32 {
         return 1;
     }
     let title = window_title(hwnd);
-    if title.is_empty() || placement.rect.width() <= 1 || placement.rect.height() <= 1 {
+    if title.is_empty()
+        || (placement.state != WindowState::Minimized
+            && (placement.rect.width() <= 1 || placement.rect.height() <= 1))
+    {
         return 1;
     }
     let program = if let Some(path) = process_path(pid) {

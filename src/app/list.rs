@@ -112,6 +112,7 @@ impl App {
         };
         let preview = self
             .preview_source()
+            .for_window(win)
             .image(self.previews.frames.get(&hwnd), super::ViewMode::List);
         let image = image(preview)
             .width(thumb_size.0)

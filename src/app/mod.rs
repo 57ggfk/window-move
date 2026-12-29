@@ -14,6 +14,7 @@ mod preview;
 #[cfg(test)]
 mod range_select_tests;
 mod shortcuts;
+mod strip;
 mod system_theme;
 mod tracking;
 mod update;
@@ -142,6 +143,8 @@ enum Message {
     ShiftPressed(bool),
     ListScrolled(f32),
     LayoutScroll(i32),
+    StripScroll(crate::model::ScreenTarget, i32),
+    StripPress(WindowTarget, iced::Point),
     LayoutResized(iced::Size),
     DisplayScale(f32),
     DragStart(usize, f32, f32, f32, f32),
@@ -193,6 +196,7 @@ struct App {
     display_scale: f32,
     list_scroll_y: f32,
     layout_scroll: i32,
+    strip_offsets: std::collections::HashMap<usize, usize>,
     manager_topmost: bool,
     manager_window_id: Option<iced::window::Id>,
     previews: PreviewCache,

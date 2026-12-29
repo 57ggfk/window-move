@@ -3,8 +3,8 @@ use super::ffi::{
     DrawIconEx, ExtractIconExW, GdiFlush, GetClassLongPtrW, GetStockObject, PrintWindow,
     SelectObject, SendMessageTimeoutW, SetBrushOrgEx, SetStretchBltMode, StretchBlt, HDC,
 };
-use super::windows::{is_current, process_path, window_pid, window_title};
-use crate::exclusion::{is_excluded, ExclusionRule};
+use super::windows::{is_managed, process_path, window_pid};
+use crate::exclusion::ExclusionRule;
 use crate::model::{Rect, WindowInfo, HWND};
 use crate::settings::PrivacyMode;
 use image::{imageops, ImageBuffer, Rgba};
@@ -180,22 +180,8 @@ impl Drop for Surface {
 
 fn may_capture(win: &WindowInfo, rules: &[ExclusionRule]) -> bool {
     use windows::Win32::{Foundation, UI::WindowsAndMessaging::GetWindowDisplayAffinity};
-    if !is_current(win.target()) || is_excluded(win, rules) {
+    if !is_managed(win, rules) {
         return false;
-    }
-    // Recheck title rules on both sides of PrintWindow. An unrelated
-    // document rename should not permanently suppress the preview.
-    if rules
-        .iter()
-        .any(|rule| matches!(rule, ExclusionRule::Title(_)))
-    {
-        let current = WindowInfo {
-            title: unsafe { window_title(win.hwnd) },
-            ..win.clone()
-        };
-        if current.title.is_empty() || is_excluded(&current, rules) {
-            return false;
-        }
     }
     let mut affinity = 0;
     unsafe {

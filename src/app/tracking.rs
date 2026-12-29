@@ -1,7 +1,10 @@
 use super::{App, Message, ViewMode};
+use crate::model::WindowState;
 use crate::model::{Screen, WindowInfo, WindowPlacement, WindowTarget};
 use crate::win32;
 use iced::Task;
+
+const DESKTOP_QUEUE: usize = 16;
 
 #[derive(Default)]
 struct DesktopSnapshot {
@@ -46,6 +49,10 @@ impl DesktopSnapshot {
         self.placements = placements;
         if changed.is_empty() {
             DesktopChange::None
+        } else if changed.len() >= DESKTOP_QUEUE {
+            // Show desktop can minimize many windows within a single poll.
+            // Coalesce the burst instead of exhausting the placement queue.
+            DesktopChange::WindowListChanged
         } else {
             DesktopChange::PlacementsChanged(changed)
         }
@@ -63,7 +70,9 @@ impl WatchDesktop {
     }
 
     pub(super) fn run(&self) -> iced::futures::channel::mpsc::Receiver<Message> {
-        let (mut sender, receiver) = iced::futures::channel::mpsc::channel(16);
+        use iced::futures::{executor::block_on, SinkExt};
+
+        let (mut sender, receiver) = iced::futures::channel::mpsc::channel(DESKTOP_QUEUE);
         let rules = self.rules.clone();
         std::thread::spawn(move || {
             let mut snapshot = DesktopSnapshot::default();
@@ -77,37 +86,28 @@ impl WatchDesktop {
                     .iter()
                     .map(|win| (win.target(), win32::window_placement(win.hwnd)))
                     .collect();
-                match snapshot.observe(screens.clone(), placements) {
-                    DesktopChange::None => {}
-                    DesktopChange::ScreensChanged { .. } => {
-                        if sender
-                            .try_send(Message::DesktopScreensChanged(screens))
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                    DesktopChange::WindowListChanged => {
-                        if sender.try_send(Message::DesktopWindowListChanged).is_err() {
-                            break;
-                        }
-                    }
+                // Back pressure belongs on this watcher thread. A temporarily
+                // full channel must not permanently stop desktop updates.
+                let message = match snapshot.observe(screens.clone(), placements) {
+                    DesktopChange::None => continue,
+                    DesktopChange::ScreensChanged { .. } => Message::DesktopScreensChanged(screens),
+                    DesktopChange::WindowListChanged => Message::DesktopWindowListChanged,
                     DesktopChange::PlacementsChanged(changed) => {
-                        let mut failed = false;
                         for hwnd in changed {
                             let placement = win32::window_placement(hwnd);
-                            if sender
-                                .try_send(Message::DesktopWindowPlacement(hwnd, placement))
-                                .is_err()
+                            if block_on(
+                                sender.send(Message::DesktopWindowPlacement(hwnd, placement)),
+                            )
+                            .is_err()
                             {
-                                failed = true;
-                                break;
+                                return;
                             }
                         }
-                        if failed {
-                            break;
-                        }
+                        continue;
                     }
+                };
+                if block_on(sender.send(message)).is_err() {
+                    break;
                 }
             }
         });
@@ -118,6 +118,7 @@ impl WatchDesktop {
 impl App {
     pub(super) fn refresh(&mut self) {
         drop(self.drag_end());
+        self.last_click = None;
         self.menu.cancel();
         self.template_menu.cancel();
         let selected = self.selected_window().map(WindowInfo::target);
@@ -128,6 +129,8 @@ impl App {
                 self.windows =
                     win32::enumerate_windows_excluding(0, &self.screens, &self.exclude_rules);
                 if screens_changed {
+                    self.strip_offsets.clear();
+                    self.last_move = None;
                     self.offscreen_panel = false;
                     self.previews.clear();
                 }
@@ -144,6 +147,18 @@ impl App {
             .filter(|target| self.windows.iter().any(|win| win.target() == *target))
             .map(|target| target.hwnd);
         self.refresh_multi_select();
+        if !self.exclude_rules.is_empty()
+            && self.last_move.as_ref().is_some_and(|batch| {
+                batch
+                    .entries
+                    .iter()
+                    .any(|(target, _)| !self.windows.iter().any(|win| win.target() == *target))
+            })
+        {
+            self.last_move = None;
+        }
+        self.layout_scroll = self.layout_scroll.min(self.layout_max_scroll());
+        self.reveal_strip_items();
     }
 
     pub(super) fn sync_window(
@@ -155,14 +170,24 @@ impl App {
             return Task::none();
         };
         let Some(placement) = placement else {
+            self.last_click = None;
+            if self
+                .drag
+                .as_ref()
+                .is_some_and(|drag| drag.hwnd == hwnd || drag.minimized)
+            {
+                self.drag = None;
+            }
             let lost_target = self.menu.state.is_open_on(&self.windows[index].target());
             self.menu.cancel();
             self.windows.remove(index);
+            self.layout_scroll = self.layout_scroll.min(self.layout_max_scroll());
             self.previews.remove(hwnd);
             if self.selected == Some(hwnd) {
                 self.selected = None;
             }
             self.multi_select.selected.retains_existing(&self.windows);
+            self.reveal_strip_items();
             if lost_target {
                 self.status = self.tr("target_stale").into();
             }
@@ -172,10 +197,20 @@ impl App {
         let win = &mut self.windows[index];
         let changed =
             win.rect != placement.rect || win.state != placement.state || win.screen != screen;
+        let strip_changed = (win.state != placement.state || win.screen != screen)
+            && (win.state == WindowState::Minimized || placement.state == WindowState::Minimized);
+        if strip_changed {
+            self.last_click = None;
+            if self.drag.as_ref().is_some_and(|drag| drag.minimized) {
+                self.drag = None;
+            }
+            if win.state != placement.state {
+                self.previews.remove(hwnd);
+            }
+        }
         if win.screen != screen
             || (self.view.mode() == ViewMode::Layout
-                && changed
-                && self.menu.state.is_open_on(&win.target()))
+                && (strip_changed || (changed && self.menu.state.is_open_on(&win.target()))))
         {
             self.menu.cancel();
         }
@@ -183,6 +218,10 @@ impl App {
         win.state = placement.state;
         win.screen = screen;
         win.topmost = placement.topmost;
+        if strip_changed {
+            self.layout_scroll = self.layout_scroll.min(self.layout_max_scroll());
+            self.reveal_strip_items();
+        }
         if changed && !self.drag.as_ref().is_some_and(|drag| drag.hwnd == hwnd) {
             self.request_previews(Some(hwnd))
         } else {
@@ -322,6 +361,89 @@ mod preview_tests {
         assert_eq!(
             snapshot.observe(vec![screen(1)], vec![(target, None)]),
             DesktopChange::PlacementsChanged(vec![11])
+        );
+    }
+
+    #[test]
+    fn desktop_burst_of_minimizations_is_one_refresh() {
+        let mut snapshot = DesktopSnapshot::default();
+        let entries = |state| {
+            (1..=24)
+                .map(|hwnd| (WindowTarget { hwnd, pid: 1 }, Some(placement(640, state))))
+                .collect()
+        };
+        let screens = vec![screen(1)];
+        snapshot.observe(screens.clone(), entries(WindowState::Normal));
+        assert_eq!(
+            snapshot.observe(screens.clone(), entries(WindowState::Minimized)),
+            DesktopChange::WindowListChanged
+        );
+        assert_eq!(
+            snapshot.observe(screens, entries(WindowState::Minimized)),
+            DesktopChange::None
+        );
+    }
+
+    #[test]
+    fn minimized_icon_requests_respect_exclusions_privacy_and_recycled_hwnds() {
+        let mut app = App::default();
+        app.windows.push(WindowInfo {
+            hwnd: 24,
+            pid: 12,
+            title: "Fixture".into(),
+            program: "editor.exe".into(),
+            screen: 0,
+            rect: placement(800, WindowState::Minimized).rect,
+            state: WindowState::Minimized,
+            topmost: false,
+        });
+        app.exclude_rules = crate::exclusion::parse_rules("title:Fixture");
+        let _ = app.capture_previews();
+        assert!(app.previews.requests.is_empty());
+        app.exclude_rules.clear();
+        let _ = app.capture_previews();
+        let original = app.previews.requests[&24].generation;
+        let _ = app.capture_previews();
+        assert_eq!(app.previews.requests[&24].generation, original);
+        app.windows[0].pid += 1;
+        let _ = app.capture_previews();
+        assert_ne!(app.previews.requests[&24].generation, original);
+        app.privacy_mode = crate::settings::PrivacyMode::Hidden;
+        let _ = app.capture_previews();
+        assert!(app.previews.frames.is_empty());
+        assert_eq!(
+            app.previews.requests[&24].source,
+            crate::app::preview::Source::Icon
+        );
+    }
+
+    #[test]
+    fn minimizing_retires_capture_and_restoring_requests_a_new_frame() {
+        let mut app = App::default();
+        app.windows.push(WindowInfo {
+            hwnd: 21,
+            pid: 12,
+            title: "Fixture".into(),
+            program: "editor.exe".into(),
+            screen: 0,
+            rect: placement(800, WindowState::Normal).rect,
+            state: WindowState::Normal,
+            topmost: false,
+        });
+        let _ = app.capture_previews();
+        let first = app.previews.requests[&21].generation;
+        let _ = app.sync_window(21, Some(placement(800, WindowState::Minimized)));
+        let request = &app.previews.requests[&21];
+        assert_eq!(request.source, crate::app::preview::Source::Icon);
+        let icon = request.generation;
+        assert_ne!(first, icon);
+        let _ = app.capture_previews();
+        assert_eq!(app.previews.requests[&21].generation, icon);
+        let _ = app.sync_window(21, Some(placement(800, WindowState::Normal)));
+        assert_ne!(icon, app.previews.requests[&21].generation);
+        assert_eq!(
+            app.previews.requests[&21].source,
+            crate::app::preview::Source::Normal
         );
     }
 
