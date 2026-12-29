@@ -3,11 +3,9 @@ use super::ffi::{
     PostMessageW, RegisterClassW, SetForegroundWindow, WndClassW,
 };
 use crate::i18n::{self, Language};
-use iced::futures::channel::mpsc::{self, Sender};
-use iced::futures::StreamExt;
 use std::io;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex, OnceLock};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::UI::Shell::{
@@ -35,7 +33,8 @@ const TRAY_CLASS: &str = "WindowMoveTray\0";
 
 static TRAY_WINDOW: AtomicUsize = AtomicUsize::new(0);
 static TRAY_LANGUAGE: Mutex<Language> = Mutex::new(Language::En);
-static TRAY_SENDER: Mutex<Option<Sender<TrayEvent>>> = Mutex::new(None);
+static TRAY_EVENTS: LazyLock<super::NativeEvents<TrayEvent>> =
+    LazyLock::new(super::NativeEvents::new);
 static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,36 +51,7 @@ pub fn set_language(language: Language) {
 }
 
 pub fn subscription() -> iced::Subscription<TrayEvent> {
-    iced::Subscription::run(tray_stream)
-}
-
-fn tray_stream() -> impl iced::futures::Stream<Item = TrayEvent> {
-    iced::futures::stream::unfold((), |()| async move {
-        let (sender, mut receiver) = mpsc::channel(8);
-        set_tray_sender(sender);
-        loop {
-            match receiver.next().await {
-                Some(event) => return Some((event, ())),
-                None => return None,
-            }
-        }
-    })
-}
-
-fn set_tray_sender(sender: Sender<TrayEvent>) {
-    if let Ok(mut guard) = TRAY_SENDER.lock() {
-        *guard = Some(sender);
-    }
-}
-
-fn take_tray_sender() -> Option<Sender<TrayEvent>> {
-    TRAY_SENDER.lock().ok().and_then(|mut guard| guard.take())
-}
-
-fn send_tray_event(event: TrayEvent) {
-    if let Some(mut sender) = take_tray_sender() {
-        let _ = sender.try_send(event);
-    }
+    iced::Subscription::run(|| TRAY_EVENTS.stream())
 }
 
 fn utf16(text: &str) -> Vec<u16> {
@@ -173,7 +143,7 @@ unsafe extern "system" fn tray_proc(
     if message == TRAY_CALLBACK {
         let mouse = (lparam as u32) & 0xffff;
         match mouse {
-            WM_LBUTTONUP | WM_LBUTTONDBLCLK => send_tray_event(TrayEvent::Show),
+            WM_LBUTTONUP | WM_LBUTTONDBLCLK => TRAY_EVENTS.send(TrayEvent::Show),
             WM_RBUTTONUP => open_menu(hwnd),
             _ => {}
         }
@@ -224,7 +194,7 @@ fn open_menu(hwnd: usize) {
     unsafe { PostMessageW(hwnd, WM_NULL, 0, 0) };
     let _ = unsafe { DestroyMenu(menu) };
     if let Some(event) = event_for_menu_id(command) {
-        send_tray_event(event);
+        TRAY_EVENTS.send(event);
     }
 }
 
@@ -296,6 +266,18 @@ impl Drop for Tray {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shortcut_tray_keeps_each_command_until_the_ui_polls() {
+        use iced::futures::{FutureExt, StreamExt};
+        let mut events = TRAY_EVENTS.stream();
+        assert!(events.next().now_or_never().is_none());
+        TRAY_EVENTS.send(TrayEvent::Show);
+        TRAY_EVENTS.send(TrayEvent::Exit);
+        assert_eq!(events.next().now_or_never(), Some(Some(TrayEvent::Show)));
+        assert_eq!(events.next().now_or_never(), Some(Some(TrayEvent::Exit)));
+        assert!(events.next().now_or_never().is_none());
+    }
 
     #[test]
     fn menu_ids_map_to_tray_events() {

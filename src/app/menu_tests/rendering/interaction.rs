@@ -500,3 +500,122 @@ fn narrow_batch_preview_keeps_confirmation_and_cancellation_visible() {
         }
     }
 }
+
+#[test]
+fn combined_focus_menu_and_ctrl_selection() {
+    use iced::keyboard::{self, key::Named, Key, Modifiers};
+    let key = |key: Key, modifiers| {
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            modifiers,
+            repeat: false,
+            text: None,
+            location: keyboard::Location::Standard,
+            physical_key: keyboard::key::Physical::Unidentified(
+                keyboard::key::NativeCode::Unidentified,
+            ),
+        })
+    };
+    let mut app = scenario();
+    let size = Size::new(1080., 760.);
+    let mut cache = Cache::default();
+    let point = Point::new(130., 120.);
+    send(
+        &mut app,
+        &mut cache,
+        point,
+        &[
+            key(Key::Character("f".into()), Modifiers::CTRL),
+            iced::Event::InputMethod(iced::advanced::input_method::Event::Commit(
+                "Fixture".into(),
+            )),
+        ],
+    );
+    assert_eq!(app.query, "Fixture");
+    click(&mut app, &mut cache, point.x, point.y);
+    send(
+        &mut app,
+        &mut cache,
+        point,
+        &[iced::Event::Mouse(ButtonPressed(Button::Right))],
+    );
+    for named in [Named::ArrowDown, Named::ArrowDown, Named::ArrowUp] {
+        send(
+            &mut app,
+            &mut cache,
+            point,
+            &[key(Key::Named(named), Modifiers::empty())],
+        );
+    }
+    assert_eq!(app.menu.state.menu().highlighted(), Some(MenuItem::Screens));
+    draw(&app, size, 1., "combo-menu");
+    send(
+        &mut app,
+        &mut cache,
+        point,
+        &[key(Key::Named(Named::Escape), Modifiers::empty())],
+    );
+    assert!(!app.menu.state.is_open());
+    assert_eq!(app.query, "Fixture");
+    let ctrl = [
+        iced::Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::CTRL)),
+        iced::Event::Mouse(ButtonPressed(Button::Left)),
+        iced::Event::Mouse(mouse::Event::ButtonReleased(Button::Left)),
+        iced::Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::empty())),
+    ];
+    send(&mut app, &mut cache, Point::new(130., 230.), &ctrl);
+    assert_eq!(app.selected_handles(), [11, 22]);
+    assert!(app.drag.is_none());
+    draw(&app, size, 1., "combo-list");
+    app.view
+        .group
+        .update(toggle_group::Event::Toggle(ViewMode::Layout));
+    send(
+        &mut app,
+        &mut cache,
+        point,
+        &[iced::Event::Window(iced::window::Event::RedrawRequested(
+            iced::time::Instant::now(),
+        ))],
+    );
+    let card = crate::layout::layout_card_rect(&app.windows[0], &app.layout_geo().0);
+    let inside = Point::new(card.left as f32 + 40., card.top as f32 + 80.);
+    send(&mut app, &mut cache, inside, &ctrl);
+    assert_eq!(app.selected_handles(), [22]);
+    send(&mut app, &mut cache, inside, &ctrl);
+    assert_eq!(app.selected_handles(), [11, 22]);
+    assert!(app.drag.is_none());
+    draw(&app, size, 1., "combo-layout");
+    app.settings = Some(view::Section::ForegroundHotKey);
+    app.hotkey_errors[0] = format!("Ctrl+Alt+Space · {}", app.tr("hotkey_unavailable"));
+    draw(&app, size, 1., "combo-conflict");
+    app.hotkey_errors[0].clear();
+    draw(&app, size, 1., "combo-conflict-cleared");
+}
+
+#[test]
+#[ignore = "requires an isolated Windows desktop"]
+fn desktop_combined_show_recalls_only_the_fixture_manager() {
+    let (mut app, [manager, other]) = desktop_list();
+    let untouched = win32::window_placement(other);
+    app.manager_hwnd = manager;
+    win32::apply_window_action(manager, WindowAction::Minimize).unwrap();
+    assert_eq!(
+        win32::window_placement(manager).unwrap().state,
+        WindowState::Minimized
+    );
+    let _ = app.update(Message::GlobalHotKey(
+        crate::global_hotkey::HotKeyEvent::Show,
+    ));
+    let recalled = win32::window_placement(manager).unwrap();
+    println!(
+        "Native recall through HotKeyEvent::Show: {recalled:?}; foreground={}",
+        win32::is_foreground(manager)
+    );
+    assert_eq!(recalled.state, WindowState::Normal);
+    assert_eq!(win32::window_placement(other), untouched);
+    assert!(!crate::model::is_offscreen(&recalled.rect, &app.screens));
+    destroy_fixture(manager);
+    destroy_fixture(other);
+}

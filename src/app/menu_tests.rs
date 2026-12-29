@@ -163,23 +163,8 @@ fn dispatch_with_tree(app: &mut App, tree: &mut Tree, cursor: Point, event: iced
             &root.bounds(),
         );
     }
-    // Broadcast the same event with the pre-update subscription, then process
-    // its output after the overlay messages, even if they closed the menu.
-    use iced::advanced::subscription::{into_recipes, Event};
-    use iced::futures::{executor::block_on, stream, StreamExt};
-    let interaction = Event::Interaction {
-        window: iced::window::Id::unique(),
-        event,
-        status: shell.event_status(),
-    };
-    let subscription = shortcuts::subscription(app.menu.state.is_open());
-    let recipe = into_recipes(subscription).pop().unwrap();
-    let mut output = recipe.stream(Box::pin(stream::iter([interaction])));
     drop(list);
     for message in messages {
-        let _ = app.update(message);
-    }
-    while let Some(message) = block_on(output.next()) {
         let _ = match message {
             Message::Shortcut(key) => app.handle_shortcut(key, true),
             other => app.update(other),

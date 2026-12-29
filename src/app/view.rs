@@ -84,14 +84,16 @@ impl App {
             None => self.side_panel(),
         };
         let content: Element<'_, Message> = row![main, side].spacing(8).width(Length::Fill).into();
-        let status = if self.status.is_empty() {
+        let status = if !self.status.is_empty() {
+            text(&self.status)
+        } else if self.hotkey_errors.iter().any(|error| !error.is_empty()) {
+            text(self.hotkey_errors.join(" ").trim().to_owned())
+        } else {
             text(
                 self.tr("screen_status")
                     .replacen("{}", &self.screens.len().to_string(), 1)
                     .replacen("{}", &self.windows.len().to_string(), 1),
             )
-        } else {
-            text(&self.status)
         };
         let undo = button(self.tr("undo"))
             .size(Size::Sm)

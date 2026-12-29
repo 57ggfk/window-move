@@ -65,6 +65,12 @@ impl HotKey {
         parts.join("+")
     }
 
+    // Use a different Win32 id for each chord. A replacement can be registered
+    // before the old key is released, and stale messages retain their old id.
+    pub fn registration_id(self) -> i32 {
+        ((self.flags() as i32 & 0xf) << 8) | i32::from(self.key)
+    }
+
     pub fn flags(self) -> u32 {
         const MOD_ALT: u32 = 0x0001;
         const MOD_CONTROL: u32 = 0x0002;
@@ -215,44 +221,15 @@ impl GlobalHotKeyConfig {
     }
 }
 
-mod channel {
-    use iced::futures::channel::mpsc::{self, Sender};
-    use std::sync::Mutex;
-
-    static TOGGLE_SENDER: Mutex<Option<Sender<()>>> = Mutex::new(None);
-    static MOVE_FOREGROUND_SENDER: Mutex<Option<Sender<()>>> = Mutex::new(None);
-
-    pub fn set_sender(sender: Sender<()>) {
-        if let Ok(mut guard) = TOGGLE_SENDER.lock() {
-            *guard = Some(sender);
-        }
-    }
-
-    pub fn set_move_foreground_sender(sender: Sender<()>) {
-        if let Ok(mut guard) = MOVE_FOREGROUND_SENDER.lock() {
-            *guard = Some(sender);
-        }
-    }
-
-    pub fn take_sender() -> Option<Sender<()>> {
-        TOGGLE_SENDER.lock().ok().and_then(|mut guard| guard.take())
-    }
-
-    pub fn take_move_foreground_sender() -> Option<Sender<()>> {
-        MOVE_FOREGROUND_SENDER
-            .lock()
-            .ok()
-            .and_then(|mut guard| guard.take())
-    }
-
-    pub fn channel() -> (Sender<()>, mpsc::Receiver<()>) {
-        mpsc::channel(8)
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HotKeyEvent {
+    Show,
+    Pressed {
+        id: i32,
+        foreground: Option<crate::model::WindowTarget>,
+        cursor: Option<(i32, i32)>,
+    },
 }
-
-pub use channel::{
-    channel, set_move_foreground_sender, set_sender, take_move_foreground_sender, take_sender,
-};
 
 #[cfg(test)]
 mod tests {
