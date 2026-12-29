@@ -189,7 +189,7 @@ fn desktop_minimized_strip_scroll_menu_excludes_and_rechecks_targets() {
         let state = win32::window_placement(hwnd).unwrap().state;
         assert_eq!(state == WindowState::Normal, index == 1);
     }
-    app.exclude_rules = crate::exclusion::parse_rules("title:MenuFixture2");
+    app.ignore_rules = crate::ignore::parse_rules("title:MenuFixture2");
     app.refresh();
     app.windows.retain(|win| win.pid == std::process::id());
     app.previews.retain_windows(&app.windows);
@@ -330,7 +330,7 @@ fn desktop_minimized_strip_maximized_source_and_excluded_undo() {
         assert_eq!(restored.state, WindowState::Normal, "{}", app.status);
         assert!(app.last_move.is_some());
         if exclude {
-            app.exclude_rules = crate::exclusion::parse_rules("title:MenuFixture0");
+            app.ignore_rules = crate::ignore::parse_rules("title:MenuFixture0");
             app.refresh();
             assert!(!app.windows.iter().any(|win| win.target() == target));
             assert!(app.last_move.is_none());

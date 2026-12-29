@@ -139,7 +139,7 @@ fn thumbs() {
         println!("Preview capture disabled");
         return;
     }
-    let rules = crate::exclusion::parse_rules(&settings.exclude_rules.join(";"));
+    let rules = crate::ignore::parse_rules(&settings.ignore_rules.join(";"));
     let screens = match enumerate_screens() {
         Ok(screens) => screens,
         Err(error) => {

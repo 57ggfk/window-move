@@ -13,6 +13,8 @@ pub(crate) struct BatchMove {
     pub rect: crate::model::Rect,
     pub template: Option<crate::templates::LayoutTemplate>,
     pub screen: usize,
+    pub require_normal: bool,
+    pub expected_monitor: Option<usize>,
 }
 
 pub(crate) struct BatchExecution {
@@ -37,18 +39,29 @@ pub(crate) fn execute_batch(
     let mut entries = Vec::with_capacity(moves.len());
     for item in moves {
         if !is_current(item.target) {
-            return Err(io::Error::other(errors::STALE_BATCH));
+            return Err(io::Error::other(if item.expected_monitor.is_some() {
+                errors::ARRANGE_STALE
+            } else {
+                errors::STALE_BATCH
+            }));
         }
         let before = capture_position(item.target, &screens)?;
+        let placement = before.placement();
+        if item.require_normal && placement.state != WindowState::Normal {
+            return Err(io::Error::other(if item.expected_monitor.is_some() {
+                errors::ARRANGE_CHANGED
+            } else {
+                errors::PREVIEW_CHANGED
+            }));
+        }
+        if item.expected_monitor.is_some() && placement.topmost {
+            return Err(io::Error::other(errors::ARRANGE_CHANGED));
+        }
         if let Some(template) = item.template {
-            let screen = screens
-                .iter()
-                .find(|s| s.monitor == before.screen().monitor);
+            let screen = screens.iter().find(|s| s.monitor == placement.monitor);
             let planned = screen
                 .filter(|screen| Some(*screen) == preview_screens.get(item.screen))
-                .and_then(|screen| {
-                    crate::templates::plan_single(template, screen, before.placement()).ok()
-                });
+                .and_then(|screen| crate::templates::plan_single(template, screen, placement).ok());
             if planned != Some(item.rect) {
                 return Err(io::Error::other(errors::PREVIEW_CHANGED));
             }
@@ -72,6 +85,10 @@ pub(crate) fn execute_batch(
                         .filter(|moved| {
                             moved.rect == item.rect
                                 && moved.state == WindowState::Normal
+                                && item
+                                    .expected_monitor
+                                    .is_none_or(|monitor| moved.monitor == monitor)
+                                && (item.expected_monitor.is_none() || !moved.topmost)
                                 && is_current(item.target)
                         })
                         .is_none()

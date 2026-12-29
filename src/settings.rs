@@ -124,7 +124,7 @@ pub struct Settings {
     pub theme: ThemeMode,
     pub language: LanguageMode,
     pub startup: StartupMode,
-    pub exclude_rules: Vec<String>,
+    pub ignore_rules: Vec<String>,
     pub privacy_mode: PrivacyMode,
     pub thumb: ThumbnailMode,
     pub direction: LayoutDirection,
@@ -140,7 +140,7 @@ impl Default for Settings {
             theme: ThemeMode::System,
             language: LanguageMode::System,
             startup: StartupMode::Manual,
-            exclude_rules: Vec::new(),
+            ignore_rules: Vec::new(),
             privacy_mode: PrivacyMode::Normal,
             thumb: ThumbnailMode::Large,
             direction: LayoutDirection::Auto,
@@ -178,18 +178,9 @@ impl Settings {
                 "theme" => settings.theme = ThemeMode::parse(value),
                 "language" => settings.language = LanguageMode::parse(value),
                 "startup" => settings.startup = StartupMode::parse(value),
-                "exclude_rules" => {
-                    settings.exclude_rules = crate::exclusion::parse_rules(value)
-                        .into_iter()
-                        .map(|rule| match rule {
-                            crate::exclusion::ExclusionRule::Program(value) => {
-                                format!("program:{value}")
-                            }
-                            crate::exclusion::ExclusionRule::Title(value) => {
-                                format!("title:{value}")
-                            }
-                        })
-                        .collect();
+                "ignore_rules" | "exclude_rules" => {
+                    settings.ignore_rules =
+                        crate::ignore::serialize_rules(&crate::ignore::parse_rules(value));
                 }
                 "privacy_mode" => private = value.eq_ignore_ascii_case("true"),
                 "frosted_glass" => frosted_glass = value.eq_ignore_ascii_case("true"),
@@ -220,7 +211,7 @@ impl Settings {
             hide_foreground: self.hide_foreground,
         };
         format!(
-            "toggle={}\nmove_foreground={}\nhide_foreground={}\ntheme={}\nlanguage={}\nstartup={}\nexclude_rules={}\nprivacy_mode={}\nfrosted_glass={}\nthumb_mode={}\nlayout_direction={}\n",
+            "toggle={}\nmove_foreground={}\nhide_foreground={}\ntheme={}\nlanguage={}\nstartup={}\nignore_rules={}\nprivacy_mode={}\nfrosted_glass={}\nthumb_mode={}\nlayout_direction={}\n",
             hotkeys.to_storage(),
             self.move_foreground
                 .map_or_else(|| "off".into(), HotKey::to_storage),
@@ -229,7 +220,7 @@ impl Settings {
             self.theme.storage(),
             self.language.storage(),
             self.startup.storage(),
-            self.exclude_rules.join(";"),
+            self.ignore_rules.join(";"),
             self.privacy_mode != PrivacyMode::Normal,
             self.privacy_mode == PrivacyMode::Glass,
             self.thumb.storage(),
@@ -322,7 +313,7 @@ mod tests {
         assert_eq!(parsed.theme, ThemeMode::System);
         assert_eq!(parsed.language, LanguageMode::System);
         assert_eq!(parsed.startup, StartupMode::Manual);
-        assert!(parsed.exclude_rules.is_empty());
+        assert!(parsed.ignore_rules.is_empty());
         assert_eq!(parsed.thumb, ThumbnailMode::Large);
         assert_eq!(parsed.direction, LayoutDirection::Auto);
     }
@@ -336,7 +327,7 @@ mod tests {
         assert_eq!(parsed.startup, StartupMode::Auto);
         assert_eq!(parsed.hide_foreground, HotKey::parse("ctrl+alt+j"));
         assert_eq!(
-            parsed.exclude_rules,
+            parsed.ignore_rules,
             vec!["program:notepad.exe", "title:secret"]
         );
         assert_eq!(parsed.privacy_mode, PrivacyMode::Hidden);
@@ -372,5 +363,26 @@ mod tests {
         );
         assert_eq!(validate("ctrl+unknown", MOVE_FOREGROUND_ID), None);
         assert_eq!(validate("CTRL+ALT+M", MOVE_FOREGROUND_ID), None);
+    }
+
+    #[test]
+    fn migrates_legacy_exclude_rules_to_ignore_rules() {
+        let parsed = Settings::parse(
+            "exclude_rules=PROGRAM:Notepad.EXE; title:Secret; window:Editor.EXE|Draft Title",
+        );
+        assert_eq!(
+            parsed.ignore_rules,
+            vec![
+                "program:notepad.exe",
+                "title:secret",
+                "window:editor.exe|draft title"
+            ]
+        );
+        let serialized = parsed.serialize();
+        assert!(serialized.contains(
+            "ignore_rules=program:notepad.exe;title:secret;window:editor.exe|draft title\n"
+        ));
+        assert!(!serialized.contains("exclude_rules="));
+        assert_eq!(Settings::parse(&serialized), parsed);
     }
 }

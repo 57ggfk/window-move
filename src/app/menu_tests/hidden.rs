@@ -61,6 +61,8 @@ fn desktop_hidden_windows_survive_identity_checks_exit_and_partial_failure() {
         Err(RestoreFailure::Identity(_))
     ));
     assert!(!visible(first));
+    app.ignore_rules =
+        crate::ignore::parse_rules(&format!("window:{}|{}", stored.program, stored.title));
 
     let _ = app.update(crate::app::Message::HiddenRestore(first, false));
     assert!(visible(first));

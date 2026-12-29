@@ -50,7 +50,7 @@ impl App {
         }
         let Some(win) = self
             .selected_window()
-            .filter(|w| w.target() == target && win32::is_managed(w, &self.exclude_rules))
+            .filter(|w| w.target() == target && win32::is_managed(w, &self.ignore_rules))
         else {
             self.selected = None;
             self.multi_select.selected.retains_existing(&[]);
@@ -149,13 +149,13 @@ impl App {
             return Task::none();
         };
         if previous.entries.iter().any(|(target, _)| {
-            if self.exclude_rules.is_empty() {
+            if self.ignore_rules.is_empty() {
                 return !win32::is_current(*target);
             }
             !self
                 .windows
                 .iter()
-                .any(|win| win.target() == *target && win32::is_managed(win, &self.exclude_rules))
+                .any(|win| win.target() == *target && win32::is_managed(win, &self.ignore_rules))
         }) {
             self.last_move = None;
             self.status = self
@@ -216,7 +216,7 @@ impl App {
             return Task::none();
         };
         let screen = self.screens.get(win.screen).cloned();
-        let valid = win32::is_managed(win, &self.exclude_rules);
+        let valid = win32::is_managed(win, &self.ignore_rules);
         let success =
             valid && win32::apply_window_action(target.hwnd, WindowAction::Activate).is_ok();
         let current =

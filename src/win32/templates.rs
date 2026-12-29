@@ -1,10 +1,8 @@
 use super::actions::move_window_rect;
-use super::{capture_position, enumerate_screens, enumerate_windows, is_current, window_placement};
+use super::{capture_position, enumerate_screens, is_current, window_placement};
 use crate::i18n::errors;
-use crate::model::{Rect, WindowPlacement, WindowState, WindowTarget};
-use crate::templates::{
-    plan_arrange, plan_single, select_arrange_windows, LayoutTemplate, TemplatesError, UndoBatch,
-};
+use crate::model::{WindowState, WindowTarget};
+use crate::templates::{plan_single, LayoutTemplate, TemplatesError, UndoBatch};
 use std::io;
 
 fn template_error(error: TemplatesError) -> io::Error {
@@ -22,6 +20,9 @@ pub(crate) fn apply_template(
     template: LayoutTemplate,
     target: WindowTarget,
 ) -> io::Result<(UndoBatch, usize)> {
+    if template.is_arrangement() {
+        return Err(io::Error::other(errors::NOT_ENOUGH));
+    }
     let screens = enumerate_screens()?;
     let current = window_placement(target.hwnd).filter(|_| is_current(target));
     let Some(current) = current else {
@@ -31,38 +32,12 @@ pub(crate) fn apply_template(
         .ok_or_else(|| io::Error::other(errors::SCREEN_CHANGED))?;
     let screen = &screens[screen_index];
 
-    let (targets, planned): (Vec<(WindowTarget, WindowPlacement)>, Vec<Rect>) = if template
-        .is_arrangement()
-    {
-        let windows = enumerate_windows(0, &screens);
-        let indices = select_arrange_windows(&windows, &screens, screen_index, Some(target.hwnd));
-        if indices.len() < 2 {
-            return Err(io::Error::other(errors::NOT_ENOUGH));
-        }
-        let mut entries = Vec::with_capacity(indices.len());
-        let mut originals = Vec::with_capacity(indices.len());
-        for index in indices {
-            let win_target = windows[index].target();
-            let placement = window_placement(win_target.hwnd).filter(|_| is_current(win_target));
-            let Some(placement) = placement else {
-                return Err(io::Error::other(errors::ARRANGE_STALE));
-            };
-            if placement.state != WindowState::Normal || placement.monitor != screen.monitor {
-                return Err(io::Error::other(errors::ARRANGE_CHANGED));
-            }
-            entries.push((win_target, placement));
-            originals.push(placement.rect);
-        }
-        let planned =
-            plan_arrange(template, screen, entries.len(), &originals).map_err(template_error)?;
-        (entries, planned)
-    } else {
-        if current.state != WindowState::Normal {
-            return Err(io::Error::other(errors::RESTORE_FIRST));
-        }
-        let planned = plan_single(template, screen, current).map_err(template_error)?;
-        (vec![(target, current)], vec![planned])
-    };
+    if current.state != WindowState::Normal {
+        return Err(io::Error::other(errors::RESTORE_FIRST));
+    }
+    let planned = plan_single(template, screen, current).map_err(template_error)?;
+    let targets = vec![(target, current)];
+    let planned = vec![planned];
 
     let mut before = Vec::with_capacity(targets.len());
     for &(win_target, placement) in &targets {

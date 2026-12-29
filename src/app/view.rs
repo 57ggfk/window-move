@@ -2,7 +2,7 @@ use super::commands::{Command, ACTIONS};
 use super::{shortcuts, App, Message, ThumbnailMode, ViewMode};
 use crate::layout::LayoutDirection;
 use crate::settings::{LanguageMode, PrivacyMode};
-use crate::templates::LayoutTemplate;
+use crate::templates::{ArrangeMode, ArrangeSkipReason, LayoutTemplate};
 use crate::win32;
 use iced::widget::{column, container, row, scrollable, text, Column};
 use iced::{Alignment, Element, Length};
@@ -166,6 +166,9 @@ impl App {
     }
 
     fn side_panel(&self) -> Element<'_, Message> {
+        if let Some(preview) = self.arrange_preview.as_ref() {
+            return self.arrange_preview_panel(preview);
+        }
         if self.is_batch_selection() {
             return self.batch_panel();
         }
@@ -225,14 +228,14 @@ impl App {
                     .width(Length::Fill),
             );
         }
-        menu = menu.push(text(self.tr("quick_arrange")).size(12));
+        menu = menu.push(text(self.tr("arrange_current_screen")).size(12));
         for template in LayoutTemplate::ALL
             .iter()
             .filter(|template| template.is_arrangement())
         {
             menu = menu.push(
                 action(self.tr(template.label_key()))
-                    .on_press(Message::Run(target, Command::Template(*template)))
+                    .on_press(Message::ArrangeCurrentPreview(*template))
                     .width(Length::Fill),
             );
         }
@@ -297,6 +300,17 @@ impl App {
             panel = panel.push(
                 action(self.tr(template.label_key()))
                     .on_press(Message::BatchTemplatePreview(*template))
+                    .width(Length::Fill),
+            );
+        }
+        panel = panel.push(text(self.tr("arrange_selected_windows")).size(12));
+        for template in LayoutTemplate::ALL
+            .iter()
+            .filter(|template| template.is_arrangement())
+        {
+            panel = panel.push(
+                action(self.tr(template.label_key()))
+                    .on_press(Message::ArrangeSelectedPreview(*template))
                     .width(Length::Fill),
             );
         }
@@ -392,6 +406,111 @@ impl App {
             .into()
     }
 
+    fn arrange_preview_panel(
+        &self,
+        preview: &super::arrange::ArrangePreview,
+    ) -> Element<'_, Message> {
+        let heading = match preview.mode {
+            ArrangeMode::CurrentScreen => self
+                .tr("arrange_preview_current")
+                .replace("{template}", self.tr(preview.template.label_key())),
+            ArrangeMode::Selected => self
+                .tr("arrange_preview_selected")
+                .replace("{template}", self.tr(preview.template.label_key())),
+        };
+        let mut panel = column![
+            text(heading).size(14),
+            text(
+                self.tr("arrange_target_screen")
+                    .replace("{screen}", &(preview.screen + 1).to_string())
+            )
+            .size(12),
+            text(self.tr("arrange_preview_hint")).size(11),
+        ]
+        .spacing(6);
+        if preview.mode == ArrangeMode::Selected && self.screens.len() > 1 {
+            panel = panel.push(text(self.tr("arrange_screen_select")).size(11));
+            let mut screens = Vec::new();
+            for index in 0..self.screens.len() {
+                screens.push(
+                    button(
+                        self.tr("batch_preview_screen")
+                            .replace("{screen}", &(index + 1).to_string()),
+                    )
+                    .size(Size::Sm)
+                    .variant(if index == preview.screen {
+                        Variant::Primary
+                    } else {
+                        Variant::Outline
+                    })
+                    .on_press(Message::ArrangeScreen(index))
+                    .into(),
+                );
+            }
+            panel = panel.push(row(screens).spacing(2).wrap());
+        }
+        panel = panel.push(
+            text(
+                self.tr("arrange_participants")
+                    .replace("{count}", &preview.participants.len().to_string()),
+            )
+            .size(12),
+        );
+        for win in &preview.participants {
+            let title = truncate_title(&win.title, 26);
+            let label = if preview.mode == ArrangeMode::Selected {
+                format!(
+                    "• {} · {title}",
+                    self.tr("batch_preview_screen")
+                        .replace("{screen}", &(win.screen + 1).to_string())
+                )
+            } else {
+                format!("• {title}")
+            };
+            panel = panel.push(text(label).size(12));
+        }
+        if !preview.skipped.is_empty() {
+            panel = panel.push(
+                text(
+                    self.tr("arrange_skipped")
+                        .replace("{count}", &preview.skipped.len().to_string()),
+                )
+                .size(12),
+            );
+            for item in &preview.skipped {
+                let reason = match item.reason {
+                    ArrangeSkipReason::Minimized => "arrange_skip_minimized",
+                    ArrangeSkipReason::Maximized => "arrange_skip_maximized",
+                    ArrangeSkipReason::Topmost => "arrange_skip_topmost",
+                    ArrangeSkipReason::Offscreen => "arrange_skip_offscreen",
+                    ArrangeSkipReason::InvalidBounds => "arrange_skip_invalid",
+                    ArrangeSkipReason::Missing => "arrange_skip_missing",
+                    ArrangeSkipReason::NoRoom => "arrange_skip_no_room",
+                };
+                panel = panel.push(
+                    text(format!(
+                        "{} · {}",
+                        truncate_title(&item.title, 22),
+                        self.tr(reason)
+                    ))
+                    .size(11),
+                );
+            }
+        }
+        let confirm = button(self.tr("batch_confirm"))
+            .size(Size::Sm)
+            .on_press(Message::ConfirmArrange);
+        let cancel = button(self.tr("batch_cancel"))
+            .variant(Variant::Outline)
+            .size(Size::Sm)
+            .on_press(Message::CancelArrange);
+        column![side_scroll(panel), row![confirm, cancel].spacing(4).wrap()]
+            .spacing(6)
+            .width(220)
+            .height(Length::Fill)
+            .into()
+    }
+
     pub(super) fn language_label(&self, mode: LanguageMode) -> &'static str {
         match mode {
             LanguageMode::System => self.tr("system_default"),
@@ -453,13 +572,34 @@ impl App {
         .on_input(Message::HideForegroundHotKeyInput)
         .on_submit(Message::SaveHideForegroundHotKey)
         .shortcuts(Shortcuts::none().with(iced_cube::primitives::input::Shortcut::EscapeUnfocus));
-        let exclusion = input("program:editor.exe", &self.exclusion_input)
-            .id("exclusion-rules")
-            .on_input(Message::ExclusionInput)
-            .on_submit(Message::SaveExclusionRules)
-            .shortcuts(
-                Shortcuts::none().with(iced_cube::primitives::input::Shortcut::EscapeUnfocus),
-            );
+        let ignore = input(
+            "program:editor.exe; title:secret; window:app.exe|title",
+            &self.ignore_input,
+        )
+        .id("ignore-rules")
+        .on_input(Message::IgnoreInput)
+        .on_submit(Message::SaveIgnoreRules)
+        .shortcuts(Shortcuts::none().with(iced_cube::primitives::input::Shortcut::EscapeUnfocus));
+        let mut ignore_rows = column![].spacing(4);
+        if self.ignore_rules.is_empty() {
+            ignore_rows = ignore_rows.push(text(self.tr("ignore_empty")).size(11));
+        } else {
+            for rule in &self.ignore_rules {
+                ignore_rows = ignore_rows.push(
+                    row![
+                        text(format!("• {}", rule.storage()))
+                            .size(11)
+                            .width(Length::Fill),
+                        button(self.tr("ignore_remove"))
+                            .size(Size::Sm)
+                            .variant(Variant::Outline)
+                            .on_press(Message::RemoveIgnoreRule(rule.clone())),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
+                );
+            }
+        }
         let privacy = |mode, label| {
             iced::widget::radio(
                 self.tr(label),
@@ -508,10 +648,11 @@ impl App {
                     .replace("{version}", crate::update_check::CURRENT_VERSION),
             )
             .size(11),
-            text(self.tr("exclusion_rules")),
-            exclusion,
-            action(self.tr("save_exclusion_rules")).on_press(Message::SaveExclusionRules),
-            action(self.tr("clear_exclusion_rules")).on_press(Message::ClearExclusionRules),
+            text(self.tr("ignore_management")),
+            ignore,
+            action(self.tr("save_ignore_rules")).on_press(Message::SaveIgnoreRules),
+            action(self.tr("clear_ignore_rules")).on_press(Message::ClearIgnoreRules),
+            ignore_rows,
             text(self.tr("privacy_title")),
             privacy(PrivacyMode::Normal, "privacy_normal"),
             privacy(PrivacyMode::Glass, "privacy_glass"),

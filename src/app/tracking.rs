@@ -61,11 +61,11 @@ impl DesktopSnapshot {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct WatchDesktop {
-    rules: Vec<crate::exclusion::ExclusionRule>,
+    rules: Vec<crate::ignore::IgnoreRule>,
 }
 
 impl WatchDesktop {
-    pub(super) fn new(rules: Vec<crate::exclusion::ExclusionRule>) -> Self {
+    pub(super) fn new(rules: Vec<crate::ignore::IgnoreRule>) -> Self {
         Self { rules }
     }
 
@@ -121,13 +121,14 @@ impl App {
         self.last_click = None;
         self.menu.cancel();
         self.template_menu.cancel();
+        self.arrange_preview = None;
         let selected = self.selected_window().map(WindowInfo::target);
         match win32::enumerate_screens() {
             Ok(screens) => {
                 let screens_changed = self.screens != screens;
                 self.screens = screens;
                 self.windows =
-                    win32::enumerate_windows_excluding(0, &self.screens, &self.exclude_rules);
+                    win32::enumerate_windows_excluding(0, &self.screens, &self.ignore_rules);
                 if screens_changed {
                     self.strip_offsets.clear();
                     self.last_move = None;
@@ -147,7 +148,7 @@ impl App {
             .filter(|target| self.windows.iter().any(|win| win.target() == *target))
             .map(|target| target.hwnd);
         self.refresh_multi_select();
-        if !self.exclude_rules.is_empty()
+        if !self.ignore_rules.is_empty()
             && self.last_move.as_ref().is_some_and(|batch| {
                 batch
                     .entries
@@ -254,10 +255,10 @@ mod preview_tests {
     #[test]
     fn desktop_snapshot_distinguishes_screens_list_and_placements() {
         assert_eq!(
-            WatchDesktop::new(vec![crate::exclusion::ExclusionRule::Program(
+            WatchDesktop::new(vec![crate::ignore::IgnoreRule::Program(
                 "notepad.exe".into()
             )]),
-            WatchDesktop::new(vec![crate::exclusion::ExclusionRule::Program(
+            WatchDesktop::new(vec![crate::ignore::IgnoreRule::Program(
                 "notepad.exe".into()
             )])
         );
@@ -397,10 +398,10 @@ mod preview_tests {
             state: WindowState::Minimized,
             topmost: false,
         });
-        app.exclude_rules = crate::exclusion::parse_rules("title:Fixture");
+        app.ignore_rules = crate::ignore::parse_rules("title:Fixture");
         let _ = app.capture_previews();
         assert!(app.previews.requests.is_empty());
-        app.exclude_rules.clear();
+        app.ignore_rules.clear();
         let _ = app.capture_previews();
         let original = app.previews.requests[&24].generation;
         let _ = app.capture_previews();

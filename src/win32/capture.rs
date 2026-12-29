@@ -4,7 +4,7 @@ use super::ffi::{
     SelectObject, SendMessageTimeoutW, SetBrushOrgEx, SetStretchBltMode, StretchBlt, HDC,
 };
 use super::windows::{is_managed, process_path, window_pid};
-use crate::exclusion::ExclusionRule;
+use crate::ignore::IgnoreRule;
 use crate::model::{Rect, WindowInfo, HWND};
 use crate::settings::PrivacyMode;
 use image::{imageops, ImageBuffer, Rgba};
@@ -178,7 +178,7 @@ impl Drop for Surface {
     }
 }
 
-fn may_capture(win: &WindowInfo, rules: &[ExclusionRule]) -> bool {
+fn may_capture(win: &WindowInfo, rules: &[IgnoreRule]) -> bool {
     use windows::Win32::{Foundation, UI::WindowsAndMessaging::GetWindowDisplayAffinity};
     if !is_managed(win, rules) {
         return false;
@@ -192,7 +192,7 @@ fn may_capture(win: &WindowInfo, rules: &[ExclusionRule]) -> bool {
 
 pub fn capture_window(
     win: &WindowInfo,
-    rules: &[ExclusionRule],
+    rules: &[IgnoreRule],
     mode: PrivacyMode,
     max_width: i32,
     active: impl Fn() -> bool,

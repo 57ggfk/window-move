@@ -11,6 +11,9 @@ pub(super) enum MenuItem {
     Screens,
     Hide,
     HideSelected,
+    MoreActions,
+    IgnoreWindow,
+    IgnoreApp,
     Command(Command),
 }
 
@@ -73,7 +76,7 @@ impl TemplateMenu {
         entries.push(separator());
         entries.push(submenu(
             TemplateMenuItem::Single(7),
-            app.tr("quick_arrange"),
+            app.tr("arrange_current_screen"),
             ARRANGE_TEMPLATES
                 .iter()
                 .enumerate()
@@ -232,6 +235,15 @@ impl App {
         } else {
             entries.push(item(MenuItem::Hide, self.tr("hide")).destructive(true));
         }
+        entries.push(separator());
+        entries.push(submenu(
+            MenuItem::MoreActions,
+            self.tr("more_actions"),
+            [
+                item(MenuItem::IgnoreWindow, self.tr("ignore_window")),
+                item(MenuItem::IgnoreApp, self.tr("ignore_app")),
+            ],
+        ));
         entries
     }
 
@@ -296,6 +308,12 @@ impl App {
                 }
                 if let Some(dropdown_menu::Output::Activated(MenuItem::HideSelected)) = output {
                     return self.hide_selected();
+                }
+                if let Some(dropdown_menu::Output::Activated(MenuItem::IgnoreWindow)) = output {
+                    return self.ignore_target(target, false);
+                }
+                if let Some(dropdown_menu::Output::Activated(MenuItem::IgnoreApp)) = output {
+                    return self.ignore_target(target, true);
                 }
                 if let Some(dropdown_menu::Output::Activated(MenuItem::Command(command))) = output {
                     return self.run_command(target, command);

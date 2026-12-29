@@ -1,4 +1,5 @@
 pub(crate) mod a11y;
+mod arrange;
 mod canvas;
 mod commands;
 mod drag;
@@ -28,9 +29,9 @@ mod shortcut_tests;
 #[cfg(test)]
 mod view_tests;
 
-use crate::exclusion::{parse_rules, ExclusionRule};
 use crate::global_hotkey::HotKeyEvent;
 use crate::i18n::{tr, Language};
+use crate::ignore::{is_ignored, parse_rules, IgnoreRule};
 use crate::layout::LayoutDirection;
 use crate::model::{is_offscreen, Screen, WindowInfo, WindowPlacement, WindowState, WindowTarget};
 use crate::settings::{LanguageMode, PrivacyMode, ThemeMode};
@@ -121,12 +122,13 @@ enum Message {
     HotKeyInput(String),
     ForegroundHotKeyInput(String),
     HideForegroundHotKeyInput(String),
-    ExclusionInput(String),
+    IgnoreInput(String),
     SaveHotKey,
     SaveForegroundHotKey,
     SaveHideForegroundHotKey,
-    SaveExclusionRules,
-    ClearExclusionRules,
+    SaveIgnoreRules,
+    ClearIgnoreRules,
+    RemoveIgnoreRule(IgnoreRule),
     HideSelected,
     PrivacySelected(PrivacyMode),
     LanguageSelected(LanguageMode),
@@ -172,6 +174,11 @@ enum Message {
     RestoreLayoutPreview,
     BatchMovePreview(usize),
     BatchTemplatePreview(crate::templates::LayoutTemplate),
+    ArrangeCurrentPreview(crate::templates::LayoutTemplate),
+    ArrangeSelectedPreview(crate::templates::LayoutTemplate),
+    ArrangeScreen(usize),
+    ConfirmArrange,
+    CancelArrange,
     ResolveRestoreMatch(usize, usize),
     ConfirmBatch,
     CancelBatch,
@@ -194,6 +201,7 @@ struct App {
     template_menu: menu::TemplateMenu,
     selected: Option<usize>,
     multi_select: multi_select::BatchState,
+    arrange_preview: Option<arrange::ArrangePreview>,
     control_pressed: bool,
     drag: Option<Drag>,
     list_drag_panel: Option<list_drag::Panel>,
@@ -218,8 +226,8 @@ struct App {
     hotkey_setting: String,
     foreground_hotkey_setting: String,
     hide_foreground_hotkey_setting: String,
-    exclusion_input: String,
-    exclude_rules: Vec<ExclusionRule>,
+    ignore_input: String,
+    ignore_rules: Vec<IgnoreRule>,
     privacy_mode: PrivacyMode,
     language_mode: LanguageMode,
     language: Language,
@@ -251,8 +259,8 @@ impl App {
             hide_foreground_hotkey_setting: settings
                 .hide_foreground
                 .map_or_else(|| "off".into(), |key| key.to_storage()),
-            exclusion_input: settings.exclude_rules.join(";"),
-            exclude_rules: parse_rules(&settings.exclude_rules.join(";")),
+            ignore_input: settings.ignore_rules.join(";"),
+            ignore_rules: parse_rules(&settings.ignore_rules.join(";")),
             privacy_mode: settings.privacy_mode,
             startup_mode: if crate::win32::autostart_enabled() {
                 crate::settings::StartupMode::Auto
@@ -298,7 +306,10 @@ impl App {
     }
 
     fn template_target(&self) -> Option<WindowTarget> {
-        if self.is_batch_selection() || self.batch_preview().is_some() {
+        if self.is_batch_selection()
+            || self.batch_preview().is_some()
+            || self.arrange_preview.is_some()
+        {
             return None;
         }
         match self.view.mode() {
@@ -340,15 +351,38 @@ impl App {
             .collect()
     }
 
-    fn save_privacy_settings(
-        &mut self,
-        current: &crate::settings::Settings,
-    ) -> iced::Task<Message> {
-        self.exclusion_input = current.exclude_rules.join(";");
-        self.exclude_rules = parse_rules(&self.exclusion_input);
+    fn save_ignore_settings(&mut self, current: &crate::settings::Settings) -> iced::Task<Message> {
+        self.ignore_input = current.ignore_rules.join(";");
+        self.ignore_rules = parse_rules(&self.ignore_input);
         self.previews.clear();
         self.refresh();
         self.capture_previews()
+    }
+
+    fn apply_ignore_filter(&mut self) {
+        self.previews.clear();
+        self.windows
+            .retain(|win| !is_ignored(win, &self.ignore_rules));
+        self.selected = self
+            .selected
+            .filter(|hwnd| self.windows.iter().any(|win| win.hwnd == *hwnd));
+        self.multi_select.selected.retains_existing(&self.windows);
+        self.multi_select.preview = None;
+        self.arrange_preview = None;
+        self.last_move = None;
+        self.layout_scroll = self.layout_scroll.min(self.layout_max_scroll());
+        self.reveal_strip_items();
+    }
+
+    #[cfg(test)]
+    fn add_ignore_rule(&mut self, rule: IgnoreRule) -> bool {
+        if self.ignore_rules.contains(&rule) {
+            return false;
+        }
+        self.ignore_rules.push(rule);
+        self.ignore_input = crate::ignore::serialize_rules(&self.ignore_rules).join(";");
+        self.apply_ignore_filter();
+        true
     }
 }
 
@@ -405,7 +439,7 @@ pub(crate) fn run(
             crate::update_check::subscription().map(Message::UpdateChecked),
             iced::window::close_requests().map(|_| Message::CloseRequested),
             iced::Subscription::run_with(
-                tracking::WatchDesktop::new(app.exclude_rules.clone()),
+                tracking::WatchDesktop::new(app.ignore_rules.clone()),
                 tracking::WatchDesktop::run,
             ),
         ])

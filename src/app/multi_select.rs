@@ -55,6 +55,7 @@ impl App {
     pub(super) fn select_window(&mut self, hwnd: usize, extended: bool) {
         self.template_menu.cancel();
         self.multi_select.preview = None;
+        self.arrange_preview = None;
         self.multi_select.selected.apply(
             hwnd,
             if extended {
@@ -232,6 +233,8 @@ impl App {
                     _ => None,
                 },
                 screen: item.screen,
+                require_normal: true,
+                expected_monitor: None,
             })
             .collect();
         self.multi_select.preview = None;
@@ -297,7 +300,7 @@ fn batch_plan_error(app: &App, error: &BatchPlanError) -> String {
     }
 }
 
-fn batch_failure_status(
+pub(super) fn batch_failure_status(
     app: &App,
     title: Option<&str>,
     failure: &BatchFailure,

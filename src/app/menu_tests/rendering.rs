@@ -191,6 +191,53 @@ fn render_manager_fixtures() {
     }
 }
 
+#[test]
+#[ignore = "renders synthetic ignore and arrange fixtures with tiny-skia"]
+fn render_ignore_and_arrange_fixtures() {
+    let regular = Size::new(1080., 760.);
+    let mut app = scenario();
+    app.settings = Some(view::Section::ForegroundHotKey);
+    app.ignore_rules =
+        crate::ignore::parse_rules("program:editor.exe; title:secret; window:notes.exe|Draft");
+    app.ignore_input = crate::ignore::serialize_rules(&app.ignore_rules).join(";");
+    draw(&app, Size::new(1080., 1600.), 1., "ignore-settings");
+    app.settings = None;
+    press_row(&mut app, 0, Button::Right);
+    draw(&app, regular, 1., "ignore-context");
+    app.menu.cancel();
+
+    let rect = app.windows[0].rect;
+    for hwnd in [33, 44, 55, 66, 77, 88] {
+        app.windows.push(WindowInfo {
+            hwnd,
+            title: format!("Fixture {hwnd}"),
+            screen: 0,
+            rect,
+            ..app.windows[0].clone()
+        });
+    }
+    app.windows
+        .iter_mut()
+        .find(|win| win.hwnd == 77)
+        .unwrap()
+        .state = WindowState::Minimized;
+    app.windows
+        .iter_mut()
+        .find(|win| win.hwnd == 88)
+        .unwrap()
+        .topmost = true;
+    app.select_window(11, false);
+    let _ = app.update(Message::ArrangeCurrentPreview(LayoutTemplate::Stack));
+    draw(&app, regular, 1., "arrange-current-preview");
+    app.cancel_arrange();
+
+    app.select_window(11, false);
+    app.select_window(22, true);
+    app.select_window(33, true);
+    let _ = app.update(Message::ArrangeSelectedPreview(LayoutTemplate::Cascade));
+    draw(&app, regular, 1., "arrange-selected-preview");
+}
+
 // Replay the locked tiny-skia compositor's damage pass into a retained buffer.
 // A fresh Headless::screenshot alone cannot catch shadows outside a dirty rect.
 #[test]
