@@ -11,6 +11,8 @@ mod list_drag_tests;
 mod menu;
 mod multi_select;
 mod preview;
+#[cfg(test)]
+mod range_select_tests;
 mod shortcuts;
 mod system_theme;
 mod tracking;
@@ -107,6 +109,7 @@ enum Message {
     Refresh,
     Tool(iced_cube::toolbar::Event<view::Tool>),
     ListPress(usize),
+    ListRangeSelect(usize, bool, bool),
     ListDragStart(usize, f32, f32),
     ListDragMove(f32, f32),
     ListDragEnd,
@@ -136,6 +139,7 @@ enum Message {
     Direction(LayoutDirection),
     ThumbnailMode(ThumbnailMode),
     Query(String),
+    ShiftPressed(bool),
     ListScrolled(f32),
     LayoutScroll(i32),
     LayoutResized(iced::Size),
@@ -176,6 +180,7 @@ struct App {
     selected: Option<usize>,
     multi_select: multi_select::BatchState,
     control_pressed: bool,
+    shift_pressed: bool,
     drag: Option<Drag>,
     list_drag_panel: Option<list_drag::Panel>,
     last_click: Option<drag::CardClick>,

@@ -47,6 +47,7 @@ impl App {
                 return self.handle_shortcut(key, crate::win32::manager_focused())
             }
             Message::ControlPressed(pressed) => self.control_pressed = pressed,
+            Message::ShiftPressed(pressed) => self.shift_pressed = pressed,
             Message::Composing(active) => {
                 if active && !self.composing && self.menu.state.is_open() {
                     // Keep the panel visible, but retire pre-composition commands.
@@ -62,6 +63,7 @@ impl App {
                 self.blurred = true;
                 self.composing = false;
                 self.control_pressed = false;
+                self.shift_pressed = false;
                 self.menu.cancel();
                 self.template_menu.cancel();
                 return self.drag_end();
@@ -88,6 +90,9 @@ impl App {
                 return self.capture_previews();
             }
             Message::ListPress(hwnd) => self.list_press(hwnd),
+            Message::ListRangeSelect(hwnd, shift, control) => {
+                return self.select_with_modifiers(hwnd, shift, control)
+            }
             Message::ListDragStart(hwnd, x, y) => self.list_drag_start(hwnd, x, y),
             Message::ListDragMove(x, y) => self.list_drag_move(x, y),
             Message::ListDragEnd => self.list_drag_end(),
@@ -328,6 +333,7 @@ impl App {
                 self.template_menu.cancel();
                 self.list_drag_end();
                 self.query = q;
+                self.on_query_changed();
             }
             Message::Menu(generation, event) => return self.menu_event(generation, event),
             Message::Direction(dir) => {
@@ -535,9 +541,7 @@ impl App {
     }
 
     fn list_press(&mut self, hwnd: usize) {
-        self.menu.cancel();
-        let extended = self.control_pressed;
-        self.select_window(hwnd, extended);
+        let _ = self.select_with_modifiers(hwnd, self.shift_pressed, self.control_pressed);
     }
 
     fn save_view_preferences(&mut self) {

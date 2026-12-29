@@ -24,6 +24,7 @@ impl App {
             list_drag: self.drag.as_ref().is_some_and(|drag| drag.list),
             composing: self.composing,
             menu_invalidated: false,
+            last_modifiers: keyboard::Modifiers::empty(),
         })
     }
 }
@@ -37,6 +38,7 @@ struct InputLayer<'a> {
     list_drag: bool,
     composing: bool,
     menu_invalidated: bool,
+    last_modifiers: keyboard::Modifiers,
 }
 
 #[derive(Default)]
@@ -199,6 +201,9 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
         match event {
             Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
                 shell.publish(Message::ControlPressed(modifiers.control()));
+                if self.app.view.mode() == ViewMode::List {
+                    shell.publish(Message::ShiftPressed(modifiers.shift()));
+                }
             }
             Event::Window(iced::window::Event::Unfocused) => {
                 self.blurred = true;
@@ -324,9 +329,14 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
                 viewport,
             );
             let started = std::cell::Cell::new(false);
+            let shift = self.app.shift_pressed;
+            let control = self.app.control_pressed;
             shell.merge(child, |message| {
                 if let (Message::ListPress(hwnd), Some(point)) = (&message, cursor.position()) {
                     started.set(true);
+                    if shift || control {
+                        return Message::ListRangeSelect(*hwnd, shift, control);
+                    }
                     Message::ListDragStart(*hwnd, point.x, point.y)
                 } else {
                     message
