@@ -7,14 +7,15 @@ use iced::{Point, Rectangle};
 
 #[test]
 fn shared_direction_toggles_both_views() {
-    use crate::layout::LayoutDirection;
-
-    let mut app = App::default();
-    assert_eq!(app.direction, LayoutDirection::Auto);
-    let _ = app.update(Message::Direction(LayoutDirection::Portrait));
-    assert_eq!(app.direction, LayoutDirection::Portrait);
-    let _ = app.update(Message::Direction(LayoutDirection::Auto));
-    assert_eq!(app.direction, LayoutDirection::Auto);
+    super::view_tests::with_temp_preferences(|| {
+        let mut app = App::default();
+        assert_eq!(app.direction, LayoutDirection::Auto);
+        for direction in [LayoutDirection::Portrait, LayoutDirection::Auto] {
+            let _ = app.update(Message::Direction(direction));
+            assert_eq!(app.direction, direction);
+            assert_eq!(crate::settings::load().direction, direction);
+        }
+    });
 }
 
 fn list_app() -> App {

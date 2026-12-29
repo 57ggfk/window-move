@@ -32,14 +32,28 @@ fn scenario() -> App {
 }
 
 fn draw(app: &App, size: Size, scale: f32, name: &str) -> Vec<u8> {
-    draw_with_cache(app, size, scale, name, Cache::default())
+    draw_at(app, size, scale, name, mouse::Cursor::Unavailable)
+}
+
+fn draw_at(app: &App, size: Size, scale: f32, name: &str, cursor: mouse::Cursor) -> Vec<u8> {
+    draw_with_cache_at(app, size, scale, name, Cache::default(), cursor)
 }
 
 fn draw_with_cache(app: &App, size: Size, scale: f32, name: &str, cache: Cache) -> Vec<u8> {
+    draw_with_cache_at(app, size, scale, name, cache, mouse::Cursor::Unavailable)
+}
+
+fn draw_with_cache_at(
+    app: &App,
+    size: Size,
+    scale: f32,
+    name: &str,
+    cache: Cache,
+    cursor: mouse::Cursor,
+) -> Vec<u8> {
     let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.));
     let mut ui = UserInterface::build(app.view(), size, cache, &mut renderer);
     let theme = app.palette().iced_theme();
-    let cursor = mouse::Cursor::Unavailable;
     let mut messages = Vec::new();
     let _ = ui.update(
         &[iced::Event::Window(iced::window::Event::RedrawRequested(
@@ -76,6 +90,8 @@ fn save(name: &str, pixels: Size<u32>, rgba: &[u8]) {
         .unwrap();
     }
 }
+
+mod strip;
 
 #[test]
 #[ignore = "renders synthetic fixtures with tiny-skia"]

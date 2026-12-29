@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
-use crate::model::{Rect, Screen, WindowInfo};
+pub(crate) mod strip;
+use crate::model::{Rect, Screen, WindowInfo, WindowState};
 use crate::search::window_matches_query;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -149,7 +150,10 @@ pub fn layout_draw_order<'a>(
     query: &str,
     selected: Option<usize>,
 ) -> Vec<&'a WindowInfo> {
-    let mut ordered: Vec<&WindowInfo> = windows.iter().collect();
+    let mut ordered: Vec<_> = windows
+        .iter()
+        .filter(|win| win.state != WindowState::Minimized)
+        .collect();
     ordered.sort_by_key(|w| window_matches_query(w, query));
     if let Some(selected) = selected {
         ordered.sort_by_key(|window| window.hwnd == selected);
@@ -170,30 +174,24 @@ pub fn layout_dim_alpha(win: &WindowInfo, query: &str) -> u8 {
 /// Returns `(geometry, clamped_scroll, max_scroll)`.
 pub fn scrolled_layout(
     screens: &[Screen],
+    windows: &[WindowInfo],
     direction: LayoutDirection,
     scroll: i32,
     width: f32,
     height: f32,
 ) -> (LayoutGeometry, i32, i32) {
-    let mut geo = layout_geometry(
-        screens,
-        Rect {
-            left: 0,
-            top: 0,
-            right: width as i32,
-            bottom: height as i32,
-        },
-        direction,
-        0,
-        0,
-    )
-    .unwrap_or(LayoutGeometry {
+    let client = Rect {
+        right: width as i32,
+        bottom: height as i32,
+        ..Rect::default()
+    };
+    let mut geo = layout_geometry(screens, client, direction, 0, 0).unwrap_or(LayoutGeometry {
         axis: LayoutAxis::Horizontal,
         screen_real_rects: vec![],
         screen_rects: vec![],
         scales: vec![],
     });
-    let content_bottom = geo.screen_rects.iter().map(|r| r.bottom).max().unwrap_or(0);
+    let content_bottom = strip::reserve_rows(&mut geo, screens, windows, client);
     let max_scroll = (content_bottom - height as i32).max(0);
     let clamped = scroll.clamp(0, max_scroll);
     if clamped > 0 {
@@ -212,6 +210,9 @@ pub fn hit_test<'a>(
     y: f32,
 ) -> Option<usize> {
     for win in ordered.rev() {
+        if win.state == WindowState::Minimized || win.screen >= geo.screen_rects.len() {
+            continue;
+        }
         let card = layout_card_rect(win, geo);
         if x >= card.left as f32
             && x < card.right as f32

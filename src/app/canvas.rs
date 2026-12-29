@@ -1,10 +1,11 @@
 use super::preview::{fitted_size, pushpin, Preview, Source};
 use super::{App, Drag, Message};
+use crate::layout::strip::Strip;
 use crate::layout::{
     hit_test, layout_card_rect, layout_dim_alpha, layout_draw_order, scrolled_layout, LayoutAxis,
     LayoutDirection, LayoutGeometry,
 };
-use crate::model::{Rect, Screen, WindowInfo};
+use crate::model::{Rect, Screen, WindowInfo, WindowState};
 use iced::widget::canvas;
 use iced::{Element, Length, Point, Rectangle, Size};
 use iced_cube::{context_menu, dropdown_menu};
@@ -14,6 +15,7 @@ impl App {
     pub(super) fn layout_geo(&self) -> (LayoutGeometry, i32) {
         let (geo, clamped, _) = scrolled_layout(
             &self.screens,
+            &self.windows,
             self.direction,
             self.layout_scroll,
             self.layout_viewport.width,
@@ -25,6 +27,7 @@ impl App {
     pub(super) fn layout_max_scroll(&self) -> i32 {
         scrolled_layout(
             &self.screens,
+            &self.windows,
             self.direction,
             self.layout_scroll,
             self.layout_viewport.width,
@@ -34,24 +37,32 @@ impl App {
     }
 
     pub(super) fn layout_view(&self) -> Element<'_, Message> {
-        self.menu.canvas(
-            // The tiny-skia geometry cache clips paths but not raster images.
-            // Stack draws its upper child in a layer clipped to the actual viewport.
-            iced::widget::stack![
-                iced::widget::Space::new()
-                    .width(Length::Fill)
-                    .height(Length::Fill),
-                canvas(self.layout_canvas())
-                    .width(Length::Fill)
-                    .height(Length::Fill),
-            ]
-            .clip(true)
-            .into(),
-        )
+        // Clip raster images to the viewport and place the rows above overhanging cards.
+        let program = self.layout_canvas();
+        let rows: Vec<_> = program
+            .strips
+            .iter()
+            .filter(|strip| {
+                strip.bounds.bottom > 0 && strip.bounds.top < self.layout_viewport.height as i32
+            })
+            .map(|strip| self.strip_view(strip))
+            .collect();
+        let mut layers = iced::widget::stack![
+            iced::widget::Space::new()
+                .width(Length::Fill)
+                .height(Length::Fill),
+            canvas(program).width(Length::Fill).height(Length::Fill),
+        ]
+        .clip(true);
+        for row in rows {
+            layers = layers.push(row);
+        }
+        self.menu.canvas(layers.into())
     }
 
     pub(super) fn layout_canvas(&self) -> LayoutCanvas {
         LayoutCanvas {
+            strips: self.layout_strips(),
             language: self.language,
             screens: self.screens.clone(),
             windows: self.windows.clone(),
@@ -73,6 +84,7 @@ impl App {
 
 #[derive(Clone)]
 pub(super) struct LayoutCanvas {
+    strips: Vec<Strip>,
     language: crate::i18n::Language,
     screens: Vec<Screen>,
     windows: Vec<WindowInfo>,
@@ -130,6 +142,16 @@ impl canvas::Program<Message> for LayoutCanvas {
                 let hwnd = self.hit(position.x, position.y, bounds)?;
                 // A fast click can deliver release before App sees DragStart.
                 state.pressed = true;
+                if let Some(win) = self
+                    .windows
+                    .iter()
+                    .find(|w| w.hwnd == hwnd && w.state == WindowState::Minimized)
+                {
+                    return Some(
+                        canvas::Action::publish(Message::StripPress(win.target(), position))
+                            .and_capture(),
+                    );
+                }
                 return Some(
                     canvas::Action::publish(Message::DragStart(
                         hwnd,
@@ -166,11 +188,25 @@ impl canvas::Program<Message> for LayoutCanvas {
                 }
             }
             iced::Event::Mouse(iced::mouse::Event::WheelScrolled { delta }) => {
-                cursor.position_in(bounds)?;
-                let dy = match delta {
-                    iced::mouse::ScrollDelta::Lines { y, .. } => *y * 60.0,
-                    iced::mouse::ScrollDelta::Pixels { y, .. } => *y,
+                let point = cursor.position_in(bounds)?;
+                let (dx, dy) = match delta {
+                    iced::mouse::ScrollDelta::Lines { x, y } => (*x * 60., *y * 60.),
+                    iced::mouse::ScrollDelta::Pixels { x, y } => (*x, *y),
                 };
+                if let Some(row) = self
+                    .strip_at(point.x, point.y)
+                    .filter(|r| r.overflow > 0 && self.drag.is_none())
+                {
+                    let motion = if dx.abs() > dy.abs() { dx } else { dy };
+                    if motion != 0. {
+                        let step = if motion < 0. { 1 } else { -1 };
+                        let target = self.screens[row.screen].target();
+                        return Some(
+                            canvas::Action::publish(Message::StripScroll(target, step))
+                                .and_capture(),
+                        );
+                    }
+                }
                 if dy.abs() >= 1.0 {
                     return Some(
                         canvas::Action::publish(Message::LayoutScroll((-dy).round() as i32))
@@ -193,6 +229,7 @@ impl canvas::Program<Message> for LayoutCanvas {
     ) -> Vec<canvas::Geometry> {
         let (geo, clamped_scroll, max_scroll) = scrolled_layout(
             &self.screens,
+            &self.windows,
             self.direction,
             self.scroll,
             bounds.width,
@@ -362,7 +399,7 @@ struct CanvasKey {
     scroll: i32,
     preview_revision: u64,
     source: Source,
-    windows: Vec<(usize, Rect, usize, bool)>,
+    windows: Vec<(usize, Rect, usize, bool, WindowState)>,
 }
 
 #[derive(Default)]
@@ -392,7 +429,15 @@ impl LayoutCanvas {
             windows: self
                 .windows
                 .iter()
-                .map(|window| (window.hwnd, window.rect, window.screen, window.topmost))
+                .map(|window| {
+                    (
+                        window.hwnd,
+                        window.rect,
+                        window.screen,
+                        window.topmost,
+                        window.state,
+                    )
+                })
                 .collect(),
         }
     }
@@ -401,9 +446,21 @@ impl LayoutCanvas {
         layout_draw_order(&self.windows, &self.query, self.selected)
     }
 
+    fn strip_at(&self, x: f32, y: f32) -> Option<&Strip> {
+        self.strips
+            .iter()
+            .find(|r| r.bounds.contains(x.floor() as i32, y.floor() as i32))
+    }
+
     pub(super) fn hit(&self, x: f32, y: f32, bounds: Rectangle) -> Option<usize> {
+        if let Some(row) = self.strip_at(x, y) {
+            return row
+                .hit(x.floor() as i32, y.floor() as i32)
+                .map(|index| self.windows[index].hwnd);
+        }
         let (geo, _, _) = scrolled_layout(
             &self.screens,
+            &self.windows,
             self.direction,
             self.scroll,
             bounds.width,

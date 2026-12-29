@@ -72,6 +72,9 @@ pub(super) fn composition(event: &Event) -> Option<bool> {
 
 impl App {
     pub(super) fn handle_shortcut(&mut self, key: Shortcut, focused: bool) -> Task<Message> {
+        if key == Shortcut::Escape && self.drag.as_ref().is_some_and(|drag| drag.minimized) {
+            return self.drag_end();
+        }
         if !focused
             || self.blurred
             || self.composing
@@ -102,8 +105,7 @@ impl App {
                     self.cancel_batch();
                     return Task::none();
                 }
-                self.query.clear();
-                Task::none()
+                self.update(Message::Query(String::new()))
             }
             Shortcut::Next | Shortcut::Previous if self.view.mode() == ViewMode::List => {
                 self.navigate(key == Shortcut::Next)

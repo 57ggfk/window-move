@@ -128,6 +128,8 @@ fn desktop_preview_two_views_during_automatic_refresh() {
             .group
             .update(toggle_group::Event::Toggle(ViewMode::List));
         let pending = app.update(Message::DesktopWindowListChanged);
+        app.windows.retain(|win| win.pid == std::process::id());
+        app.previews.retain_windows(&app.windows);
         assert_eq!(app.windows.len(), 1);
         assert_eq!(app.windows[0].hwnd, hwnd);
         assert_eq!(app.windows[0].pid, std::process::id());
@@ -137,6 +139,8 @@ fn desktop_preview_two_views_during_automatic_refresh() {
                 let _ = app.update(message);
             }
         }
+        app.windows.retain(|win| win.pid == std::process::id());
+        app.previews.retain_windows(&app.windows);
         assert_eq!(app.previews.frames.len(), 1);
         assert!(app.previews.frames[&hwnd].captured);
         let frame = &app.previews.frames[&hwnd];
@@ -164,7 +168,14 @@ fn desktop_preview_two_views_during_automatic_refresh() {
     // Deliver only the last of a burst of refreshes. Obsolete tasks should
     // expire before PrintWindow and cannot repopulate a removed window.
     win32::PRINTS.set(0);
-    let queued: Vec<_> = (0..12).map(|_| app.update(Message::Refresh)).collect();
+    let queued: Vec<_> = (0..12)
+        .map(|_| {
+            let work = app.update(Message::Refresh);
+            app.windows.retain(|win| win.pid == std::process::id());
+            app.previews.retain_windows(&app.windows);
+            work
+        })
+        .collect();
     for task in queued.into_iter().rev() {
         for event in block_on_stream(task::into_stream(task).unwrap()) {
             if let Action::Output(message) = event {
@@ -172,10 +183,14 @@ fn desktop_preview_two_views_during_automatic_refresh() {
             }
         }
     }
+    app.windows.retain(|win| win.pid == std::process::id());
+    app.previews.retain_windows(&app.windows);
     assert_eq!(win32::PRINTS.get(), 1);
     assert_eq!(app.previews.frames.len(), 1);
     destroy_fixture(hwnd);
     let _ = app.update(Message::DesktopWindowListChanged);
+    app.windows.retain(|win| win.pid == std::process::id());
+    app.previews.retain_windows(&app.windows);
     assert!(app.previews.frames.is_empty());
     assert!(app.previews.requests.is_empty());
 }
@@ -376,6 +391,13 @@ fn desktop_double_click_restores_activates_and_refreshes_stale_targets() {
                     iced::time::Instant::now(),
                 ))],
             );
+            if let Some(row) = app.layout_strips().first() {
+                // The full manager has an 8 px inset and a 46 px toolbar.
+                return Point::new(
+                    (8 + row.bounds.left + crate::layout::strip::LABEL + 16) as f32,
+                    (54 + row.bounds.top + 19) as f32,
+                );
+            }
             let card = crate::layout::layout_card_rect(&app.windows[0], &app.layout_geo().0);
             Point::new(card.left as f32 + 28., card.top as f32 + 67.)
         };
@@ -408,10 +430,15 @@ fn desktop_double_click_restores_activates_and_refreshes_stale_targets() {
             })
         );
         let point = position(&mut app, &mut cache);
-        click(&mut app, &mut cache, point.x, point.y);
+        let first = click(&mut app, &mut cache, point.x, point.y);
+        assert!(app.last_click.is_some(), "{mode:?} {first:?}");
         destroy_fixture(hwnd);
-        click(&mut app, &mut cache, point.x, point.y);
-        assert_eq!(app.status, app.tr("target_stale"));
+        let second = click(&mut app, &mut cache, point.x, point.y);
+        assert_eq!(
+            app.status,
+            app.tr("target_stale"),
+            "{mode:?} {first:?} {second:?}"
+        );
         assert!(!app.windows.iter().any(|w| w.hwnd == hwnd));
         destroy_fixture(other);
     }

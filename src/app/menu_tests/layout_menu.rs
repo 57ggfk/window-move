@@ -5,7 +5,9 @@ const SIZE: Size = Size::new(800.0, 600.0);
 
 fn layout() -> App {
     let mut app = sample();
-    app.view = App::new(&["layout".into()]).view;
+    app.view
+        .group
+        .update(toggle_group::Event::Toggle(ViewMode::Layout));
     app.layout_viewport = SIZE;
     app.windows[0].rect = Rect {
         left: 40,
@@ -31,7 +33,12 @@ fn pointer(app: &App, index: usize, x: f32, y: f32) -> Point {
 fn send(app: &mut App, cache: &mut Cache, point: Point, events: &[iced::Event]) {
     let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.0));
     let view = app.route_input(app.layout_view());
-    let mut ui = UserInterface::build(view, SIZE, std::mem::take(cache), &mut renderer);
+    let mut ui = UserInterface::build(
+        view,
+        app.layout_viewport,
+        std::mem::take(cache),
+        &mut renderer,
+    );
     let mut messages = Vec::new();
     let _ = ui.update(
         events,
@@ -67,6 +74,8 @@ fn key_event(named: iced::keyboard::key::Named) -> iced::Event {
         repeat: false,
     })
 }
+
+mod strip;
 
 #[test]
 fn shortcut_fast_layout_click_does_not_leave_navigation_blocked_by_a_drag() {

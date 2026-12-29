@@ -50,7 +50,7 @@ unsafe extern "system" fn paint(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> L
     LRESULT(0)
 }
 
-fn finish(app: &mut App, work: iced::Task<Message>) {
+pub(super) fn finish(app: &mut App, work: iced::Task<Message>) {
     if let Some(stream) = task::into_stream(work) {
         for action in block_on_stream(stream) {
             if let Action::Output(message) = action {
@@ -63,6 +63,7 @@ fn finish(app: &mut App, work: iced::Task<Message>) {
 #[test]
 #[ignore = "requires a private Windows desktop with disposable fixtures"]
 fn desktop_glass_and_compact_use_only_the_requested_source() {
+    let _settings = crate::app::menu_tests::IsolatedSettings::new();
     let (mut app, handles) = desktop_list::<2>();
     for (i, hwnd) in handles.into_iter().enumerate() {
         let hwnd = HWND(hwnd as _);
@@ -205,6 +206,7 @@ fn desktop_glass_and_compact_use_only_the_requested_source() {
 #[test]
 #[ignore = "requires a private Windows desktop with disposable fixtures"]
 fn desktop_glass_cancels_queued_work_and_respects_capture_protection() {
+    let _settings = crate::app::menu_tests::IsolatedSettings::new();
     use windows::Win32::UI::WindowsAndMessaging::{
         SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
     };
@@ -299,6 +301,7 @@ fn list_resumes_before_the_first_layout_resize() {
 #[test]
 #[ignore = "requires a private Windows desktop with disposable fixtures"]
 fn desktop_glass_rechecks_changed_titles_against_current_rules() {
+    let _settings = crate::app::menu_tests::IsolatedSettings::new();
     use windows::core::w;
     use windows::Win32::UI::WindowsAndMessaging::SetWindowTextW;
     let (mut app, [hwnd]) = desktop_list();
@@ -322,6 +325,8 @@ fn desktop_glass_rechecks_changed_titles_against_current_rules() {
 #[test]
 fn privacy_and_icon_choices_have_three_translations() {
     for key in [
+        "minimized_strip",
+        "minimized_drop",
         "privacy_title",
         "privacy_normal",
         "privacy_glass",
