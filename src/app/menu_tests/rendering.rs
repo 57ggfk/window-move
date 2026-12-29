@@ -165,6 +165,11 @@ fn partial_redraw_preserves_untouched_pixels() {
         "dismissed",
         "template-hover",
         "closed",
+        "list-clear",
+        "list-glass-pending",
+        "layout-clear",
+        "layout-glass-pending",
+        "layout-hidden",
     ] {
         app.menu.cancel();
         app.template_menu.cancel();
@@ -174,7 +179,45 @@ fn partial_redraw_preserves_untouched_pixels() {
         if name == "template-hover" {
             let _ = app.update(Message::TemplateMenuToggle);
         }
-        for i in 0..=8 {
+        if name.ends_with("-clear") {
+            toolbar_pixels = None;
+            app.thumb = ThumbnailMode::Large;
+            app.privacy_mode = PrivacyMode::Normal;
+            if name == "layout-clear" {
+                app.view
+                    .group
+                    .update(toggle_group::Event::Toggle(ViewMode::Layout));
+            }
+            let handle = iced::widget::image::Handle::from_rgba(
+                160,
+                90,
+                [255, 0, 128, 255].repeat(160 * 90),
+            );
+            app.previews.frames.insert(
+                11,
+                Preview {
+                    source: preview::Source::Normal,
+                    list: handle.clone(),
+                    layout: handle,
+                    captured: true,
+                },
+            );
+        }
+        if name.ends_with("-pending") || name == "layout-hidden" {
+            app.privacy_mode = if name == "layout-hidden" {
+                PrivacyMode::Hidden
+            } else {
+                PrivacyMode::Glass
+            };
+            let _ = app.capture_previews();
+        }
+        // Check the very first redraw on a privacy switch, before new images arrive.
+        let last_frame = if name.starts_with("list-") || name.starts_with("layout-") {
+            0
+        } else {
+            8
+        };
+        for i in 0..=last_frame {
             let mut ui = UserInterface::build(app.view(), bounds.size(), cache, &mut renderer);
             let point = if name == "template-hover" {
                 Point::new(610., if i % 2 == 0 { 100. } else { 167. })
@@ -250,13 +293,17 @@ fn partial_redraw_preserves_untouched_pixels() {
                     dropdown_menu::Event::Highlight(item),
                 ));
             }
-            if i == 8 || (i == 1 && name == "menu") {
+            if i == last_frame || (i == 1 && name == "menu") {
                 let clean = renderer.screenshot(size, 1., theme.palette().background);
                 let mut actual = buffer.data().to_vec();
                 for pixel in actual.chunks_exact_mut(4) {
                     pixel.swap(0, 2);
                 }
                 save(if i == 1 { "menu-start" } else { name }, size, &actual);
+                if last_frame == 0 {
+                    let has_raw = actual.chunks_exact(4).any(|p| p == [255, 0, 128, 255]);
+                    assert_eq!(has_raw, name.ends_with("-clear"), "{name}");
+                }
                 let toolbar = &clean[..size.width as usize * 32 * 4];
                 if let Some(previous) = &toolbar_pixels {
                     assert!(toolbar == previous, "toolbar obscured by {name}");
@@ -489,6 +536,7 @@ fn privacy_and_pin_change_the_rendered_thumbnail_in_both_views() {
         let pixels = renderer.screenshot(Size::new(240, 136), 1., iced::Color::WHITE);
         let handle = iced::widget::image::Handle::from_rgba(240, 136, pixels);
         let sample = Preview {
+            source: preview::Source::Normal,
             list: handle.clone(),
             layout: handle,
             captured: true,
@@ -497,7 +545,7 @@ fn privacy_and_pin_change_the_rendered_thumbnail_in_both_views() {
         let normal = draw(&app, size, 1., &format!("{mode:?}-normal"));
         app.windows[0].topmost = true;
         let pin = draw(&app, size, 1., &format!("{mode:?}-pinned"));
-        app.privacy_mode = true;
+        app.privacy_mode = PrivacyMode::Hidden;
         let _ = app.capture_previews();
         let masked = draw(&app, size, 1., &format!("{mode:?}-private"));
         app.windows[0].topmost = false;
@@ -511,7 +559,7 @@ fn privacy_and_pin_change_the_rendered_thumbnail_in_both_views() {
                 "{mode:?} pin covers {red_pixels} red pixels"
             );
         }
-        app.privacy_mode = false;
+        app.privacy_mode = PrivacyMode::Normal;
         app.layout_viewport = size;
         let task = app.capture_previews();
         assert!(task.units() > 0);
@@ -522,3 +570,4 @@ fn privacy_and_pin_change_the_rendered_thumbnail_in_both_views() {
 }
 
 mod interaction;
+mod previews;

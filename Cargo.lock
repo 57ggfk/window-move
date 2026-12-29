@@ -3233,6 +3233,7 @@ dependencies = [
  "iced-cube",
  "iced_runtime",
  "iced_tiny_skia",
+ "image",
  "tiny-skia",
  "windows",
  "windows-core",
