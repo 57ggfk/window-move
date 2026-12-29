@@ -110,55 +110,74 @@ fn list_view_hits_visible_drop_zones_in_both_directions() {
     use iced::{mouse, Event, Point};
     use iced_runtime::{user_interface::Cache, UserInterface};
     let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.));
-    for direction in [LayoutDirection::Auto, LayoutDirection::Portrait] {
-        for size in [Size::new(234., 160.), Size::new(800., 600.)] {
-            let mut app = list_app();
-            app.direction = direction;
-            app.list_scroll_y = 120.;
-            assert!(app.window_groups().iter().all(|(index, _)| *index == 0));
-            let _ = app.update(Message::ListDragStart(7, 100., 40.));
-            let _ = app.update(Message::ListDragMove(7., 40.));
-            let mut view = UserInterface::build(
-                app.route_input(app.list_view()),
-                size,
-                Cache::default(),
-                &mut renderer,
-            );
-            for (x, y, expected) in [
-                (0.1, 0.1, Some(0)),
-                (0.9, 0.9, Some(1)),
-                (0.5, 0.5, None),
-                (-0.1, 0.1, None),
-                (1.1, 0.5, None),
-                (0.1, 1.1, None),
-                (
-                    0.9,
-                    0.1,
-                    Some(if direction == LayoutDirection::Auto {
-                        1
-                    } else {
-                        0
-                    }),
-                ),
-            ] {
-                let mut messages = Vec::new();
-                let _ = view.update(
-                    &[Event::Mouse(mouse::Event::ButtonReleased(
-                        mouse::Button::Left,
-                    ))],
-                    mouse::Cursor::Available(Point::new(size.width * x, size.height * y)),
-                    &mut renderer,
-                    &mut clipboard::Null,
-                    &mut messages,
-                );
-                let hit = messages.iter().find_map(|m| match m {
-                    Message::ListDropTarget(target) => target.index_in(&app.screens),
-                    _ => None,
-                });
-                assert_eq!(hit, expected, "{direction:?} {x} {y}");
-            }
-        }
+    let size = Size::new(1080., 760.);
+    let mut app = list_app();
+    app.list_scroll_y = 120.;
+    app.layout_viewport = size;
+    assert!(app.window_groups().iter().all(|(index, _)| *index == 0));
+    let _ = app.update(Message::ListDragStart(7, 100., 40.));
+    let _ = app.update(Message::ListDragMove(7., 40.));
+    let panel = app.list_drag_panel.clone().unwrap();
+    for expected in [0, 1] {
+        let card = panel
+            .cards
+            .iter()
+            .find(|card| card.screen == expected)
+            .unwrap();
+        let point = card.rect.center();
+        let _ = app.update(Message::ListDragMove(point.x, point.y));
+        let mut view = UserInterface::build(
+            app.route_input(app.list_view()),
+            size,
+            Cache::default(),
+            &mut renderer,
+        );
+        let mut messages = Vec::new();
+        let _ = view.update(
+            &[
+                Event::Mouse(mouse::Event::CursorMoved { position: point }),
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            ],
+            mouse::Cursor::Available(point),
+            &mut renderer,
+            &mut clipboard::Null,
+            &mut messages,
+        );
+        let hit = messages.iter().find_map(|m| match m {
+            Message::ListDropTarget(target) => target.index_in(&app.screens),
+            _ => None,
+        });
+        assert_eq!(
+            hit,
+            Some(expected),
+            "card {expected} at {point:?}: {messages:?}"
+        );
     }
+    let _ = app.update(Message::ListDragStart(7, 100., 40.));
+    let _ = app.update(Message::ListDragMove(7., 40.));
+    let mut view = UserInterface::build(
+        app.route_input(app.list_view()),
+        size,
+        Cache::default(),
+        &mut renderer,
+    );
+    let mut messages = Vec::new();
+    let _ = view.update(
+        &[Event::Mouse(mouse::Event::ButtonReleased(
+            mouse::Button::Left,
+        ))],
+        mouse::Cursor::Available(Point::new(1060., 740.)),
+        &mut renderer,
+        &mut clipboard::Null,
+        &mut messages,
+    );
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|m| matches!(m, Message::ListDropTarget(_)))
+            .count(),
+        0
+    );
 }
 
 fn layout() -> App {

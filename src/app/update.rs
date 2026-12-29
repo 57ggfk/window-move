@@ -206,6 +206,7 @@ impl App {
             }
             Message::ViewChanged(event) => {
                 drop(self.drag_end());
+                self.list_drag_end();
                 self.menu.cancel();
                 self.template_menu.cancel();
                 if self.view.group.update(event).is_some() {
@@ -306,6 +307,7 @@ impl App {
                 }
             }
             Message::LayoutResized(size) => {
+                self.list_drag_end();
                 self.menu.cancel();
                 self.layout_viewport = size;
                 self.layout_scroll = 0;
@@ -313,6 +315,7 @@ impl App {
             }
             Message::DisplayScale(scale) => {
                 self.display_scale = scale;
+                self.list_drag_end();
                 if self.view.mode() == ViewMode::Layout
                     || self.thumb == super::ThumbnailMode::Compact
                 {
@@ -409,6 +412,7 @@ impl App {
             }
             Message::DesktopScreensChanged(screens) => {
                 if self.screens != screens {
+                    self.list_drag_end();
                     self.menu.cancel();
                     self.offscreen_panel = false;
                     self.last_move = None;

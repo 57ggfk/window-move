@@ -5,6 +5,9 @@ mod drag;
 mod hotkeys;
 mod input;
 mod list;
+mod list_drag;
+#[cfg(test)]
+mod list_drag_tests;
 mod menu;
 mod multi_select;
 mod preview;
@@ -174,6 +177,7 @@ struct App {
     multi_select: multi_select::BatchState,
     control_pressed: bool,
     drag: Option<Drag>,
+    list_drag_panel: Option<list_drag::Panel>,
     last_click: Option<drag::CardClick>,
     last_move: Option<UndoBatch>,
     thumb: ThumbnailMode,
