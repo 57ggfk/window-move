@@ -212,7 +212,7 @@ impl App {
             if close {
                 entries.push(separator());
             }
-            entries.push(item(MenuItem::Command(command), label).destructive(close));
+            entries.push(item(MenuItem::Command(command), self.tr(label)).destructive(close));
         }
         entries
     }
@@ -264,7 +264,7 @@ impl App {
                     self.menu.cancel();
                     if self.selected_window().map(WindowInfo::target) != Some(target) {
                         self.selected = None;
-                        self.status = "目标窗口已失效，请刷新后重新选择".into();
+                        self.status = self.tr("target_stale").into();
                     }
                     return Task::none();
                 }

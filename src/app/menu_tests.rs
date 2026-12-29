@@ -106,11 +106,13 @@ fn sample() -> App {
             topmost: false,
         })
         .collect();
-    App {
+    let mut app = App {
         screens,
         windows,
         ..App::default()
-    }
+    };
+    app.apply_choices(LanguageMode::SimplifiedChinese, ThemeMode::System);
+    app
 }
 
 // Route events through the overlay first, as iced does on the desktop.
@@ -450,7 +452,10 @@ fn screen_submenu_tracks_snapshot_and_keyboard_cancel_rejects_late_choices() {
             }
         }
         for (label, command) in ACTIONS {
-            assert_eq!(menu.item(MenuItem::Command(command)).unwrap().label, label);
+            assert_eq!(
+                menu.item(MenuItem::Command(command)).unwrap().label,
+                app.tr(label)
+            );
         }
         if count > 0 {
             key(&mut app, Named::ArrowDown);
@@ -598,6 +603,7 @@ fn desktop_list<const N: usize>() -> (App, [usize; N]) {
         screens: enumerate_screens().unwrap(),
         ..App::default()
     };
+    app.apply_choices(LanguageMode::SimplifiedChinese, ThemeMode::System);
     let handles = std::array::from_fn(|index| {
         let class: Vec<_> = "STATIC\0".encode_utf16().collect();
         let title: Vec<_> = format!("MenuFixture{index}\0").encode_utf16().collect();

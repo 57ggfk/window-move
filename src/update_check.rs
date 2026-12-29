@@ -12,6 +12,8 @@ pub enum UpdateOutcome {
     Available { latest: String, current: String },
     UpToDate { version: String },
     NoRelease,
+    InvalidTag(String),
+    WindowsError(i32),
     Failed(String),
 }
 
@@ -53,11 +55,14 @@ pub fn parse_tag_name(body: &str) -> Option<&str> {
 
 pub fn evaluate(current: &str, fetched: io::Result<Option<String>>) -> UpdateOutcome {
     match fetched {
-        Err(error) => UpdateOutcome::Failed(error.to_string()),
+        Err(error) => error.raw_os_error().map_or_else(
+            || UpdateOutcome::Failed(error.to_string()),
+            UpdateOutcome::WindowsError,
+        ),
         Ok(None) => UpdateOutcome::NoRelease,
         Ok(Some(tag)) => {
             let Some(ordering) = compare_versions(current, &tag) else {
-                return UpdateOutcome::Failed(format!("invalid version tag: {tag}"));
+                return UpdateOutcome::InvalidTag(tag);
             };
             if ordering == Ordering::Less {
                 UpdateOutcome::Available {
@@ -166,10 +171,7 @@ mod tests {
         let failed = evaluate("0.1.0", Err(io::Error::other("offline")));
         assert_eq!(failed, UpdateOutcome::Failed("offline".into()));
         let invalid = evaluate("0.1.0", Ok(Some("latest".into())));
-        assert_eq!(
-            invalid,
-            UpdateOutcome::Failed("invalid version tag: latest".into())
-        );
+        assert_eq!(invalid, UpdateOutcome::InvalidTag("latest".into()));
     }
 
     #[test]

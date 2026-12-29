@@ -1,6 +1,7 @@
-use super::commands::{action_label, Command, ACTIONS};
+use super::commands::{Command, ACTIONS};
 use super::{shortcuts, App, Message, ThumbnailMode, ViewMode};
 use crate::layout::LayoutDirection;
+use crate::settings::LanguageMode;
 use crate::templates::LayoutTemplate;
 use iced::widget::{column, container, row, scrollable, text, Column};
 use iced::{Alignment, Element, Length};
@@ -45,6 +46,18 @@ pub(super) fn tools(language: crate::i18n::Language) -> toolbar::State<Tool> {
     ])
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct LanguageChoice {
+    mode: LanguageMode,
+    label: &'static str,
+}
+
+impl std::fmt::Display for LanguageChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label)
+    }
+}
+
 fn action<'a>(
     label: impl text::IntoFragment<'a>,
 ) -> iced_cube::primitives::button::Button<'a, Message> {
@@ -62,8 +75,10 @@ fn side_scroll(content: Column<'_, Message>) -> Element<'_, Message> {
                 .padding(iced::Padding::ZERO.right(14))
                 .width(Length::Fill),
         )
+        .id(shortcuts::SIDEBAR)
         .height(Length::Fill),
     )
+    .id("side-panel")
     .padding(8)
     .width(220)
     .height(Length::Fill)
@@ -86,8 +101,21 @@ impl App {
         let content: Element<'_, Message> = row![main, side].spacing(8).width(Length::Fill).into();
         let status = if !self.status.is_empty() {
             text(&self.status)
-        } else if self.hotkey_errors.iter().any(|error| !error.is_empty()) {
-            text(self.hotkey_errors.join(" ").trim().to_owned())
+        } else if self.hotkey_errors.iter().any(Option::is_some) {
+            let warnings = ["toggle_hotkey", "foreground_hotkey"]
+                .iter()
+                .zip(&self.hotkey_errors)
+                .filter_map(|(key, failure)| {
+                    let (binding, error) = failure.as_ref()?;
+                    Some(format!(
+                        "{} {binding} · {} ({})",
+                        self.tr(key),
+                        self.tr("hotkey_unavailable"),
+                        crate::i18n::errors::describe(self.language, error)
+                    ))
+                })
+                .collect::<Vec<_>>();
+            text(warnings.join(" "))
         } else {
             text(
                 self.tr("screen_status")
@@ -202,7 +230,7 @@ impl App {
                 Variant::Outline
             };
             menu = menu.push(
-                action(action_label(label))
+                action(self.tr(label))
                     .variant(variant)
                     .on_press(Message::Run(target, command)),
             );
@@ -339,40 +367,66 @@ impl App {
             .into()
     }
 
+    pub(super) fn language_label(&self, mode: LanguageMode) -> &'static str {
+        match mode {
+            LanguageMode::System => self.tr("system_default"),
+            LanguageMode::SimplifiedChinese => "简体中文",
+            LanguageMode::TraditionalChinese => "繁體中文",
+            LanguageMode::English => "English",
+        }
+    }
+
+    fn appearance_settings(&self) -> Element<'_, Message> {
+        let choice = |mode| LanguageChoice {
+            mode,
+            label: self.language_label(mode),
+        };
+        let options = [
+            LanguageMode::System,
+            LanguageMode::SimplifiedChinese,
+            LanguageMode::TraditionalChinese,
+            LanguageMode::English,
+        ]
+        .map(choice);
+        let language = iced_cube::select(options.to_vec(), Some(choice(self.language_mode)))
+            .width(Length::Fill)
+            .on_select(|item| Message::LanguageSelected(item.mode));
+        let theme = toggle_group(&self.view.themes)
+            .variant(toggle_group::Variant::Outline)
+            .size(iced_cube::primitives::toggle::Size::Sm)
+            .on_event(Message::ThemeChanged);
+        column![
+            text(self.tr("language")).size(14),
+            language,
+            text(self.tr("theme")).size(14),
+            theme,
+        ]
+        .spacing(4)
+        .into()
+    }
+
     fn settings_panel(&self) -> Element<'_, Message> {
-        let binding = input("如 ctrl+alt+space 或 off", &self.hotkey_setting)
+        let binding = input(self.tr("toggle_hint"), &self.hotkey_setting)
             .id("toggle-binding")
             .on_input(Message::HotKeyInput)
             .on_submit(Message::SaveHotKey)
             .shortcuts(
                 Shortcuts::none().with(iced_cube::primitives::input::Shortcut::EscapeUnfocus),
             );
-        let foreground = input("如 ctrl+alt+m 或 off", &self.foreground_hotkey_setting)
+        let foreground = input(self.tr("foreground_hint"), &self.foreground_hotkey_setting)
             .id("foreground-binding")
             .on_input(Message::ForegroundHotKeyInput)
             .on_submit(Message::SaveForegroundHotKey)
             .shortcuts(
                 Shortcuts::none().with(iced_cube::primitives::input::Shortcut::EscapeUnfocus),
             );
-        let exclusion = input("program:notepad.exe; title:secret", &self.exclusion_input)
+        let exclusion = input("program:editor.exe", &self.exclusion_input)
             .id("exclusion-rules")
             .on_input(Message::ExclusionInput)
             .on_submit(Message::SaveExclusionRules)
             .shortcuts(
                 Shortcuts::none().with(iced_cube::primitives::input::Shortcut::EscapeUnfocus),
             );
-        use crate::settings::{LanguageMode, ThemeMode};
-        let (language, next_language) = match self.language_mode {
-            LanguageMode::System => (self.tr("system_default"), LanguageMode::SimplifiedChinese),
-            LanguageMode::SimplifiedChinese => ("简体中文", LanguageMode::TraditionalChinese),
-            LanguageMode::TraditionalChinese => ("繁體中文", LanguageMode::English),
-            LanguageMode::English => ("English", LanguageMode::System),
-        };
-        let (theme, next_theme) = match self.theme_mode {
-            ThemeMode::System => (self.tr("system_default"), ThemeMode::Light),
-            ThemeMode::Light => (self.tr("light_theme"), ThemeMode::Dark),
-            ThemeMode::Dark => (self.tr("dark_theme"), ThemeMode::System),
-        };
         let header = row![
             text(self.tr("settings_center"))
                 .size(15)
@@ -384,6 +438,8 @@ impl App {
         ]
         .align_y(Alignment::Center);
         let settings = column![
+            self.appearance_settings(),
+            iced_cube::separator(),
             text(self.tr("toggle_hotkey")),
             binding,
             action(self.tr("save_hotkey")).on_press(Message::SaveHotKey),
@@ -419,10 +475,6 @@ impl App {
             action(self.thumbnail_tool().0)
                 .on_press(Message::ThumbnailModeSelected(self.thumbnail_tool().1)),
             action(self.direction_tool().0).on_press(Message::Direction(self.direction_tool().1)),
-            action(self.tr("language").replace("{value}", language))
-                .on_press(Message::LanguageSelected(next_language)),
-            action(self.tr("theme").replace("{value}", theme))
-                .on_press(Message::ThemeModeSelected(next_theme)),
             iced_cube::separator(),
             action(self.tr("restore_defaults"))
                 .variant(Variant::Destructive)
@@ -446,8 +498,8 @@ impl App {
 
     fn direction_tool(&self) -> (&'static str, LayoutDirection) {
         match self.direction {
-            LayoutDirection::Auto => ("自动", LayoutDirection::Portrait),
-            LayoutDirection::Portrait => ("竖向", LayoutDirection::Auto),
+            LayoutDirection::Auto => (self.tr("direction_auto"), LayoutDirection::Portrait),
+            LayoutDirection::Portrait => (self.tr("direction_portrait"), LayoutDirection::Auto),
         }
     }
 

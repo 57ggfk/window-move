@@ -1,5 +1,5 @@
 use super::{App, ViewMode};
-use crate::model::{WindowInfo, WindowState};
+use crate::model::WindowInfo;
 use crate::templates::LayoutTemplate;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -7,6 +7,7 @@ pub(crate) enum A11yRole {
     Pane,
     Tab,
     RadioButton,
+    ComboBox,
     Edit,
     Group,
     ListItem,
@@ -88,6 +89,7 @@ impl A11yTree {
             focusable: matches!(
                 role,
                 A11yRole::Edit
+                    | A11yRole::ComboBox
                     | A11yRole::ListItem
                     | A11yRole::Button
                     | A11yRole::CheckBox
@@ -165,15 +167,19 @@ impl App {
             let group = tree.push(
                 Some(window_list),
                 screen_id,
-                crate::i18n::tr(language, "a11y_screen_group")
-                    .replace("{index}", &(screen_index + 1).to_string()),
+                self.screen_label(screen_index),
                 A11yRole::Group,
             );
             for win in filtered.iter().filter(|win| win.screen == screen_index) {
                 let index = tree.push(
                     Some(group),
                     format!("window-move:window:{}", win.hwnd),
-                    window_item_name(language, win),
+                    [
+                        win.title.as_str(),
+                        win.program.as_str(),
+                        &self.window_meta(win),
+                    ]
+                    .join(self.tr("a11y_separator")),
                     A11yRole::ListItem,
                 );
                 tree.nodes[index].selected = self.selected == Some(win.hwnd)
@@ -227,7 +233,39 @@ impl App {
             crate::i18n::tr(language, "a11y_side_panel"),
             A11yRole::Group,
         );
-        if self.settings.is_none() && !self.offscreen_panel && self.template_target().is_some() {
+        if self.settings.is_some() {
+            tree.nodes[side_panel].name = self.tr("settings_center").into();
+            tree.push(
+                Some(side_panel),
+                "window-move:settings:language",
+                format!(
+                    "{} · {}",
+                    self.tr("language"),
+                    self.language_label(self.language_mode)
+                ),
+                A11yRole::ComboBox,
+            );
+            let themes = tree.push(
+                Some(side_panel),
+                "window-move:settings:theme",
+                self.tr("theme"),
+                A11yRole::Group,
+            );
+            for item in self.view.themes.items() {
+                let id = item.id.storage();
+                let index = tree.push(
+                    Some(themes),
+                    format!("window-move:settings:theme:{id}"),
+                    &item.label,
+                    A11yRole::RadioButton,
+                );
+                tree.nodes[index].selected = item.id == self.view.theme();
+            }
+        } else if self.offscreen_panel {
+            tree.nodes[side_panel].name = self.tr("offscreen_title").into();
+        } else if self.is_batch_selection() {
+            tree.nodes[side_panel].name = self.tr("batch_title").into();
+        } else if self.template_target().is_some() {
             for (index, _screen) in self.screens.iter().enumerate() {
                 tree.push(
                     Some(side_panel),
@@ -254,6 +292,14 @@ impl App {
                 crate::i18n::tr(language, "move_to_cursor"),
                 A11yRole::Button,
             );
+            for (key, _) in super::commands::ACTIONS {
+                tree.push(
+                    Some(side_panel),
+                    format!("window-move:action:{key}"),
+                    self.tr(key),
+                    A11yRole::Button,
+                );
+            }
         }
 
         if self.menu.state.is_open() || self.template_menu.state.is_open() {
@@ -269,26 +315,11 @@ impl App {
     }
 }
 
-fn window_item_name(language: crate::i18n::Language, win: &WindowInfo) -> String {
-    crate::i18n::tr(language, "a11y_window_item")
-        .replace("{title}", &win.title)
-        .replace("{program}", &win.program)
-        .replace("{state}", state_name(language, win.state))
-}
-
-fn state_name(language: crate::i18n::Language, state: WindowState) -> &'static str {
-    match state {
-        WindowState::Normal => crate::i18n::tr(language, "a11y_state_normal"),
-        WindowState::Minimized => crate::i18n::tr(language, "a11y_state_minimized"),
-        WindowState::Maximized => crate::i18n::tr(language, "a11y_state_maximized"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::i18n::Language;
-    use crate::model::{Rect, Screen};
+    use crate::model::{Rect, Screen, WindowState};
     use iced::Size;
 
     fn screen(monitor: usize, primary: bool) -> Screen {
