@@ -134,6 +134,12 @@ fn window_action(args: &[String]) {
 }
 
 fn thumbs() {
+    let settings = crate::settings::load();
+    if settings.privacy_mode == crate::settings::PrivacyMode::Hidden {
+        println!("Preview capture disabled");
+        return;
+    }
+    let rules = crate::exclusion::parse_rules(&settings.exclude_rules.join(";"));
     let screens = match enumerate_screens() {
         Ok(screens) => screens,
         Err(error) => {
@@ -141,10 +147,16 @@ fn thumbs() {
             std::process::exit(1);
         }
     };
-    let windows = enumerate_windows(0, &screens);
+    let windows = win32::enumerate_windows_excluding(0, &screens, &rules);
     println!("windows: {}", windows.len());
     for w in windows {
-        match win32::capture_window(w.hwnd, LIST_PREVIEW_WIDTH) {
+        match win32::capture_window(
+            &w,
+            &rules,
+            settings.privacy_mode,
+            LIST_PREVIEW_WIDTH,
+            || true,
+        ) {
             Some((cw, ch, pixels)) => {
                 println!(
                     "{:#x}\t{}\t{}\t{}x{}\tcapture {}x{} nonblack {}/{}",
