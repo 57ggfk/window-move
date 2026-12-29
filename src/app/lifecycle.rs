@@ -21,6 +21,7 @@ impl App {
         self.manager_hwnd = hwnd;
         let pending = self.manager_state == ManagerState::ClosePending;
         self.manager_state = ManagerState::Visible;
+        crate::win32::observe_manager_close(hwnd);
         if pending {
             return self.close_manager();
         }
@@ -38,13 +39,23 @@ impl App {
         if self.close_action == CloseAction::Exit
             || self.manager_hwnd == 0
             || !crate::win32::tray::ensure_icon()
-            || !crate::win32::set_manager_visible(self.manager_hwnd, false)
         {
+            return iced::exit();
+        }
+        // Re-check visibility after hiding: a tray failure must never leave the
+        // manager invisible with no way to recall it.
+        if !crate::win32::set_manager_visible(self.manager_hwnd, false) {
             return iced::exit();
         }
         self.suspend_manager();
         self.tray_unavailable = false;
-        if !self.tray_hint_shown && crate::win32::tray::show_hint(self.tr("tray_hint")) {
+        if !self.tray_hint_shown && !crate::win32::tray::show_hint(self.tr("tray_hint")) {
+            self.tray_unavailable = true;
+            let _ = crate::win32::set_manager_visible(self.manager_hwnd, true);
+            self.manager_state = ManagerState::Visible;
+            return iced::exit();
+        }
+        if !self.tray_hint_shown {
             self.tray_hint_shown = true;
             let mut current = settings::load();
             current.tray_hint_shown = true;

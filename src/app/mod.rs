@@ -93,6 +93,7 @@ enum Message {
     ListDropTarget(crate::model::ScreenTarget),
     GlobalHotKey(HotKeyEvent),
     CloseRequested,
+    ManagerCloseRequested,
     ManagerReady(usize),
     SystemThemeChanged(SystemThemeMessage),
     ThemeModeSelected(crate::settings::ThemeMode),
@@ -338,8 +339,11 @@ impl App {
             }
             _ => None,
         });
+        let close_request =
+            crate::win32::close_request_subscription().map(|_| Message::ManagerCloseRequested);
         iced::Subscription::batch([
             display,
+            close_request,
             if self.manager_hwnd == 0 {
                 iced::Subscription::none()
             } else {

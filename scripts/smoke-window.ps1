@@ -81,6 +81,9 @@ function Test-SmokeTrayClose([Diagnostics.Process]$Process, [IntPtr]$Handle) {
   $tray = [SmokeWindow]::FindWindowW('WindowMoveTray', $null)
   $owner = 0
   foreach ($command in 1, 3) { # Tray menu Open, then Exit
+    if ($command -eq 3 -and ![SmokeWindow]::Matches($Handle, $Process.Id, $managerTitle)) {
+      $Handle = Wait-SmokeWindowFor $Process $managerTitle 4
+    }
     Close-SmokeWindow $Process $Handle $managerTitle
     $deadline = [datetime]::UtcNow.AddSeconds(4)
     while ([SmokeWindow]::IsWindowVisible($Handle) -and [datetime]::UtcNow -lt $deadline) {

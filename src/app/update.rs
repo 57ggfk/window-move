@@ -16,6 +16,7 @@ impl App {
                     | Message::SystemThemeChanged(_)
                     | Message::UpdateChecked(_)
                     | Message::DisplayScale(_)
+                    | Message::ManagerCloseRequested
             )
         {
             return Task::none();
@@ -106,7 +107,9 @@ impl App {
             Message::ListDragEnd => self.list_drag_end(),
             Message::ListDropTarget(screen) => return self.list_drop_target(screen),
             Message::GlobalHotKey(event) => return self.global_hotkey(event),
-            Message::CloseRequested => return self.close_manager(),
+            Message::CloseRequested | Message::ManagerCloseRequested => {
+                return self.close_manager()
+            }
             Message::ManagerReady(hwnd) => return self.manager_ready(hwnd),
             Message::SystemThemeChanged(SystemThemeMessage::Changed) => {
                 if self.theme_mode == crate::settings::ThemeMode::System {

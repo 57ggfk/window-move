@@ -113,6 +113,16 @@ extern "system" {
     ) -> HWND;
     pub(super) fn DestroyWindow(hwnd: HWND) -> i32;
     pub(super) fn DefWindowProcW(hwnd: HWND, message: u32, wparam: usize, lparam: isize) -> isize;
+    pub(super) fn SetWindowSubclass(
+        hwnd: usize,
+        callback: Option<
+            unsafe extern "system" fn(usize, u32, usize, isize, usize, usize) -> isize,
+        >,
+        id: usize,
+        reference: usize,
+    ) -> i32;
+    pub(super) fn DefSubclassProc(hwnd: usize, message: u32, wparam: usize, lparam: isize)
+        -> isize;
     pub(super) fn RegisterHotKey(hwnd: HWND, id: i32, modifiers: u32, vk: u32) -> i32;
     pub(super) fn UnregisterHotKey(hwnd: HWND, id: i32) -> i32;
     pub(super) fn GetWindowLongPtrW(hwnd: HWND, index: i32) -> isize;

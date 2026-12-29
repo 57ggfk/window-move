@@ -122,6 +122,27 @@ fn hiding_manager_stops_observation_and_discards_pending_and_late_captures() {
 }
 
 #[test]
+fn native_close_request_hides_or_exits_using_the_close_policy() {
+    let assert_exit = |task| {
+        let stream = iced_runtime::task::into_stream(task).unwrap();
+        let mut actions = iced::futures::executor::block_on_stream(stream);
+        assert!(matches!(actions.next(), Some(iced_runtime::Action::Exit)));
+        assert!(actions.next().is_none());
+    };
+    let mut app = App::default();
+    app.manager_state = lifecycle::ManagerState::Visible;
+    app.close_action = crate::settings::CloseAction::Exit;
+    app.manager_hwnd = 123;
+    assert_exit(app.update(Message::ManagerCloseRequested));
+
+    let mut app = App::default();
+    app.manager_state = lifecycle::ManagerState::Visible;
+    app.close_action = crate::settings::CloseAction::Tray;
+    app.manager_hwnd = 0;
+    assert_exit(app.update(Message::ManagerCloseRequested));
+}
+
+#[test]
 fn list_drag_threshold_scroll_and_cancel_never_move_or_open_menus() {
     let mut app = list_app();
     let _ = app.update(Message::ListDragStart(7, 100.0, 40.0));
