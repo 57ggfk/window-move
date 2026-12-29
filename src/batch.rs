@@ -4,6 +4,9 @@
 use crate::model::{Rect, Screen, WindowInfo, WindowPlacement, WindowState, WindowTarget};
 use std::collections::BTreeSet;
 
+pub mod range;
+pub use range::RangeSelection;
+
 pub const MAX_BATCH_WINDOWS: usize = 12;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +34,13 @@ impl MultiSelect {
                 }
             }
         }
+    }
+
+    pub fn set_range(&mut self, range: &[usize], additive: bool) {
+        if !additive {
+            self.handles.clear();
+        }
+        self.handles.extend(range.iter().copied());
     }
 
     pub fn retains_existing(&mut self, windows: &[WindowInfo]) {

@@ -1,7 +1,7 @@
-use super::{App, Message};
+use super::{shortcuts, App, Message};
 use crate::batch::{
     plan_batch_moves, plan_batch_templates, BatchFailure, BatchPlanError, BatchPlanResult,
-    BatchSelection, LayoutSnapshot, MultiSelect, PlannedWindow, RestoreItem,
+    LayoutSnapshot, MultiSelect, PlannedWindow, RangeSelection, RestoreItem,
 };
 use crate::templates::LayoutTemplate;
 use crate::win32::BatchMove;
@@ -10,6 +10,7 @@ use crate::win32::BatchMove;
 #[derive(Clone, Debug, Default)]
 pub(super) struct BatchState {
     pub(super) selected: MultiSelect,
+    pub(super) range: RangeSelection,
     /// Saved for this process only; never written to disk.
     pub(super) layout_snapshot: Option<LayoutSnapshot>,
     /// A preview blocks further selection changes until it is confirmed or cancelled.
@@ -50,19 +51,121 @@ impl App {
         self.multi_select.selected.count() > 1
     }
 
+    fn visible_rows(&self) -> Vec<usize> {
+        self.window_groups()
+            .into_iter()
+            .flat_map(|(_, windows)| windows)
+            .map(|win| win.hwnd)
+            .collect()
+    }
+
+    fn sync_range_from_selection(&mut self) {
+        self.multi_select.range.selected = self.multi_select.selected.clone();
+    }
+
+    pub(super) fn range_anchor(&self) -> Option<usize> {
+        self.multi_select.range.valid_anchor(&self.visible_rows())
+    }
+
+    pub(super) fn select_with_modifiers(
+        &mut self,
+        hwnd: usize,
+        shift: bool,
+        control: bool,
+    ) -> iced::Task<Message> {
+        self.menu.cancel();
+        self.template_menu.cancel();
+        self.multi_select.preview = None;
+        let rows = self.visible_rows();
+        if !rows.contains(&hwnd) {
+            return iced::Task::none();
+        }
+        self.sync_range_from_selection();
+        if !shift {
+            self.multi_select.range.reset(hwnd, control);
+            self.multi_select.selected = self.multi_select.range.selected.clone();
+            self.selected = if self.multi_select.selected.is_selected(hwnd) {
+                Some(hwnd)
+            } else {
+                self.multi_select.selected.handles().next()
+            };
+            self.status.clear();
+            return iced::Task::none();
+        }
+        let anchor = self
+            .range_anchor()
+            .or_else(|| self.selected.filter(|handle| rows.contains(handle)))
+            .or_else(|| {
+                rows.iter()
+                    .copied()
+                    .find(|handle| self.multi_select.selected.is_selected(*handle))
+            })
+            .unwrap_or(hwnd);
+        self.multi_select
+            .range
+            .set_range(&rows, anchor, hwnd, control);
+        self.multi_select.selected = self.multi_select.range.selected.clone();
+        self.selected = Some(hwnd);
+        self.status.clear();
+        iced::Task::none()
+    }
+
+    pub(super) fn extend_selection(&mut self, down: bool, additive: bool) -> iced::Task<Message> {
+        let rows = self.visible_rows();
+        if rows.is_empty() {
+            return iced::Task::none();
+        }
+        self.menu.cancel();
+        self.template_menu.cancel();
+        self.multi_select.preview = None;
+        self.sync_range_from_selection();
+        self.multi_select.range.drop_stale(&self.windows);
+        self.multi_select.selected = self.multi_select.range.selected.clone();
+        let prior_anchor = self.range_anchor();
+        let fallback_anchor = self
+            .selected
+            .filter(|handle| rows.contains(handle))
+            .or_else(|| {
+                rows.iter()
+                    .copied()
+                    .find(|handle| self.multi_select.selected.is_selected(*handle))
+            })
+            .or_else(|| {
+                self.multi_select
+                    .range
+                    .endpoint
+                    .filter(|handle| rows.contains(handle))
+            });
+        let target = if let Some(anchor) = prior_anchor.or(fallback_anchor) {
+            if prior_anchor.is_none() {
+                self.multi_select.range.anchor = Some(anchor);
+                self.multi_select.range.endpoint = Some(anchor);
+            }
+            let Some(target) = self.multi_select.range.extend(&rows, down, additive) else {
+                return iced::Task::none();
+            };
+            target
+        } else {
+            let fallback = if down { rows[0] } else { rows[rows.len() - 1] };
+            self.multi_select.range.reset(fallback, false);
+            self.multi_select.selected = self.multi_select.range.selected.clone();
+            self.selected = Some(fallback);
+            self.status.clear();
+            return shortcuts::Reveal::new(fallback).into_task();
+        };
+        self.multi_select.selected = self.multi_select.range.selected.clone();
+        self.selected = Some(target);
+        self.status.clear();
+        shortcuts::Reveal::new(target).into_task()
+    }
     /// A plain click selects one window; Ctrl+click toggles one window.
     /// A pending preview is cancelled by either kind of click.
     pub(super) fn select_window(&mut self, hwnd: usize, extended: bool) {
         self.template_menu.cancel();
         self.multi_select.preview = None;
-        self.multi_select.selected.apply(
-            hwnd,
-            if extended {
-                BatchSelection::Toggle
-            } else {
-                BatchSelection::Single
-            },
-        );
+        self.sync_range_from_selection();
+        self.multi_select.range.reset(hwnd, extended);
+        self.multi_select.selected = self.multi_select.range.selected.clone();
         self.selected = if self.multi_select.selected.is_selected(hwnd) {
             Some(hwnd)
         } else {
@@ -73,7 +176,8 @@ impl App {
 
     /// Drop handles whose windows disappeared; keep the rest across refreshes.
     pub(super) fn refresh_multi_select(&mut self) {
-        self.multi_select.selected.retains_existing(&self.windows);
+        self.multi_select.range.drop_stale(&self.windows);
+        self.multi_select.selected = self.multi_select.range.selected.clone();
         if self.multi_select.selected.is_empty() {
             self.multi_select.preview = None;
         }
@@ -272,6 +376,30 @@ impl App {
                 self.status = self.failure("batch_cancelled", &error);
                 iced::Task::none()
             }
+        }
+    }
+
+    pub(super) fn on_query_changed(&mut self) {
+        let rows = self.visible_rows();
+        let anchor_visible = self
+            .multi_select
+            .range
+            .anchor
+            .is_some_and(|anchor| rows.contains(&anchor));
+        let endpoint_visible = self
+            .multi_select
+            .range
+            .endpoint
+            .is_some_and(|endpoint| rows.contains(&endpoint));
+        if !anchor_visible {
+            self.multi_select.range.anchor = None;
+        }
+        if !endpoint_visible {
+            self.multi_select.range.endpoint = None;
+        }
+        if !anchor_visible || !endpoint_visible {
+            self.multi_select.range.additive = false;
+            self.multi_select.range.base = MultiSelect::default();
         }
     }
 }

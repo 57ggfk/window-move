@@ -17,6 +17,13 @@ use iced_cube::{context_menu, dropdown_menu};
 
 impl App {
     pub(super) fn route_input<'a>(&'a self, content: Element<'a, Message>) -> Element<'a, Message> {
+        let mut last_modifiers = keyboard::Modifiers::empty();
+        if self.control_pressed {
+            last_modifiers |= keyboard::Modifiers::CTRL;
+        }
+        if self.shift_pressed {
+            last_modifiers |= keyboard::Modifiers::SHIFT;
+        }
         Element::new(InputLayer {
             content,
             app: self,
@@ -24,6 +31,7 @@ impl App {
             list_drag: self.drag.as_ref().is_some_and(|drag| drag.list),
             composing: self.composing,
             menu_invalidated: false,
+            last_modifiers,
         })
     }
 }
@@ -37,6 +45,7 @@ struct InputLayer<'a> {
     list_drag: bool,
     composing: bool,
     menu_invalidated: bool,
+    last_modifiers: keyboard::Modifiers,
 }
 
 #[derive(Default)]
@@ -198,7 +207,9 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
         // mouse press in this same iced batch. A subscription would run later.
         match event {
             Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
+                self.last_modifiers = *modifiers;
                 shell.publish(Message::ControlPressed(modifiers.control()));
+                shell.publish(Message::ShiftPressed(modifiers.shift()));
             }
             Event::Window(iced::window::Event::Unfocused) => {
                 self.blurred = true;
@@ -238,6 +249,7 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
             ..
         }) = event
         {
+            self.last_modifiers = *modifiers;
             if self.menu_open() {
                 if !self.menu_invalidated && !self.blurred && !self.composing && !*repeat {
                     let press = iced_cube::keys::Event {
@@ -296,7 +308,15 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
                 if matches!(editor, EditorFocus::Settings) {
                     command = None;
                 } else if matches!(editor, EditorFocus::Search)
-                    && matches!(command, Some(Shortcut::Next | Shortcut::Previous))
+                    && matches!(
+                        command,
+                        Some(
+                            Shortcut::Next
+                                | Shortcut::Previous
+                                | Shortcut::ExtendNext
+                                | Shortcut::ExtendPrevious
+                        )
+                    )
                     && self.can_focus_results()
                 {
                     self.operate(tree, layout, renderer, &mut focusable::unfocus());
@@ -324,8 +344,13 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
                 viewport,
             );
             let started = std::cell::Cell::new(false);
+            let shift = self.last_modifiers.shift();
+            let control = self.last_modifiers.control();
             shell.merge(child, |message| {
                 if let (Message::ListPress(hwnd), Some(point)) = (&message, cursor.position()) {
+                    if shift || control {
+                        return Message::ListRangeSelect(*hwnd, shift, control);
+                    }
                     started.set(true);
                     Message::ListDragStart(*hwnd, point.x, point.y)
                 } else {
