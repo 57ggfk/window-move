@@ -5,7 +5,7 @@ use iced::keyboard::{self, key::Named, Key, Modifiers};
 use iced::Event;
 use iced_runtime::{user_interface::Cache, Action, UserInterface};
 
-fn press(key: Key, modifiers: Modifiers, text: Option<&str>) -> Event {
+pub(super) fn press(key: Key, modifiers: Modifiers, text: Option<&str>) -> Event {
     Event::Keyboard(keyboard::Event::KeyPressed {
         modified_key: key.clone(),
         key,

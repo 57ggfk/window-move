@@ -46,6 +46,7 @@ impl App {
                 message,
                 Message::ViewChanged(_)
                     | Message::LanguageSelected(_)
+                    | Message::RestoreDefaults
                     | Message::Refresh
                     | Message::DesktopScreensChanged(_)
                     | Message::DesktopWindowListChanged
@@ -112,20 +113,27 @@ impl App {
             }
             Message::ManagerReady(hwnd) => return self.manager_ready(hwnd),
             Message::SystemThemeChanged(SystemThemeMessage::Changed) => {
-                if self.theme_mode == crate::settings::ThemeMode::System {
+                if self.view.theme() == crate::settings::ThemeMode::System {
                     self.system_dark = crate::win32::system_uses_dark();
                 }
             }
-            Message::ThemeModeSelected(mode) => {
+            Message::ThemeChanged(event) => {
                 self.menu.cancel();
-                self.theme_mode = mode;
-                let mut current = settings::load();
-                current.theme = mode;
-                if let Err(error) = settings::save(&current) {
-                    self.status = format!("主题设置保存失败: {error}");
-                } else {
-                    self.status = "主题设置已保存".into();
+                let mut themes = self.view.themes.clone();
+                if themes.update(event).is_none() {
+                    return Task::none();
                 }
+                let mut current = settings::load();
+                current.theme = themes.selected_one().expect("a theme is required");
+                if let Err(error) = settings::save(&current) {
+                    self.status = self.failure("save_failed", &error);
+                    return Task::none();
+                }
+                self.view.themes = themes;
+                if current.theme == crate::settings::ThemeMode::System {
+                    self.system_dark = crate::win32::system_uses_dark();
+                }
+                self.status = self.tr("theme_saved").into();
             }
             Message::HotKeyInput(value) => {
                 self.menu.cancel();
@@ -154,10 +162,12 @@ impl App {
                     })
                     .collect();
                 if let Err(error) = settings::save(&current) {
-                    self.status = format!("排除规则保存失败: {error}");
+                    self.status = self.failure("save_failed", &error);
                 } else {
                     let task = self.save_privacy_settings(&current);
-                    self.status = format!("已保存 {} 条排除规则", self.exclude_rules.len());
+                    self.status = self
+                        .tr("exclude_saved")
+                        .replace("{count}", &self.exclude_rules.len().to_string());
                     return task;
                 }
             }
@@ -167,10 +177,10 @@ impl App {
                 current.exclude_rules.clear();
                 current.privacy_mode = self.privacy_mode;
                 if let Err(error) = settings::save(&current) {
-                    self.status = format!("清空排除规则失败: {error}");
+                    self.status = self.failure("save_failed", &error);
                 } else {
                     let task = self.save_privacy_settings(&current);
-                    self.status = "已清空排除规则".into();
+                    self.status = self.tr("exclude_cleared").into();
                     return task;
                 }
             }
@@ -182,9 +192,7 @@ impl App {
                 let previews = self.capture_previews();
                 self.status = match settings::save(&current) {
                     Ok(()) => self.tr("privacy_saved").into(),
-                    Err(error) => self
-                        .tr("privacy_error")
-                        .replace("{error}", &error.to_string()),
+                    Err(error) => self.failure("privacy_error", &error),
                 };
                 return previews;
             }
@@ -232,32 +240,21 @@ impl App {
                     }
                 }
             }
-            Message::ThumbnailMode(mode) => {
+            Message::ThumbnailMode(mode) | Message::ThumbnailModeSelected(mode) => {
                 self.menu.cancel();
                 self.thumb = mode;
                 self.save_view_preferences();
-                return self.capture_previews();
-            }
-            Message::ThumbnailModeSelected(mode) => {
-                self.menu.cancel();
-                self.thumb = mode;
-                self.save_view_preferences();
-                self.status = "视图偏好已保存".into();
                 return self.capture_previews();
             }
             Message::LanguageSelected(mode) => {
                 self.menu.cancel();
-                self.language_mode = mode;
-                self.language =
-                    crate::i18n::Language::resolve(mode, crate::win32::user_default_ui_language());
-                self.view.tools = super::view::tools(self.language);
-                crate::win32::set_tray_language(self.language);
                 let mut current = settings::load();
                 current.language = mode;
                 if let Err(error) = settings::save(&current) {
-                    self.status = format!("语言设置保存失败: {error}");
+                    self.status = self.failure("save_failed", &error);
                 } else {
-                    self.status = "语言设置已保存".into();
+                    self.apply_choices(mode, self.view.theme());
+                    self.status = self.tr("language_saved").into();
                 }
             }
             Message::CloseActionSelected(action) => self.set_close_action(action),
@@ -265,9 +262,7 @@ impl App {
                 self.menu.cancel();
                 let enabled = self.startup_mode == crate::settings::StartupMode::Manual;
                 if let Err(error) = crate::win32::set_autostart_enabled(enabled) {
-                    self.status = self
-                        .tr("autostart_failed")
-                        .replace("{error}", &error.to_string());
+                    self.status = self.failure("autostart_failed", &error);
                     return Task::none();
                 }
                 self.startup_mode = if enabled {
@@ -278,9 +273,7 @@ impl App {
                 let mut current = settings::load();
                 current.startup = self.startup_mode;
                 if let Err(error) = settings::save(&current) {
-                    self.status = self
-                        .tr("autostart_save_failed")
-                        .replace("{error}", &error.to_string());
+                    self.status = self.failure("autostart_save_failed", &error);
                 } else {
                     self.status = self
                         .tr(if enabled {
@@ -310,26 +303,10 @@ impl App {
                             settings::save(&defaults)
                         })
                 {
-                    self.status = format!("恢复默认失败，请检查快捷键占用和设置权限: {error}");
+                    self.status = self.failure("reset_failed", &error);
                     return Task::none();
                 }
-                self.hotkey_errors = Default::default();
-                self.startup_mode = defaults.startup;
-                self.close_action = defaults.close_action;
-                self.hotkey_setting = defaults
-                    .toggle
-                    .map_or_else(|| "off".into(), |key| key.to_storage());
-                self.foreground_hotkey_setting = defaults
-                    .move_foreground
-                    .map_or_else(|| "off".into(), |key| key.to_storage());
-                self.theme_mode = defaults.theme;
-                self.system_dark = crate::win32::system_uses_dark();
-                self.thumb = super::ThumbnailMode::Large;
-                self.direction = defaults.direction;
-                self.privacy_mode = defaults.privacy_mode;
-                let task = self.save_privacy_settings(&defaults);
-                self.status = "已恢复默认设置".into();
-                return task;
+                return self.apply_defaults(&defaults);
             }
             Message::ListScrolled(y) => {
                 // iced also reports the initial viewport and changes in its size.
@@ -459,8 +436,10 @@ impl App {
                     self.offscreen_panel = false;
                     self.last_move = None;
                     self.cancel_batch();
-                    self.status = "屏幕配置已变化，已刷新".into();
                     self.refresh();
+                    if self.status.is_empty() {
+                        self.status = self.tr("screens_changed").into();
+                    }
                     return self.capture_previews();
                 }
             }
@@ -505,6 +484,28 @@ impl App {
         Task::none()
     }
 
+    pub(super) fn apply_defaults(&mut self, defaults: &Settings) -> Task<Message> {
+        self.hotkey_errors = Default::default();
+        self.startup_mode = defaults.startup;
+        self.close_action = defaults.close_action;
+        self.hotkey_setting = defaults
+            .toggle
+            .map_or_else(|| "off".into(), |key| key.to_storage());
+        self.foreground_hotkey_setting = defaults
+            .move_foreground
+            .map_or_else(|| "off".into(), |key| key.to_storage());
+        self.apply_choices(defaults.language, defaults.theme);
+        self.system_dark = crate::win32::system_uses_dark();
+        self.thumb = super::ThumbnailMode::Large;
+        self.direction = defaults.direction;
+        self.privacy_mode = defaults.privacy_mode;
+        let task = self.save_privacy_settings(defaults);
+        if self.status.is_empty() {
+            self.status = self.tr("reset_done").into();
+        }
+        task
+    }
+
     fn request_update_check(&mut self) -> Task<Message> {
         self.menu.cancel();
         if self.update_checking {
@@ -527,6 +528,13 @@ impl App {
                 self.tr("update_uptodate").replace("{version}", version)
             }
             UpdateOutcome::NoRelease => self.tr("update_no_release").into(),
+            UpdateOutcome::InvalidTag(tag) => {
+                let reason = self.tr("invalid_tag").replace("{tag}", tag);
+                self.tr("update_failed").replace("{error}", &reason)
+            }
+            UpdateOutcome::WindowsError(code) => {
+                self.failure("update_failed", &std::io::Error::from_raw_os_error(*code))
+            }
             UpdateOutcome::Failed(reason) => self.tr("update_failed").replace("{error}", reason),
         }
     }
@@ -563,7 +571,9 @@ impl App {
         };
         current.direction = self.direction;
         if let Err(error) = settings::save(&current) {
-            self.status = format!("视图偏好保存失败: {error}");
+            self.status = self.failure("save_failed", &error);
+        } else if self.settings.is_some() {
+            self.status = self.tr("preferences_saved").into();
         }
     }
 }

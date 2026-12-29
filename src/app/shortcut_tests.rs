@@ -115,7 +115,7 @@ fn composition_focus_and_hidden_selection_block_actions() {
     assert!(app.query.is_empty());
     let _ = app.handle_shortcut(Shortcut::Activate, true);
     assert!(app.selected.is_none());
-    assert!(app.status.contains("失效"));
+    assert_eq!(app.status, app.tr("target_stale"));
 }
 
 #[test]
@@ -370,6 +370,7 @@ fn desktop_enter_keeps_topmost_and_rejects_a_changed_owner() {
         fn GetForegroundWindow() -> usize;
     }
     let mut app = App {
+        language: Language::ZhCn,
         screens: enumerate_screens().unwrap(),
         ..App::default()
     };

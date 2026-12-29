@@ -62,10 +62,11 @@ fn desktop_find_select_move_template_undo_and_pin() {
     draw(&app, size, 1., "moved");
     let undone = click(&mut app, &mut cache, 1000., 736.);
     assert_eq!(win32::window_placement(hwnd), Some(before), "{undone:?}");
-    let open = click(&mut app, &mut cache, 632., 24.);
+    let templates = toolbar_point(&app, 4, 0.5);
+    let open = click(&mut app, &mut cache, templates.x, templates.y);
     assert!(app.template_menu.state.is_open(), "{open:?}");
     draw(&app, size, 1., "choose");
-    let applied = click(&mut app, &mut cache, 643., 97.);
+    let applied = click(&mut app, &mut cache, templates.x, 97.);
     let placed = win32::window_placement(hwnd).unwrap();
     let screen = app
         .screens
@@ -152,15 +153,34 @@ fn desktop_pin_on_captured_previews() {
     destroy_fixture(hwnd);
 }
 
+fn toolbar_point(app: &App, item: usize, fraction: f32) -> Point {
+    let renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.));
+    let mut element = app.view();
+    let mut tree = Tree::new(element.as_widget());
+    let root = element.as_widget_mut().layout(
+        &mut tree,
+        &renderer,
+        &Limits::new(Size::ZERO, Size::new(1080., 760.)),
+    );
+    let toolbar = &root.children()[0];
+    let rect = toolbar.children()[item].bounds();
+    Point::new(
+        toolbar.bounds().x + rect.x + rect.width * fraction,
+        toolbar.bounds().y + rect.center_y(),
+    )
+}
+
 #[test]
 fn toolbar_actions_do_not_jump_when_switching_panels() {
     let mut app = scenario();
     let mut cache = Cache::default();
-    let opened = click(&mut app, &mut cache, 798., 26.);
+    let settings = toolbar_point(&app, 5, 0.5);
+    let offscreen = toolbar_point(&app, 5, 0.16);
+    let opened = click(&mut app, &mut cache, settings.x, settings.y);
     assert!(app.settings.is_some(), "{opened:?}");
-    click(&mut app, &mut cache, 798., 26.);
+    click(&mut app, &mut cache, settings.x, settings.y);
     assert!(app.settings.is_none());
-    click(&mut app, &mut cache, 759., 26.);
+    click(&mut app, &mut cache, offscreen.x, offscreen.y);
     assert!(app.offscreen_panel);
 }
 
@@ -441,7 +461,9 @@ fn opening_settings_starts_at_the_top_after_scrolling_actions() {
         Point::new(922., 310.),
         &[wheel(-2500.)],
     );
-    click(&mut app, &mut cache, 798., 26.);
+    let settings = toolbar_point(&app, 5, 0.5);
+    click(&mut app, &mut cache, settings.x, settings.y);
+    assert!(app.settings.is_some());
     let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.));
     let mut ui = UserInterface::build(app.view(), Size::new(1080., 760.), cache, &mut renderer);
     let mut scroll = SideScroll::default();
@@ -504,6 +526,7 @@ fn narrow_batch_preview_keeps_confirmation_and_cancellation_visible() {
     for language in [Language::ZhCn, Language::ZhTw, Language::En] {
         let mut app = scenario();
         app.language = language;
+        app.view = ViewSelector::new(language, app.view.mode(), app.view.theme());
         app.select_window(11, false);
         app.select_window(22, true);
         app.preview_batch_template(LayoutTemplate::QuadrantBottomRight);
@@ -653,9 +676,12 @@ fn combined_focus_menu_and_ctrl_selection() {
     assert!(app.drag.is_none());
     draw(&app, size, 1., "combo-layout");
     app.settings = Some(view::Section::ForegroundHotKey);
-    app.hotkey_errors[0] = format!("Ctrl+Alt+Space · {}", app.tr("hotkey_unavailable"));
+    app.hotkey_errors[0] = Some((
+        "Ctrl+Alt+Space".into(),
+        std::io::Error::from_raw_os_error(1409),
+    ));
     draw(&app, size, 1., "combo-conflict");
-    app.hotkey_errors[0].clear();
+    app.hotkey_errors[0] = None;
     draw(&app, size, 1., "combo-conflict-cleared");
 }
 

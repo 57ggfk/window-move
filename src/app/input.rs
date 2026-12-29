@@ -5,10 +5,8 @@ use super::{
 use iced::advanced::{
     layout, mouse, overlay, renderer,
     widget::{
-        operation::{
-            focusable::{self, Focusable},
-            Outcome,
-        },
+        operation::focusable::{self, Focusable},
+        operation::Outcome,
         Id, Operation, Tree,
     },
     Clipboard, Layout, Overlay, Shell, Widget,
@@ -232,6 +230,7 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
             self.menu_invalidated = true;
         }
         let mut command = None;
+        let mut tab = None;
         if let Event::Keyboard(keyboard::Event::KeyPressed {
             key,
             modifiers,
@@ -263,24 +262,12 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
                 shell.capture_event();
                 return;
             }
-            if self.app.settings.is_some()
-                && matches!(key, keyboard::Key::Named(keyboard::key::Named::Tab))
-                && (*modifiers - keyboard::Modifiers::SHIFT).is_empty()
+            if matches!(key, keyboard::Key::Named(keyboard::key::Named::Tab))
+                && (modifiers.is_empty() || *modifiers == keyboard::Modifiers::SHIFT)
                 && !self.composing
+                && !self.menu_invalidated
             {
-                // Apply both iced focus passes before the next key in this batch.
-                let mut focus: Box<dyn Operation> = if modifiers.shift() {
-                    Box::new(focusable::focus_previous())
-                } else {
-                    Box::new(focusable::focus_next())
-                };
-                self.operate(tree, layout, renderer, &mut *focus);
-                if let Outcome::Chain(mut next) = focus.finish() {
-                    self.operate(tree, layout, renderer, &mut *next);
-                }
-                shell.request_redraw();
-                shell.capture_event();
-                return;
+                tab = Some(modifiers.shift());
             }
             if command == Some(Shortcut::Find) {
                 // Focus synchronously so the next character in this batch is
@@ -393,6 +380,29 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
                     .position()
                     .map_or(Message::ListDragEnd, Message::CardReleased),
             );
+        }
+        if let Some(backwards) = tab.filter(|_| !shell.is_event_captured()) {
+            // Let an open select close on Tab, then move focus synchronously
+            // so any following key in this batch reaches the new control.
+            let mut focus: Box<dyn Operation> = if backwards {
+                Box::new(focusable::focus_previous())
+            } else {
+                Box::new(focusable::focus_next())
+            };
+            self.operate(tree, layout, renderer, focus.as_mut());
+            if let Outcome::Chain(mut step) = focus.finish() {
+                self.operate(tree, layout, renderer, step.as_mut());
+            }
+            let mut reveal = iced::advanced::widget::operation::scope(
+                Id::new("side-panel"),
+                shortcuts::Reveal::sidebar_focus(),
+            );
+            self.operate(tree, layout, renderer, &mut reveal);
+            if let Outcome::Chain(mut scroll) = reveal.finish() {
+                self.operate(tree, layout, renderer, scroll.as_mut());
+            }
+            shell.capture_event();
+            shell.request_redraw();
         }
         if let Some(key) = command {
             if !shell.is_event_captured() || key == Shortcut::Escape {

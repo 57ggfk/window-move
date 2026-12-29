@@ -367,10 +367,14 @@ fn privacy_and_icon_choices_have_three_translations() {
             assert!(!label.is_empty() && label != en, "{key}");
         }
     }
-    for lang in [Language::ZhCn, Language::ZhTw, Language::En] {
+    for (mode, lang) in [
+        (LanguageMode::SimplifiedChinese, Language::ZhCn),
+        (LanguageMode::TraditionalChinese, Language::ZhTw),
+        (LanguageMode::English, Language::En),
+    ] {
         let mut app = scenario();
-        app.language = lang;
-        app.view.tools = view::tools(lang);
+        app.apply_choices(mode, ThemeMode::System);
+        assert_eq!(app.language, lang);
         app.thumb = ThumbnailMode::Compact;
         app.privacy_mode = PrivacyMode::Glass;
         app.settings = Some(view::Section::ForegroundHotKey);

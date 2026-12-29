@@ -7,6 +7,7 @@ use super::ffi::{
 };
 use super::screens::{cursor_position, enumerate_screens};
 use crate::global_hotkey::{HotKey, HotKeyEvent};
+use crate::i18n::errors;
 use crate::model::Rect;
 use std::ffi::c_void;
 use std::io;
@@ -237,7 +238,7 @@ impl Bindings {
         save: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<()> {
         if self.hwnd == 0 || unsafe { IsWindow(self.hwnd) } == 0 {
-            return Err(io::Error::other("全局快捷键窗口不可用"));
+            return Err(io::Error::other(errors::HOTKEY_WINDOW));
         }
         if toggle.is_some() && toggle == move_foreground {
             return Err(io::Error::from_raw_os_error(
@@ -308,19 +309,19 @@ pub fn set_manager_visible(hwnd: usize, visible: bool) -> bool {
 
 pub fn minimize_manager(hwnd: usize) -> io::Result<()> {
     if super::windows::window_pid(hwnd) != Some(std::process::id()) {
-        return Err(io::Error::other("无法定位管理器窗口"));
+        return Err(io::Error::other(errors::MANAGER_MISSING));
     }
     // Finish the state change before another queued toggle observes the HWND.
     unsafe { ShowWindow(hwnd, 6) };
     if unsafe { IsIconic(hwnd) } == 0 {
-        return Err(io::Error::other("管理器未能最小化"));
+        return Err(io::Error::other(errors::MINIMIZE_FAILED));
     }
     Ok(())
 }
 
 pub fn recall_with_window(hwnd: usize) -> io::Result<()> {
     if super::windows::window_pid(hwnd) != Some(std::process::id()) {
-        return Err(io::Error::other("无法定位管理器窗口"));
+        return Err(io::Error::other(errors::MANAGER_MISSING));
     }
     // A minimized GetWindowRect reports the shell's icon size.
     if unsafe { IsIconic(hwnd) } != 0 {
@@ -333,7 +334,7 @@ pub fn recall_with_window(hwnd: usize) -> io::Result<()> {
         .find(|screen| point.is_some_and(|(x, y)| screen.rect.contains(x, y)))
         .or_else(|| screens.iter().find(|screen| screen.primary))
         .or_else(|| screens.first())
-        .ok_or_else(|| io::Error::other("no display available"))?;
+        .ok_or_else(|| io::Error::other(errors::NO_DISPLAY))?;
     let width = hwnd_rect(hwnd)
         .map(|rect| rect.width())
         .unwrap_or(1080)
@@ -349,7 +350,7 @@ pub fn recall_with_window(hwnd: usize) -> io::Result<()> {
             return Err(io::Error::last_os_error());
         }
         if SetForegroundWindow(hwnd) == 0 && !is_foreground(hwnd) {
-            return Err(io::Error::other("Windows 未允许切换到前台"));
+            return Err(io::Error::other(errors::FOCUS_DENIED));
         }
     }
     Ok(())

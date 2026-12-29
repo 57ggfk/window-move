@@ -20,7 +20,7 @@ impl ThemeMode {
         }
     }
 
-    fn storage(self) -> &'static str {
+    pub(crate) fn storage(self) -> &'static str {
         match self {
             Self::System => "system",
             Self::Light => "light",

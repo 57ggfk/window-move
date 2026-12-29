@@ -73,6 +73,14 @@ pub(super) fn menu_labels(language: Language) -> [&'static str; 3] {
     ]
 }
 
+pub(crate) fn current_menu_labels() -> [&'static str; 3] {
+    let language = TRAY_LANGUAGE
+        .lock()
+        .map(|guard| *guard)
+        .unwrap_or(Language::En);
+    menu_labels(language)
+}
+
 pub(super) fn event_for_menu_id(id: i32) -> Option<TrayEvent> {
     const OPEN: i32 = MENU_OPEN_ID as i32;
     const CHECK_UPDATE: i32 = MENU_CHECK_UPDATE_ID as i32;
@@ -197,11 +205,7 @@ fn open_menu(hwnd: usize) {
     let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
         return;
     };
-    let language = TRAY_LANGUAGE
-        .lock()
-        .map(|guard| *guard)
-        .unwrap_or(Language::En);
-    let labels = menu_labels(language);
+    let labels = current_menu_labels();
     let entries = [
         (MENU_OPEN_ID, labels[0]),
         (MENU_CHECK_UPDATE_ID, labels[1]),
