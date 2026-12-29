@@ -86,9 +86,36 @@ impl Source {
     }
 }
 
+// The same thumbnail tier may cover a different window or aspect ratio
+// after a list refresh. Pure translations on one screen can reuse pixels.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PreviewSource {
+    Icon(u32),
+    Frame {
+        pid: u32,
+        size: (i32, i32),
+        state: WindowState,
+        screen: usize,
+    },
+}
+
+impl PreviewSource {
+    fn new(win: &WindowInfo, source: Source) -> Self {
+        if source == Source::Icon {
+            return Self::Icon(win.pid);
+        }
+        Self::Frame {
+            pid: win.pid,
+            size: (win.rect.width(), win.rect.height()),
+            state: win.state,
+            screen: win.screen,
+        }
+    }
+}
+
 pub(super) struct PreviewRequest {
     pub(super) generation: u64,
-    pid: u32,
+    window: PreviewSource,
     active: Arc<()>,
     width: i32,
     upgrade: bool,
@@ -191,9 +218,12 @@ impl PreviewCache {
     }
 
     pub(super) fn retain_windows(&mut self, windows: &[WindowInfo]) {
-        let pids: HashMap<_, _> = windows.iter().map(|win| (win.hwnd, win.pid)).collect();
+        let sources: HashMap<_, _> = windows
+            .iter()
+            .map(|win| (win.hwnd, PreviewSource::new(win, self.source)))
+            .collect();
         self.requests
-            .retain(|hwnd, request| pids.get(hwnd) == Some(&request.pid));
+            .retain(|hwnd, request| sources.get(hwnd) == Some(&request.window));
         let before = self.frames.len();
         self.frames
             .retain(|hwnd, _| self.requests.contains_key(hwnd));
@@ -265,6 +295,7 @@ impl App {
                 self.previews.remove(hwnd);
                 continue;
             }
+            let window = PreviewSource::new(win, source);
             let rect = win.rect;
             let minimized = win.state == WindowState::Minimized;
             let scale = geometry
@@ -283,7 +314,7 @@ impl App {
                     .previews
                     .requests
                     .get(&hwnd)
-                    .is_some_and(|request| request.pid == win.pid && request.width >= width)
+                    .is_some_and(|request| request.window == window && request.width >= width)
             {
                 continue;
             }
@@ -292,13 +323,13 @@ impl App {
                     .previews
                     .requests
                     .get(&hwnd)
-                    .is_some_and(|r| r.pid != win.pid)
+                    .is_some_and(|r| r.window != window)
             {
                 self.previews.remove(hwnd);
             }
             let request = PreviewRequest {
                 generation,
-                pid: win.pid,
+                window,
                 active: Arc::new(()),
                 width,
                 upgrade: target.is_none() && self.previews.frames.contains_key(&hwnd),
@@ -339,7 +370,12 @@ fn failed_upgrade_and_late_result_cannot_replace_a_valid_frame() {
     cache.requests.insert(
         42,
         PreviewRequest {
-            pid: 1,
+            window: PreviewSource::Frame {
+                pid: 1,
+                size: (640, 480),
+                state: WindowState::Normal,
+                screen: 0,
+            },
             active: Arc::new(()),
             generation: 3,
             width: 640,

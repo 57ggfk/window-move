@@ -15,6 +15,22 @@ pub fn is_current(target: WindowTarget) -> bool {
     unsafe { IsWindowVisible(target.hwnd) != 0 && window_pid(target.hwnd) == Some(target.pid) }
 }
 
+// A cloaked top-level surface can still have WS_VISIBLE and a title.
+// Ownership alone does not distinguish these surfaces from real dialogs.
+pub(super) fn is_cloaked(hwnd: HWND) -> bool {
+    const DWMWA_CLOAKED: u32 = 14;
+    let mut flags = 0u32;
+    let status = unsafe {
+        super::ffi::DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            (&mut flags as *mut u32).cast(),
+            size_of::<u32>() as u32,
+        )
+    };
+    status >= 0 && flags != 0
+}
+
 pub(super) unsafe fn window_title(hwnd: HWND) -> String {
     let len = GetWindowTextLengthW(hwnd).max(0) as usize;
     let mut buf = vec![0u16; len + 1];
@@ -106,6 +122,9 @@ unsafe extern "system" fn window_cb(hwnd: HWND, data: isize) -> i32 {
     let Some(placement) = window_placement(hwnd) else {
         return 1;
     };
+    if placement.state != WindowState::Minimized && is_cloaked(hwnd) {
+        return 1;
+    }
     let title = window_title(hwnd);
     if title.is_empty() || placement.rect.width() <= 1 || placement.rect.height() <= 1 {
         return 1;

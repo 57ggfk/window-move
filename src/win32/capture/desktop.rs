@@ -1,0 +1,226 @@
+use super::*;
+use crate::model::{WindowState, WindowTarget};
+use crate::win32::ffi::{
+    raw_to_rect, CreateWindowExW, DestroyWindow, DwmGetWindowAttribute, RawRect, SetWindowPos,
+    ShowWindow,
+};
+use crate::win32::{enumerate_screens, enumerate_windows, window_placement};
+
+#[link(name = "dwmapi")]
+extern "system" {
+    fn DwmSetWindowAttribute(hwnd: HWND, attr: u32, value: *const u32, size: u32) -> i32;
+    fn DwmFlush() -> i32;
+}
+
+struct Fixture(HWND);
+
+fn window_info(target: WindowTarget) -> WindowInfo {
+    let placement = window_placement(target.hwnd).unwrap();
+    WindowInfo {
+        hwnd: target.hwnd,
+        pid: target.pid,
+        title: "Frame fixture".into(),
+        program: String::new(),
+        screen: 0,
+        rect: placement.rect,
+        state: placement.state,
+        topmost: false,
+    }
+}
+
+fn capture(target: WindowTarget, width: i32) -> Option<(u32, u32, Vec<u8>)> {
+    capture_window(
+        &window_info(target),
+        &[],
+        PrivacyMode::Normal,
+        width,
+        || true,
+    )
+}
+
+fn target(hwnd: HWND) -> WindowTarget {
+    WindowTarget {
+        hwnd,
+        pid: std::process::id(),
+    }
+}
+
+impl Fixture {
+    fn new(style: u32, owner: HWND) -> Self {
+        let class: Vec<_> = "STATIC\0".encode_utf16().collect();
+        let title: Vec<_> = "Frame fixture\0".encode_utf16().collect();
+        let hwnd = unsafe {
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                title.as_ptr(),
+                style | 0x10000000,
+                64,
+                64,
+                640,
+                420,
+                owner,
+                0,
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(window_pid(hwnd), Some(std::process::id()));
+        Self(hwnd)
+    }
+
+    fn set(&self, attr: u32, value: u32) -> i32 {
+        unsafe { DwmSetWindowAttribute(self.0, attr, &value, 4) }
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        unsafe { DestroyWindow(self.0) };
+    }
+}
+
+#[test]
+#[ignore = "requires a private Windows 11 desktop with DWM"]
+fn desktop_preview_visible_bounds() {
+    let _dpi = frame::PhysicalPixels::enter().unwrap();
+    let fixture = Fixture::new(0x00cf0000, 0);
+    let hwnd = fixture.0;
+    const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
+    const DWMSBT_MAINWINDOW: u32 = 2;
+    println!(
+        "screens={:?}, backdrop={}",
+        enumerate_screens(),
+        fixture.set(DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_MAINWINDOW)
+    );
+    let mut errors = Vec::new();
+    for i in 0..16 {
+        unsafe {
+            match i {
+                0 => (),
+                1 => {
+                    ShowWindow(hwnd, 3);
+                }
+                2 | 4 => {
+                    ShowWindow(hwnd, 9);
+                }
+                3 => {
+                    ShowWindow(hwnd, 6);
+                    assert!(capture(target(hwnd), 1920).is_none());
+                    let screens = enumerate_screens().unwrap();
+                    assert!(enumerate_windows(0, &screens)
+                        .iter()
+                        .any(|w| w.target() == target(hwnd) && w.state == WindowState::Minimized));
+                    continue;
+                }
+                _ => {
+                    assert_ne!(
+                        SetWindowPos(hwnd, 0, 64, 64, 640 + i * 9, 420 + i * 7, 0x14),
+                        0
+                    );
+                }
+            }
+            DwmFlush();
+        }
+        let rect = window_placement(hwnd).unwrap().rect;
+        let mut frame: RawRect = unsafe { mem::zeroed() };
+        let status =
+            unsafe { DwmGetWindowAttribute(hwnd, 9, (&mut frame as *mut RawRect).cast(), 16) };
+        let frame = raw_to_rect(frame);
+        let (width, height, pixels) = capture(target(hwnd), 8192).unwrap();
+        let at = |x, y| {
+            let start = ((y * width + x) * 4) as usize;
+            &pixels[start..start + 4]
+        };
+        println!("step={i} outer={rect:?} DWM({status})={frame:?} captured={width}x{height} left={:?} center={:?} bottom={:?}",
+            at(0,height/2), at(width/2,height/2), at(width/2,height-1));
+        assert_eq!(status, 0);
+        if (width as i32, height as i32) != (frame.width(), frame.height()) {
+            errors.push(i);
+        }
+    }
+    assert!(errors.is_empty(), "wrong source bounds {errors:?}");
+}
+
+#[test]
+#[ignore = "requires a private Windows desktop with DWM"]
+fn desktop_preview_rejects_resize_during_print() {
+    let fixture = Fixture::new(0x00cf0000, 0);
+    let win = window_info(target(fixture.0));
+    PRINTS.set(0);
+    let result = capture_window(&win, &[], PrivacyMode::Normal, 320, || {
+        // The collector rechecks cancellation immediately after PrintWindow.
+        if PRINTS.get() == 1 {
+            assert_ne!(
+                unsafe { SetWindowPos(fixture.0, 0, 64, 64, 525, 450, 0x14) },
+                0
+            );
+        }
+        true
+    });
+    assert_eq!(PRINTS.get(), 1);
+    assert!(result.is_none());
+    assert!(capture(win.target(), 320).is_some());
+}
+
+#[test]
+#[ignore = "requires a private Windows desktop with DWM"]
+fn desktop_preview_cloaked_surface_and_independent_windows() {
+    let screens = enumerate_screens().unwrap();
+    let first = Fixture::new(0x00cf0000, 0);
+    let second = Fixture::new(0x00cf0000, 0);
+    let popup = Fixture::new(0x80000000, first.0);
+    let helper = Fixture::new(0x80000000, first.0);
+    let members = || {
+        let mut ids = enumerate_windows(0, &screens)
+            .into_iter()
+            .filter(|w| w.pid == std::process::id())
+            .map(|w| w.hwnd)
+            .collect::<Vec<_>>();
+        ids.sort();
+        ids
+    };
+    assert_eq!(members().len(), 4);
+    const DWMWA_CLOAK: u32 = 13;
+    assert_eq!(helper.set(DWMWA_CLOAK, 1), 0);
+    unsafe {
+        DwmFlush();
+    }
+    let mut cloak = 0u32;
+    assert_eq!(
+        unsafe { DwmGetWindowAttribute(helper.0, 14, (&mut cloak as *mut u32).cast(), 4) },
+        0
+    );
+    let mut expected = [first.0, second.0, popup.0];
+    expected.sort();
+    println!("cloak={cloak} count={}", members().len());
+    assert_ne!(cloak, 0);
+    assert_eq!(members(), expected);
+    assert!(capture(target(helper.0), 320).is_none());
+    for _ in 0..12 {
+        let transient = Fixture::new(0x80000000, first.0);
+        assert!(members().contains(&transient.0));
+        drop(transient);
+        assert_eq!(members(), expected);
+    }
+    assert_eq!(helper.set(DWMWA_CLOAK, 0), 0);
+    assert_eq!(members().len(), 4);
+}
+
+#[test]
+#[ignore = "requires a private Windows desktop"]
+fn desktop_preview_black_window_is_content() {
+    let _dpi = frame::PhysicalPixels::enter().unwrap();
+    let window = Fixture::new(0x80000004, 0); // WS_POPUP | SS_BLACKRECT
+    assert!(capture(
+        WindowTarget {
+            hwnd: window.0,
+            pid: 0
+        },
+        320
+    )
+    .is_none());
+    let (width, height, bytes) = capture(target(window.0), 320).unwrap();
+    assert_eq!((width, height), (320, 210));
+    assert!(bytes.chunks_exact(4).all(|p| p[..3] == [0; 3]));
+}

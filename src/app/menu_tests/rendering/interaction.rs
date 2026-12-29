@@ -100,6 +100,131 @@ fn desktop_find_select_move_template_undo_and_pin() {
 }
 
 #[test]
+#[ignore = "requires a private Windows desktop with a disposable fixture"]
+fn desktop_preview_two_views_during_automatic_refresh() {
+    use iced::futures::executor::block_on_stream;
+    use iced_runtime::{task, Action};
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
+
+    let (mut app, [hwnd]) = desktop_list();
+    let mut previous = None;
+    let size = Size::new(1080., 760.);
+    app.layout_viewport = size;
+    for (width, height) in [(740, 540), (550, 630)] {
+        unsafe {
+            SetWindowPos(
+                HWND(hwnd as _),
+                None,
+                90,
+                90,
+                width,
+                height,
+                SWP_NOACTIVATE | SWP_NOZORDER,
+            )
+            .unwrap();
+        }
+        app.view
+            .group
+            .update(toggle_group::Event::Toggle(ViewMode::List));
+        let pending = app.update(Message::DesktopWindowListChanged);
+        assert_eq!(app.windows.len(), 1);
+        assert_eq!(app.windows[0].hwnd, hwnd);
+        assert_eq!(app.windows[0].pid, std::process::id());
+        let stream = task::into_stream(pending).unwrap();
+        for event in block_on_stream(stream) {
+            if let Action::Output(message) = event {
+                let _ = app.update(message);
+            }
+        }
+        assert_eq!(app.previews.frames.len(), 1);
+        assert!(app.previews.frames[&hwnd].captured);
+        let frame = &app.previews.frames[&hwnd];
+        assert_eq!(frame.layout, frame.list);
+        let iced::widget::image::Handle::Rgba {
+            width: w,
+            height: h,
+            ..
+        } = &frame.layout
+        else {
+            panic!("expected an RGBA thumbnail");
+        };
+        assert_ne!(previous, Some((*w, *h)));
+        assert_eq!(*w, crate::model::LIST_PREVIEW_WIDTH as u32);
+        previous = Some((*w, *h));
+        println!(
+            "outer={width}x{height}, preview={w}x{h}, generation={}",
+            app.previews.generation
+        );
+        for mode in [ViewMode::List, ViewMode::Layout] {
+            app.view.group.update(toggle_group::Event::Toggle(mode));
+            draw(&app, size, 1., &format!("frame-{width}-{mode:?}"));
+        }
+    }
+    // Deliver only the last of a burst of refreshes. Obsolete tasks should
+    // expire before PrintWindow and cannot repopulate a removed window.
+    win32::PRINTS.set(0);
+    let queued: Vec<_> = (0..12).map(|_| app.update(Message::Refresh)).collect();
+    for task in queued.into_iter().rev() {
+        for event in block_on_stream(task::into_stream(task).unwrap()) {
+            if let Action::Output(message) = event {
+                let _ = app.update(message);
+            }
+        }
+    }
+    assert_eq!(win32::PRINTS.get(), 1);
+    assert_eq!(app.previews.frames.len(), 1);
+    destroy_fixture(hwnd);
+    let _ = app.update(Message::DesktopWindowListChanged);
+    assert!(app.previews.frames.is_empty());
+    assert!(app.previews.requests.is_empty());
+}
+
+#[test]
+fn straddling_window_has_one_list_row_and_one_hittable_card_at_mixed_dpi() {
+    use crate::layout::{hit_test, layout_card_rect, layout_draw_order};
+    let mut app = scenario();
+    app.windows.truncate(1);
+    app.windows[0].rect = Rect {
+        left: -220,
+        top: 90,
+        right: 260,
+        bottom: 490,
+    };
+    app.layout_viewport = Size::new(1500., 820.);
+    for (monitor, scale) in [(0, 1.), (1, 1.5)] {
+        app.windows[0].screen = monitor;
+        app.display_scale = scale;
+        let groups = app.window_groups();
+        assert_eq!(groups[0].0, monitor);
+        assert_eq!(
+            groups.iter().map(|(_, items)| items.len()).sum::<usize>(),
+            1
+        );
+        let order = layout_draw_order(&app.windows, "", app.selected);
+        assert_eq!(order.len(), 1);
+        let geometry = app.layout_geo().0;
+        let card = layout_card_rect(order[0], &geometry);
+        for x in [card.left + 1, card.right - 1] {
+            let y = card.top + card.height() / 2;
+            assert_eq!(
+                hit_test(&geometry, order.iter().copied(), x as f32, y as f32),
+                Some(11)
+            );
+        }
+        app.view
+            .group
+            .update(toggle_group::Event::Toggle(ViewMode::Layout));
+        let _ = app.capture_previews();
+        assert_eq!(app.previews.requests.len(), 1);
+        assert_eq!(
+            app.previews.requests[&11].generation,
+            app.previews.generation
+        );
+    }
+}
+
+#[test]
 #[ignore = "requires a private Windows desktop with disposable fixtures"]
 fn desktop_pin_on_captured_previews() {
     use iced::futures::executor::block_on_stream;
