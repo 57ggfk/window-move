@@ -20,6 +20,7 @@ impl App {
             content,
             app: self,
             blurred: self.blurred,
+            list_drag: self.drag.as_ref().is_some_and(|drag| drag.list),
             composing: self.composing,
             menu_invalidated: false,
         })
@@ -32,6 +33,7 @@ struct InputLayer<'a> {
     content: Element<'a, Message>,
     app: &'a App,
     blurred: bool,
+    list_drag: bool,
     composing: bool,
     menu_invalidated: bool,
 }
@@ -129,6 +131,17 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
+        // tiny-skia 0.14.1 paints a shadow without the damage mask. An
+        // uncached transparent layer makes the compositor repaint the whole surface
+        // while a cube menu casts a shadow, including its final dismissal.
+        if self.menu_open() {
+            use iced::advanced::{graphics::geometry::Renderer as _, Renderer as _};
+            let mut frame = iced::widget::canvas::Frame::new(renderer, viewport.size());
+            frame.fill_rectangle(Point::ORIGIN, viewport.size(), iced::Color::TRANSPARENT);
+            renderer.with_layer(*viewport, |renderer| {
+                renderer.draw_geometry(frame.into_geometry())
+            });
+        }
         self.content.as_widget().draw(
             &tree.children[0],
             renderer,
@@ -281,6 +294,59 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
                 }
             }
         }
+        // A MouseArea consumes the press, so nesting a second MouseArea never
+        // starts the drag. Use the same hit for selection and the pointer origin.
+        if self.app.view.mode() == ViewMode::List
+            && matches!(
+                event,
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+            )
+        {
+            let mut messages = Vec::new();
+            let mut child = Shell::new(&mut messages);
+            self.content.as_widget_mut().update(
+                &mut tree.children[0],
+                event,
+                layout,
+                cursor,
+                renderer,
+                clipboard,
+                &mut child,
+                viewport,
+            );
+            let started = std::cell::Cell::new(false);
+            shell.merge(child, |message| {
+                if let (Message::ListPress(hwnd), Some(point)) = (&message, cursor.position()) {
+                    started.set(true);
+                    Message::ListDragStart(*hwnd, point.x, point.y)
+                } else {
+                    message
+                }
+            });
+            self.list_drag |= started.get();
+            return;
+        }
+        if self.list_drag {
+            match event {
+                Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                    shell.publish(Message::ListDragMove(position.x, position.y))
+                }
+                Event::Keyboard(keyboard::Event::KeyPressed {
+                    key: keyboard::Key::Named(keyboard::key::Named::Escape),
+                    ..
+                }) => {
+                    self.list_drag = false;
+                    shell.publish(Message::ListDragEnd);
+                    shell.capture_event();
+                    return;
+                }
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
+                    self.list_drag = false;
+                    shell.publish(Message::ListDragEnd);
+                }
+                _ => {}
+            }
+        }
         self.content.as_widget_mut().update(
             &mut tree.children[0],
             event,
@@ -291,6 +357,21 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
             shell,
             viewport,
         );
+        // A visible drop zone publishes its screen first. Always clear the drag,
+        // including release over the toolbar, sidebar, or outside the window.
+        if self.list_drag
+            && matches!(
+                event,
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+            )
+        {
+            self.list_drag = false;
+            shell.publish(
+                cursor
+                    .position()
+                    .map_or(Message::ListDragEnd, Message::CardReleased),
+            );
+        }
         if let Some(key) = command {
             if !shell.is_event_captured() || key == Shortcut::Escape {
                 shell.publish(Message::Shortcut(key));
@@ -327,100 +408,9 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
                     .then_some(self.app.template_menu.generation),
                 invalidated: self.composing || self.menu_invalidated,
             })))
-        } else if self.app.drag.as_ref().is_some_and(|drag| drag.list) {
-            Some(overlay::Element::new(Box::new(ListDragLayer {
-                panel,
-                cursor: None,
-            })))
         } else {
             Some(panel)
         }
-    }
-}
-
-struct ListDragLayer<'a> {
-    panel: overlay::Element<'a, Message, Theme, Renderer>,
-    cursor: Option<Point>,
-}
-
-impl Overlay<Message, Theme, Renderer> for ListDragLayer<'_> {
-    fn layout(&mut self, renderer: &Renderer, bounds: Size) -> layout::Node {
-        self.panel.as_overlay_mut().layout(renderer, bounds)
-    }
-
-    fn draw(
-        &self,
-        renderer: &mut Renderer,
-        theme: &Theme,
-        style: &renderer::Style,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-    ) {
-        self.panel
-            .as_overlay()
-            .draw(renderer, theme, style, layout, cursor);
-    }
-
-    fn mouse_interaction(
-        &self,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        renderer: &Renderer,
-    ) -> mouse::Interaction {
-        self.panel
-            .as_overlay()
-            .mouse_interaction(layout, cursor, renderer)
-    }
-
-    fn update(
-        &mut self,
-        event: &Event,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        renderer: &Renderer,
-        clipboard: &mut dyn Clipboard,
-        shell: &mut Shell<'_, Message>,
-    ) {
-        match event {
-            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
-                if let Some(position) = cursor.position() {
-                    let local = Point::new(
-                        position.x - layout.bounds().x,
-                        position.y - layout.bounds().y,
-                    );
-                    if self.cursor != Some(local) {
-                        self.cursor = Some(local);
-                        shell.publish(Message::ListDragMove(local.x, local.y));
-                    }
-                }
-            }
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-                shell.publish(Message::ListDragEnd);
-                shell.capture_event();
-                return;
-            }
-            Event::Keyboard(keyboard::Event::KeyPressed {
-                key: keyboard::Key::Named(keyboard::key::Named::Escape),
-                repeat: false,
-                ..
-            }) => {
-                shell.publish(Message::ListDragEnd);
-                shell.capture_event();
-                return;
-            }
-            _ => {}
-        }
-        self.panel
-            .as_overlay_mut()
-            .update(event, layout, cursor, renderer, clipboard, shell);
-    }
-
-    fn overlay<'a>(
-        &'a mut self,
-        layout: Layout<'a>,
-        renderer: &Renderer,
-    ) -> Option<overlay::Element<'a, Message, Theme, Renderer>> {
-        self.panel.as_overlay_mut().overlay(layout, renderer)
     }
 }
 

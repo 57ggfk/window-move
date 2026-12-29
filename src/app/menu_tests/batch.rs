@@ -205,9 +205,15 @@ impl View {
         );
         let mut messages = Vec::new();
         let x = if app.menu.state.is_open() { 80. } else { 150. };
+        // The fixed toolbar leaves row one at y=80..164. The menu fixture uses row two.
+        let y = if events.contains(&Event::Mouse(ButtonPressed(Button::Left))) {
+            115.
+        } else {
+            190.
+        };
         let _ = ui.update(
             events,
-            mouse::Cursor::Available(Point::new(x, 190.)),
+            mouse::Cursor::Available(Point::new(x, y)),
             &mut renderer,
             &mut clipboard::Null,
             &mut messages,

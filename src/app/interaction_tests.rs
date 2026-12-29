@@ -6,75 +6,6 @@ use crate::win32::{self, apply_window_action, enumerate_screens, enumerate_windo
 use iced::{Point, Rectangle};
 
 #[test]
-fn list_drop_screen_hits_columns_and_rejects_invalid_drops() {
-    use super::drag::centered_origin;
-    use super::list::list_drop_screen;
-    use crate::layout::LayoutDirection;
-
-    let screens = vec![
-        Screen {
-            monitor: 1,
-            rect: Rect {
-                left: 0,
-                top: 0,
-                right: 1920,
-                bottom: 1080,
-            },
-            primary: true,
-            dpi: 96,
-        },
-        Screen {
-            monitor: 2,
-            rect: Rect {
-                left: 1920,
-                top: 0,
-                right: 3840,
-                bottom: 1080,
-            },
-            primary: false,
-            dpi: 96,
-        },
-    ];
-    let window = WindowInfo {
-        hwnd: 7,
-        pid: 1,
-        title: "Fixture".into(),
-        program: "app.exe".into(),
-        screen: 0,
-        rect: Rect {
-            left: 100,
-            top: 100,
-            right: 500,
-            bottom: 300,
-        },
-        state: WindowState::Normal,
-        topmost: false,
-    };
-    let groups = vec![(0usize, vec![&window])];
-    assert_eq!(
-        list_drop_screen(&screens, &groups, LayoutDirection::Auto, 100.0, 40.0),
-        Some(0)
-    );
-    assert_eq!(
-        list_drop_screen(&screens, &groups, LayoutDirection::Auto, 500.0, 40.0),
-        Some(1)
-    );
-    assert_eq!(
-        list_drop_screen(&screens, &groups, LayoutDirection::Auto, 100.0, 400.0),
-        None
-    );
-    assert_eq!(
-        list_drop_screen(&screens, &groups, LayoutDirection::Portrait, 100.0, 40.0),
-        Some(0)
-    );
-    assert_eq!(
-        list_drop_screen(&screens, &groups, LayoutDirection::Portrait, 500.0, 40.0),
-        None
-    );
-    assert_eq!(centered_origin(window.rect, &screens[1]), (2680, 440));
-}
-
-#[test]
 fn shared_direction_toggles_both_views() {
     use crate::layout::LayoutDirection;
 
@@ -97,6 +28,7 @@ fn list_app() -> App {
                 bottom: 1080,
             },
             primary: true,
+            work_rect: None,
             dpi: 96,
         },
         Screen {
@@ -108,6 +40,7 @@ fn list_app() -> App {
                 bottom: 1080,
             },
             primary: false,
+            work_rect: None,
             dpi: 96,
         },
     ];
@@ -134,95 +67,11 @@ fn list_app() -> App {
 }
 
 #[test]
-fn list_drop_hits_empty_screen_group_and_rejects_invalid_regions() {
-    use super::list::{list_drop_screen, list_group_height, list_group_heights};
-    use crate::layout::LayoutDirection;
-
-    let mut app = list_app();
-    let groups = app.window_groups();
-    let heights = list_group_heights(&app.screens, &groups);
-    assert_eq!(heights.len(), 2);
-    assert_eq!(heights[0], list_group_height(1));
-    assert_eq!(heights[1], list_group_height(0));
-    assert_eq!(
-        list_drop_screen(&app.screens, &groups, LayoutDirection::Auto, 100.0, 40.0),
-        Some(0)
-    );
-    assert_eq!(
-        list_drop_screen(&app.screens, &groups, LayoutDirection::Auto, 500.0, 40.0),
-        Some(1)
-    );
-    assert_eq!(
-        list_drop_screen(
-            &app.screens,
-            &groups,
-            LayoutDirection::Auto,
-            500.0,
-            heights[1] + 1.0
-        ),
-        None
-    );
-    assert_eq!(
-        list_drop_screen(&app.screens, &groups, LayoutDirection::Auto, 750.0, 40.0),
-        None
-    );
-    assert_eq!(
-        list_drop_screen(&app.screens, &groups, LayoutDirection::Auto, 100.0, -1.0),
-        None
-    );
-    assert_eq!(
-        list_drop_screen(
-            &app.screens,
-            &groups,
-            LayoutDirection::Portrait,
-            500.0,
-            40.0
-        ),
-        None
-    );
-    assert_eq!(
-        list_drop_screen(
-            &app.screens,
-            &groups,
-            LayoutDirection::Portrait,
-            100.0,
-            40.0
-        ),
-        Some(0)
-    );
-    app.direction = LayoutDirection::Portrait;
-    app.windows[0].screen = 1;
-    let portrait = app.window_groups();
-    let heights = list_group_heights(&app.screens, &portrait);
-    assert_eq!(
-        list_drop_screen(
-            &app.screens,
-            &portrait,
-            app.direction,
-            100.0,
-            heights[0] + 4.0 + 40.0
-        ),
-        Some(1)
-    );
-    assert_eq!(
-        list_drop_screen(
-            &app.screens,
-            &portrait,
-            app.direction,
-            100.0,
-            heights[0] + 4.0 + heights[1] + 1.0
-        ),
-        None
-    );
-}
-
-#[test]
 fn list_drag_threshold_scroll_and_cancel_never_move_or_open_menus() {
     let mut app = list_app();
     let _ = app.update(Message::ListDragStart(7, 100.0, 40.0));
     let drag = app.drag.as_ref().unwrap();
     assert!(drag.list);
-    assert_eq!(drag.cursor, (100.0, 40.0));
     assert!(!drag.moved);
     let _ = app.update(Message::ListDragMove(102.0, 41.0));
     assert!(!app.drag.as_ref().unwrap().moved);
@@ -234,7 +83,6 @@ fn list_drag_threshold_scroll_and_cancel_never_move_or_open_menus() {
     app.list_scroll_y = 120.0;
     let _ = app.update(Message::ListDragStart(7, 100.0, 40.0));
     let _ = app.update(Message::ListDragMove(500.0, 40.0));
-    assert_eq!(app.drag.as_ref().unwrap().cursor, (500.0, 160.0));
     assert!(app.drag.as_ref().unwrap().moved);
     let _ = app.update(Message::ListDragEnd);
     assert!(app.drag.is_none());
@@ -249,53 +97,6 @@ fn list_drag_threshold_scroll_and_cancel_never_move_or_open_menus() {
 }
 
 #[test]
-fn list_drag_end_uses_scrolled_content_and_direction() {
-    use crate::layout::LayoutDirection;
-
-    for (direction, endpoint) in [
-        (LayoutDirection::Auto, (500.0, 20.0)),
-        (LayoutDirection::Portrait, (100.0, 140.0)),
-    ] {
-        let mut app = list_app();
-        app.direction = direction;
-        app.list_scroll_y = 40.0;
-        let _ = app.update(Message::ListDragStart(7, 100.0, 100.0));
-        let _ = app.update(Message::ListDragMove(endpoint.0, endpoint.1));
-        assert_eq!(
-            app.drag.as_ref().unwrap().cursor,
-            (endpoint.0, endpoint.1 + app.list_scroll_y),
-        );
-        assert!(app.drag.as_ref().unwrap().moved);
-        let hit = super::list::list_drop_screen(
-            &app.screens,
-            &app.window_groups(),
-            direction,
-            endpoint.0,
-            endpoint.1 + app.list_scroll_y,
-        );
-        assert_eq!(hit, Some(1));
-        let invalid_x = if direction == LayoutDirection::Auto {
-            750.0
-        } else {
-            500.0
-        };
-        assert_eq!(
-            super::list::list_drop_screen(
-                &app.screens,
-                &app.window_groups(),
-                direction,
-                invalid_x,
-                endpoint.1 + app.list_scroll_y,
-            ),
-            None,
-        );
-        let _ = app.update(Message::ListDragEnd);
-        assert!(app.drag.is_none());
-        assert!(!app.menu.state.is_open());
-    }
-}
-
-#[test]
 fn list_drag_cannot_start_while_layout_view_is_active() {
     let mut app = list_app();
     app.view = App::new(&["layout".into()]).view;
@@ -304,54 +105,59 @@ fn list_drag_cannot_start_while_layout_view_is_active() {
 }
 
 #[test]
-fn list_view_shows_all_screen_columns_during_drag() {
-    use iced::advanced::{layout::Limits, widget::Tree};
-
-    let mut app = list_app();
-    app.screens.push(Screen {
-        monitor: 3,
-        rect: Rect {
-            left: 3840,
-            top: 0,
-            right: 5760,
-            bottom: 1080,
-        },
-        primary: false,
-        dpi: 96,
-    });
-    let renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.0));
-    for direction in [
-        crate::layout::LayoutDirection::Auto,
-        crate::layout::LayoutDirection::Portrait,
-    ] {
-        let mut view = app.list_view();
-        let mut tree = Tree::new(view.as_widget());
-        let root = view.as_widget_mut().layout(
-            &mut tree,
-            &renderer,
-            &Limits::new(Size::ZERO, Size::new(800.0, 600.0)),
-        );
-        let column = &root.children()[0];
-        assert_eq!(column.children().len(), 2);
-        drop(view);
-
-        app.direction = direction;
-        let _ = app.update(Message::ListDragStart(7, 100.0, 40.0));
-        let mut view = app.list_view();
-        tree.diff(view.as_widget());
-        let root = view.as_widget_mut().layout(
-            &mut tree,
-            &renderer,
-            &Limits::new(Size::ZERO, Size::new(800.0, 600.0)),
-        );
-        let expected = match direction {
-            crate::layout::LayoutDirection::Auto => 3,
-            crate::layout::LayoutDirection::Portrait => 1,
-        };
-        let column = &root.children()[0];
-        assert_eq!(column.children().len(), expected);
-        drop(view);
-        app.drag = None;
+fn list_view_hits_visible_drop_zones_in_both_directions() {
+    use iced::advanced::clipboard;
+    use iced::{mouse, Event, Point};
+    use iced_runtime::{user_interface::Cache, UserInterface};
+    let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.));
+    for direction in [LayoutDirection::Auto, LayoutDirection::Portrait] {
+        for size in [Size::new(234., 160.), Size::new(800., 600.)] {
+            let mut app = list_app();
+            app.direction = direction;
+            app.list_scroll_y = 120.;
+            assert!(app.window_groups().iter().all(|(index, _)| *index == 0));
+            let _ = app.update(Message::ListDragStart(7, 100., 40.));
+            let _ = app.update(Message::ListDragMove(7., 40.));
+            let mut view = UserInterface::build(
+                app.route_input(app.list_view()),
+                size,
+                Cache::default(),
+                &mut renderer,
+            );
+            for (x, y, expected) in [
+                (0.1, 0.1, Some(0)),
+                (0.9, 0.9, Some(1)),
+                (0.5, 0.5, None),
+                (-0.1, 0.1, None),
+                (1.1, 0.5, None),
+                (0.1, 1.1, None),
+                (
+                    0.9,
+                    0.1,
+                    Some(if direction == LayoutDirection::Auto {
+                        1
+                    } else {
+                        0
+                    }),
+                ),
+            ] {
+                let mut messages = Vec::new();
+                let _ = view.update(
+                    &[Event::Mouse(mouse::Event::ButtonReleased(
+                        mouse::Button::Left,
+                    ))],
+                    mouse::Cursor::Available(Point::new(size.width * x, size.height * y)),
+                    &mut renderer,
+                    &mut clipboard::Null,
+                    &mut messages,
+                );
+                let hit = messages.iter().find_map(|m| match m {
+                    Message::ListDropTarget(target) => target.index_in(&app.screens),
+                    _ => None,
+                });
+                assert_eq!(hit, expected, "{direction:?} {x} {y}");
+            }
+        }
     }
 }
 
@@ -369,6 +175,7 @@ fn layout() -> App {
                 bottom: 600,
             },
             primary: true,
+            work_rect: None,
             dpi: 96,
         }],
         windows: vec![WindowInfo {
@@ -526,6 +333,7 @@ fn horizontal_drag_maps_from_the_upper_screen_even_when_listed_second() {
                 bottom: 1000,
             },
             primary: false,
+            work_rect: None,
             dpi: 96,
         },
     );

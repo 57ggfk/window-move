@@ -84,18 +84,13 @@ pub enum BatchPlanResult {
 fn selected_windows<'a>(
     windows: &'a [WindowInfo],
     handles: &[usize],
-    screens: &'a [Screen],
-    screen_index: usize,
-) -> Result<(&'a Screen, Vec<&'a WindowInfo>), BatchPlanError> {
+) -> Result<Vec<&'a WindowInfo>, BatchPlanError> {
     if handles.len() < 2 {
         return Err(BatchPlanError::TooFewWindows);
     }
     if handles.len() > MAX_BATCH_WINDOWS {
         return Err(BatchPlanError::TooManyWindows);
     }
-    let Some(screen) = screens.get(screen_index) else {
-        return Err(BatchPlanError::InvalidScreen);
-    };
     let mut selected = Vec::with_capacity(handles.len());
     for hwnd in handles {
         let Some(win) = windows.iter().find(|win| win.hwnd == *hwnd) else {
@@ -106,7 +101,7 @@ fn selected_windows<'a>(
         }
         selected.push(win);
     }
-    Ok((screen, selected))
+    Ok(selected)
 }
 
 /// Move every selected window to `screen_index`, keeping its size and centering
@@ -117,8 +112,11 @@ pub fn plan_batch_moves(
     screens: &[Screen],
     screen_index: usize,
 ) -> BatchPlanResult {
-    let planned = match selected_windows(windows, handles, screens, screen_index) {
-        Ok((screen, selected)) => selected
+    let Some(screen) = screens.get(screen_index) else {
+        return BatchPlanResult::Failed(BatchPlanError::InvalidScreen);
+    };
+    let planned = match selected_windows(windows, handles) {
+        Ok(selected) => selected
             .into_iter()
             .map(|win| PlannedWindow {
                 target: win.target(),
@@ -132,22 +130,24 @@ pub fn plan_batch_moves(
     BatchPlanResult::Planned(planned)
 }
 
-/// Apply a single-window template to every selected window on `screen_index`.
+/// Apply a single-window template to each selected window on its own display.
 /// Arrangement templates are excluded: they pick their own window set.
 pub fn plan_batch_templates(
     windows: &[WindowInfo],
     handles: &[usize],
     screens: &[Screen],
-    screen_index: usize,
     template: crate::templates::LayoutTemplate,
 ) -> BatchPlanResult {
     if template.is_arrangement() {
         return BatchPlanResult::Failed(BatchPlanError::TooFewWindows);
     }
-    let planned = match selected_windows(windows, handles, screens, screen_index) {
-        Ok((screen, selected)) => {
+    let planned = match selected_windows(windows, handles) {
+        Ok(selected) => {
             let mut planned = Vec::with_capacity(selected.len());
             for win in selected {
+                let Some(screen) = screens.get(win.screen) else {
+                    return BatchPlanResult::Failed(BatchPlanError::InvalidScreen);
+                };
                 let placement = WindowPlacement {
                     rect: win.rect,
                     monitor: screen.monitor,
@@ -160,7 +160,7 @@ pub fn plan_batch_templates(
                 planned.push(PlannedWindow {
                     target: win.target(),
                     title: win.title.clone(),
-                    screen: screen_index,
+                    screen: win.screen,
                     rect,
                 });
             }
@@ -325,6 +325,7 @@ mod tests {
                 bottom: 1080,
             },
             primary: index == 0,
+            work_rect: None,
             dpi: 96,
         }
     }
@@ -428,7 +429,7 @@ mod tests {
         let screens = [screen(0)];
         let windows = [window(1, 0), window(2, 0)];
         let planned =
-            match plan_batch_templates(&windows, &[2, 1], &screens, 0, LayoutTemplate::RightHalf) {
+            match plan_batch_templates(&windows, &[2, 1], &screens, LayoutTemplate::RightHalf) {
                 BatchPlanResult::Planned(planned) => planned,
                 other => panic!("unexpected plan: {other:?}"),
             };
@@ -436,7 +437,7 @@ mod tests {
         assert_eq!(planned[0].rect, planned[1].rect);
         assert_eq!(planned[0].rect.right, screens[0].rect.right - 8);
         assert_eq!(
-            plan_batch_templates(&windows, &[1, 2], &screens, 0, LayoutTemplate::Cascade),
+            plan_batch_templates(&windows, &[1, 2], &screens, LayoutTemplate::Cascade),
             BatchPlanResult::Failed(BatchPlanError::TooFewWindows)
         );
     }

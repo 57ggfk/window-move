@@ -6,8 +6,17 @@ use crate::win32;
 use iced::widget::image;
 use iced::Task;
 use placeholder::notepad_placeholder;
-pub(super) use placeholder::pending_preview;
+pub(super) use placeholder::{pending_preview, private_preview, pushpin};
 use std::collections::HashMap;
+
+pub(super) fn fitted_size(handle: &image::Handle, available: iced::Size) -> iced::Size {
+    match handle {
+        image::Handle::Rgba { width, height, .. } => {
+            iced::ContentFit::Contain.fit(iced::Size::new(*width as f32, *height as f32), available)
+        }
+        _ => available,
+    }
+}
 
 const MAX_LAYOUT_EDGE: i32 = 1920;
 

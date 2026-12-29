@@ -6,6 +6,58 @@ pub(in crate::app) fn pending_preview() -> &'static image::Handle {
     PENDING.get_or_init(|| notepad_placeholder(240, 136, None))
 }
 
+// Generate a frosted surface once from soft colour fields. It never receives
+// window pixels: privacy mode must work even before the first capture.
+pub(in crate::app) fn private_preview() -> &'static image::Handle {
+    static FROST: std::sync::OnceLock<image::Handle> = std::sync::OnceLock::new();
+    FROST.get_or_init(|| {
+        let mut pixels = Vec::with_capacity(240 * 136 * 4);
+        for y in 0..136 {
+            for x in 0..240 {
+                let glow = |cx: f32, cy: f32| {
+                    let dx = (x as f32 - cx) / 66.;
+                    let dy = (y as f32 - cy) / 48.;
+                    (-(dx * dx + dy * dy) * 0.5).exp()
+                };
+                let sky = glow(34., 94.);
+                let lilac = glow(203., 36.);
+                let grain = ((x * 37 + y * 61 + x * y * 19) % 11) as f32;
+                pixels.extend_from_slice(&[
+                    (112. + 47. * sky + 81. * lilac + grain) as u8,
+                    (142. + 69. * sky + 36. * lilac + grain) as u8,
+                    (186. + 47. * sky + 51. * lilac + grain) as u8,
+                    255,
+                ]);
+            }
+        }
+        image::Handle::from_rgba(240, 136, pixels)
+    })
+}
+
+pub(in crate::app) fn pushpin() -> iced::widget::svg::Handle {
+    static PIN: std::sync::OnceLock<iced::widget::svg::Handle> = std::sync::OnceLock::new();
+    const ICON: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+      <defs>
+        <linearGradient id="plastic">
+          <stop stop-color="#be172d"/>
+          <stop offset=".28" stop-color="#ff625b"/>
+          <stop offset=".6" stop-color="#f62b37"/>
+          <stop offset="1" stop-color="#ac0925"/>
+        </linearGradient>
+      </defs>
+      <g transform="rotate(42 12 12)" stroke-linejoin="round">
+        <path fill="white" stroke="white" stroke-width="2.1" d="M6 3Q12 1 18 3V6L16 7V11Q20 13 20 16H13.4L12 25L10.6 16H4Q4 13 8 11V7L6 6Z"/>
+        <path fill="#495664" d="M10.4 15H13.6L12 25Z"/>
+        <path fill="#c0ccd4" d="M11 15H12V22Z"/>
+        <path fill="url(#plastic)" stroke="#8c0e24" stroke-width=".8" d="M6 3Q12 1 18 3V6L16 7V11Q20 13 20 16H4Q4 13 8 11V7L6 6Z"/>
+        <path fill="#9e1026" d="M6 5.4Q12 6.3 18 5.4L16 7.3H8Z"/>
+        <path fill="none" stroke="#ffb7a6" stroke-width="1.2" stroke-linecap="round" d="M8 3.9L12 3.6M10 8.5V11.5L7.5 13.6"/>
+      </g>
+    </svg>"##;
+    PIN.get_or_init(|| iced::widget::svg::Handle::from_memory(ICON))
+        .clone()
+}
+
 pub(super) fn notepad_placeholder(
     width: usize,
     height: usize,

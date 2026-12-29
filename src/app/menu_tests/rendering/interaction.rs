@@ -1,0 +1,621 @@
+use super::*;
+
+fn send(app: &mut App, cache: &mut Cache, point: Point, events: &[iced::Event]) -> Vec<Message> {
+    let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.));
+    let mut ui = UserInterface::build(
+        app.view(),
+        Size::new(1080., 760.),
+        std::mem::take(cache),
+        &mut renderer,
+    );
+    let mut messages = Vec::new();
+    let _ = ui.update(
+        events,
+        mouse::Cursor::Available(point),
+        &mut renderer,
+        &mut clipboard::Null,
+        &mut messages,
+    );
+    *cache = ui.into_cache();
+    for msg in &messages {
+        let _ = app.update(msg.clone());
+    }
+    messages
+}
+
+fn click(app: &mut App, cache: &mut Cache, x: f32, y: f32) -> Vec<Message> {
+    let point = Point::new(x, y);
+    send(
+        app,
+        cache,
+        point,
+        &[
+            iced::Event::Mouse(mouse::Event::CursorMoved { position: point }),
+            iced::Event::Mouse(ButtonPressed(Button::Left)),
+            iced::Event::Mouse(mouse::Event::ButtonReleased(Button::Left)),
+        ],
+    )
+}
+
+#[test]
+#[ignore = "requires a private Windows desktop with disposable fixtures"]
+fn desktop_find_select_move_template_undo_and_pin() {
+    let (mut app, [other, hwnd]) = desktop_list();
+    let before = win32::window_placement(hwnd).unwrap();
+    let untouched = win32::window_placement(other).unwrap();
+    let mut cache = Cache::default();
+    let size = Size::new(1080., 760.);
+    let search = Point::new(315., 25.);
+    click(&mut app, &mut cache, search.x, search.y);
+    let input = iced::Event::InputMethod(iced::advanced::input_method::Event::Commit(
+        "MenuFixture1".into(),
+    ));
+    let query = send(&mut app, &mut cache, search, &[input]);
+    assert_eq!(app.query, "MenuFixture1", "{query:?}");
+    let selected = click(&mut app, &mut cache, 100., 115.);
+    assert_eq!(app.selected, Some(hwnd), "{selected:?}");
+    assert!(app.drag.is_none());
+    draw(&app, size, 1., "found");
+    let moved = click(&mut app, &mut cache, 929., 166.);
+    let after = win32::window_placement(hwnd).unwrap();
+    assert_ne!(after, before, "{moved:?} {}", app.status);
+    draw(&app, size, 1., "moved");
+    let undone = click(&mut app, &mut cache, 1000., 736.);
+    assert_eq!(win32::window_placement(hwnd), Some(before), "{undone:?}");
+    let open = click(&mut app, &mut cache, 632., 24.);
+    assert!(app.template_menu.state.is_open(), "{open:?}");
+    draw(&app, size, 1., "choose");
+    let applied = click(&mut app, &mut cache, 643., 97.);
+    let placed = win32::window_placement(hwnd).unwrap();
+    let screen = app
+        .screens
+        .iter()
+        .find(|s| s.monitor == before.monitor)
+        .unwrap();
+    assert_eq!(
+        placed.rect,
+        crate::templates::plan_single(LayoutTemplate::LeftHalf, screen, before).unwrap(),
+        "{applied:?} {}",
+        app.status
+    );
+    assert_eq!(placed.monitor, before.monitor);
+    draw(&app, size, 1., "applied");
+    click(&mut app, &mut cache, 1000., 736.);
+    assert_eq!(win32::window_placement(hwnd), Some(before));
+    draw(&app, size, 1., "undo");
+    let target = app.selected_window().unwrap().target();
+    for pinned in [true, false] {
+        let _ = app.update(Message::Run(
+            target,
+            Command::Action(WindowAction::ToggleTopmost),
+        ));
+        assert_eq!(win32::window_placement(hwnd).unwrap().topmost, pinned);
+        assert_eq!(app.selected_window().unwrap().topmost, pinned);
+    }
+    assert_eq!(win32::window_placement(other), Some(untouched));
+    println!("Fixture search and click: {before:?} -> {after:?} -> undo -> {placed:?} -> undo; pin on/off");
+    destroy_fixture(hwnd);
+    destroy_fixture(other);
+}
+
+#[test]
+#[ignore = "requires a private Windows desktop with disposable fixtures"]
+fn desktop_pin_on_captured_previews() {
+    use iced::futures::executor::block_on_stream;
+    use iced_runtime::{task, Action};
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowLongPtrW, GWL_STYLE, WS_BORDER, WS_POPUP, WS_VISIBLE,
+    };
+
+    let (mut app, [hwnd]) = desktop_list();
+    let target = app.windows[0].target();
+    app.selected = Some(hwnd);
+    let size = Size::new(980., 560.);
+    app.layout_viewport = size;
+    for dark in [false, true] {
+        if dark {
+            // Paint this test-owned STATIC as SS_BLACKRECT with a thin border.
+            const SS_BLACKRECT: u32 = 4;
+            let style = WS_POPUP.0 | WS_VISIBLE.0 | WS_BORDER.0 | SS_BLACKRECT;
+            unsafe { SetWindowLongPtrW(HWND(hwnd as _), GWL_STYLE, style as isize) };
+        }
+        app.system_dark = dark;
+        let stream = task::into_stream(app.request_previews(Some(hwnd))).unwrap();
+        for event in block_on_stream(stream) {
+            if let Action::Output(message) = event {
+                let _ = app.update(message);
+            }
+        }
+        assert!(app.previews.frames[&hwnd].captured);
+        for pinned in [true, false] {
+            let _ = app.update(Message::Run(
+                target,
+                Command::Action(WindowAction::ToggleTopmost),
+            ));
+            assert_eq!(win32::window_placement(hwnd).unwrap().topmost, pinned);
+            assert_eq!(app.selected_window().unwrap().topmost, pinned);
+            for mode in [ViewMode::List, ViewMode::Layout] {
+                app.view.group.update(toggle_group::Event::Toggle(mode));
+                let background = if dark { "dark" } else { "light" };
+                let state = if pinned { "on" } else { "off" };
+                let name = format!("{mode:?}-{background}-{state}");
+                draw(&app, size, 1., &name);
+                if pinned && std::env::var_os("WM_UI_SHOTS").is_some() {
+                    app.thumb = ThumbnailMode::Compact;
+                    draw(&app, size, 1.5, &format!("{name}-150"));
+                    app.thumb = ThumbnailMode::Large;
+                }
+            }
+        }
+    }
+    destroy_fixture(hwnd);
+}
+
+#[test]
+fn toolbar_actions_do_not_jump_when_switching_panels() {
+    let mut app = scenario();
+    let mut cache = Cache::default();
+    let opened = click(&mut app, &mut cache, 798., 26.);
+    assert!(app.settings.is_some(), "{opened:?}");
+    click(&mut app, &mut cache, 798., 26.);
+    assert!(app.settings.is_none());
+    click(&mut app, &mut cache, 759., 26.);
+    assert!(app.offscreen_panel);
+}
+
+#[test]
+fn list_press_tracks_the_real_pointer_and_release_without_an_overlay() {
+    let mut app = scenario();
+    let mut cache = Cache::default();
+    let origin = Point::new(162., 108.);
+    send(
+        &mut app,
+        &mut cache,
+        origin,
+        &[iced::Event::Mouse(ButtonPressed(Button::Left))],
+    );
+    assert!(app
+        .drag
+        .as_ref()
+        .is_some_and(|drag| drag.list && !drag.moved));
+    let position = Point::new(164., 108.);
+    send(
+        &mut app,
+        &mut cache,
+        position,
+        &[iced::Event::Mouse(mouse::Event::CursorMoved { position })],
+    );
+    assert!(!app.drag.as_ref().unwrap().moved);
+    let position = Point::new(530., 120.);
+    send(
+        &mut app,
+        &mut cache,
+        position,
+        &[iced::Event::Mouse(mouse::Event::CursorMoved { position })],
+    );
+    assert!(app.drag.as_ref().unwrap().moved);
+    draw(&app, Size::new(1080., 760.), 1., "drag");
+    send(
+        &mut app,
+        &mut cache,
+        Point::new(900., 140.),
+        &[iced::Event::Mouse(mouse::Event::ButtonReleased(
+            Button::Left,
+        ))],
+    );
+    assert!(app.drag.is_none());
+    assert!(app.status.is_empty());
+}
+
+#[test]
+#[ignore = "requires a private Windows desktop with disposable fixtures"]
+fn desktop_double_click_restores_activates_and_refreshes_stale_targets() {
+    for mode in [ViewMode::List, ViewMode::Layout] {
+        let (mut app, [hwnd, other]) = desktop_list();
+        app.windows.retain(|window| window.hwnd == hwnd);
+        app.view.group.update(toggle_group::Event::Toggle(mode));
+        let mut cache = Cache::default();
+        win32::apply_window_action(hwnd, WindowAction::Minimize).unwrap();
+        let _ = app.sync_window(hwnd, win32::window_placement(hwnd));
+        assert_eq!(app.windows[0].state, WindowState::Minimized);
+        let position = |app: &mut App, cache: &mut Cache| {
+            if mode == ViewMode::List {
+                return Point::new(145., 105.);
+            }
+            send(
+                app,
+                cache,
+                Point::ORIGIN,
+                &[iced::Event::Window(iced::window::Event::RedrawRequested(
+                    iced::time::Instant::now(),
+                ))],
+            );
+            let card = crate::layout::layout_card_rect(&app.windows[0], &app.layout_geo().0);
+            Point::new(card.left as f32 + 28., card.top as f32 + 67.)
+        };
+        let point = position(&mut app, &mut cache);
+        let once = click(&mut app, &mut cache, point.x, point.y);
+        assert_eq!(app.selected, Some(hwnd), "{mode:?} {point:?} {once:?}");
+        assert!(app.drag.is_none(), "left release lost in {mode:?}");
+        assert_eq!(
+            win32::window_placement(hwnd).unwrap().state,
+            WindowState::Minimized
+        );
+        let twice = click(&mut app, &mut cache, point.x, point.y);
+        assert_eq!(
+            win32::window_placement(hwnd).unwrap().state,
+            WindowState::Normal,
+            "{mode:?} {twice:?}"
+        );
+        assert_eq!(app.windows[0].state, WindowState::Normal);
+        println!(
+            "{mode:?} restored, foreground={} status={}",
+            win32::is_foreground(hwnd),
+            app.status
+        );
+        assert_eq!(
+            app.status,
+            app.tr(if win32::is_foreground(hwnd) {
+                "activated"
+            } else {
+                "activation_failed"
+            })
+        );
+        let point = position(&mut app, &mut cache);
+        click(&mut app, &mut cache, point.x, point.y);
+        destroy_fixture(hwnd);
+        click(&mut app, &mut cache, point.x, point.y);
+        assert_eq!(app.status, app.tr("target_stale"));
+        assert!(!app.windows.iter().any(|w| w.hwnd == hwnd));
+        destroy_fixture(other);
+    }
+}
+
+#[test]
+fn template_menu_does_not_follow_a_recycled_window_handle() {
+    let mut app = scenario();
+    let _ = app.update(Message::TemplateMenuToggle);
+    app.windows[0].pid += 1;
+    let _ = app.update(Message::TemplateMenu(
+        app.template_menu.generation,
+        dropdown_menu::Event::Activate(menu::TemplateMenuItem::Single(0)),
+    ));
+    assert_eq!(app.status, app.tr("target_stale"));
+    assert!(app.last_move.is_none());
+}
+
+#[test]
+fn long_list_keeps_scroll_offset_during_drag_and_filters_after_scrolling() {
+    let mut app = scenario();
+    let mut fixture = app.windows[0].clone();
+    app.windows = (1..=200)
+        .map(|index| {
+            fixture.hwnd = index;
+            fixture.title = format!("Test {index}");
+            fixture.clone()
+        })
+        .collect();
+    let mut cache = Cache::default();
+    if std::env::var_os("WM_UI_SHOTS").is_some() {
+        draw(&app, Size::new(1080., 760.), 1., "many");
+    }
+    let point = Point::new(160., 130.);
+    send(&mut app, &mut cache, point, &[wheel(-2200.)]);
+    let before = app.list_scroll_y;
+    assert!(before > 1000.);
+    send(
+        &mut app,
+        &mut cache,
+        point,
+        &[iced::Event::Mouse(ButtonPressed(Button::Left))],
+    );
+    let picked = app.selected.unwrap();
+    assert!(picked > 10);
+    let position = Point::new(410., 300.);
+    send(
+        &mut app,
+        &mut cache,
+        position,
+        &[iced::Event::Mouse(mouse::Event::CursorMoved { position })],
+    );
+    send(
+        &mut app,
+        &mut cache,
+        Point::new(930., 140.),
+        &[iced::Event::Mouse(mouse::Event::ButtonReleased(
+            Button::Left,
+        ))],
+    );
+    click(&mut app, &mut cache, point.x, point.y);
+    assert_eq!(app.selected, Some(picked));
+    assert_eq!(app.list_scroll_y, before);
+    let _ = app.update(Message::Query("Test 199".to_string()));
+    click(&mut app, &mut cache, point.x, point.y);
+    assert_eq!(app.selected, Some(199));
+}
+
+#[test]
+#[ignore = "requires a private Windows desktop with disposable fixtures"]
+fn desktop_template_batch_rechecks_every_window_before_moving_any() {
+    let (mut app, [one, two]) = desktop_list();
+    let first = win32::window_placement(one);
+    app.select_window(one, false);
+    app.select_window(two, true);
+    app.preview_batch_template(LayoutTemplate::RightHalf);
+    win32::apply_window_action(two, WindowAction::Minimize).unwrap();
+    let _ = app.confirm_batch();
+    assert_eq!(first, win32::window_placement(one));
+    assert_eq!(
+        win32::window_placement(two).unwrap().state,
+        WindowState::Minimized
+    );
+    assert!(app.last_move.is_none());
+    destroy_fixture(one);
+    destroy_fixture(two);
+}
+
+#[test]
+#[ignore = "requires a private Windows desktop with disposable fixtures"]
+fn desktop_list_drop_and_recover_offscreen() {
+    let (mut app, [one, two]) = desktop_list();
+    let first = win32::window_placement(one);
+    let other = win32::window_placement(two);
+    let mut cache = Cache::default();
+    let point = Point::new(165., 120.);
+    send(
+        &mut app,
+        &mut cache,
+        point,
+        &[iced::Event::Mouse(ButtonPressed(Button::Left))],
+    );
+    let position = Point::new(155., 172.);
+    send(
+        &mut app,
+        &mut cache,
+        position,
+        &[iced::Event::Mouse(mouse::Event::CursorMoved { position })],
+    );
+    let messages = send(
+        &mut app,
+        &mut cache,
+        position,
+        &[iced::Event::Mouse(mouse::Event::ButtonReleased(
+            Button::Left,
+        ))],
+    );
+    assert_ne!(first, win32::window_placement(one), "{messages:?}");
+    assert!(!app.menu.state.is_open());
+    let _ = app.undo_move();
+    assert_eq!(first, win32::window_placement(one));
+    let x = app.screens.iter().map(|s| s.rect.right).max().unwrap() + 200;
+    let shifted = win32::move_window(one, x, 120).unwrap();
+    let _ = app.sync_window(one, Some(shifted));
+    app.selected = None;
+    app.offscreen_panel = true;
+    assert_eq!(app.offscreen_candidates().len(), 1);
+    let recovered = click(&mut app, &mut cache, 928., 118.);
+    assert_eq!(app.selected, Some(one), "{recovered:?}");
+    assert!(
+        app.offscreen_candidates().is_empty(),
+        "{recovered:?} {}",
+        app.status
+    );
+    assert_eq!(other, win32::window_placement(two));
+    destroy_fixture(one);
+    destroy_fixture(two);
+}
+
+#[test]
+fn opening_settings_starts_at_the_top_after_scrolling_actions() {
+    let mut app = scenario();
+    let mut cache = Cache::default();
+    send(
+        &mut app,
+        &mut cache,
+        Point::new(922., 310.),
+        &[wheel(-2500.)],
+    );
+    click(&mut app, &mut cache, 798., 26.);
+    let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.));
+    let mut ui = UserInterface::build(app.view(), Size::new(1080., 760.), cache, &mut renderer);
+    let mut scroll = SideScroll::default();
+    ui.operate(&renderer, &mut scroll);
+    assert!(scroll.limit > 0.);
+    assert_eq!(scroll.offset, 0.);
+}
+
+#[test]
+fn interrupted_click_or_drag_does_not_arm_activation() {
+    for mode in [ViewMode::List, ViewMode::Layout] {
+        let mut app = scenario();
+        app.view.group.update(toggle_group::Event::Toggle(mode));
+        let mut cache = Cache::default();
+        send(
+            &mut app,
+            &mut cache,
+            Point::ORIGIN,
+            &[iced::Event::Window(iced::window::Event::RedrawRequested(
+                iced::time::Instant::now(),
+            ))],
+        );
+        let point = if mode == ViewMode::List {
+            Point::new(150., 105.)
+        } else {
+            let card = crate::layout::layout_card_rect(&app.windows[0], &app.layout_geo().0);
+            Point::new(card.left as f32 + 30., card.top as f32 + 80.)
+        };
+        click(&mut app, &mut cache, point.x, point.y);
+        assert!(app.last_click.is_some(), "{mode:?}");
+        let _ = app.update(Message::ControlPressed(true));
+        click(&mut app, &mut cache, point.x, point.y);
+        assert!(app.last_click.is_none() && app.drag.is_none());
+        let _ = app.update(Message::ControlPressed(false));
+        click(&mut app, &mut cache, point.x, point.y);
+        let _ = app.update(Message::Blur);
+        assert!(app.last_click.is_none());
+        click(&mut app, &mut cache, point.x, point.y);
+        send(
+            &mut app,
+            &mut cache,
+            point,
+            &[iced::Event::Mouse(ButtonPressed(Button::Right))],
+        );
+        assert!(app.last_click.is_none() && app.menu.state.is_open());
+        app.menu.cancel();
+        send(
+            &mut app,
+            &mut cache,
+            point,
+            &[iced::Event::Mouse(ButtonPressed(Button::Left))],
+        );
+        let _ = app.update(Message::CardReleased(Point::new(point.x + 4., point.y)));
+        assert!(app.last_click.is_none() && app.drag.is_none());
+    }
+}
+
+#[test]
+fn narrow_batch_preview_keeps_confirmation_and_cancellation_visible() {
+    for language in [Language::ZhCn, Language::ZhTw, Language::En] {
+        let mut app = scenario();
+        app.language = language;
+        app.select_window(11, false);
+        app.select_window(22, true);
+        app.preview_batch_template(LayoutTemplate::QuadrantBottomRight);
+        let renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.));
+        let mut view = app.view();
+        let mut tree = Tree::new(view.as_widget());
+        let root = view.as_widget_mut().layout(
+            &mut tree,
+            &renderer,
+            &Limits::new(Size::ZERO, Size::new(480., 320.)),
+        );
+        let panel = &root.children()[1].children()[1];
+        let buttons = panel.children().last().unwrap();
+        assert_eq!(buttons.children().len(), 2);
+        for item in buttons.children() {
+            let bounds = item.bounds();
+            assert!(bounds.height >= 28. && bounds.width >= 40.);
+            assert!(buttons.bounds().y + bounds.y + bounds.height <= panel.size().height);
+        }
+    }
+}
+
+#[test]
+fn combined_focus_menu_and_ctrl_selection() {
+    use iced::keyboard::{self, key::Named, Key, Modifiers};
+    let key = |key: Key, modifiers| {
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            modifiers,
+            repeat: false,
+            text: None,
+            location: keyboard::Location::Standard,
+            physical_key: keyboard::key::Physical::Unidentified(
+                keyboard::key::NativeCode::Unidentified,
+            ),
+        })
+    };
+    let mut app = scenario();
+    let size = Size::new(1080., 760.);
+    let mut cache = Cache::default();
+    let point = Point::new(130., 120.);
+    send(
+        &mut app,
+        &mut cache,
+        point,
+        &[
+            key(Key::Character("f".into()), Modifiers::CTRL),
+            iced::Event::InputMethod(iced::advanced::input_method::Event::Commit(
+                "Fixture".into(),
+            )),
+        ],
+    );
+    assert_eq!(app.query, "Fixture");
+    click(&mut app, &mut cache, point.x, point.y);
+    send(
+        &mut app,
+        &mut cache,
+        point,
+        &[iced::Event::Mouse(ButtonPressed(Button::Right))],
+    );
+    for named in [Named::ArrowDown, Named::ArrowDown, Named::ArrowUp] {
+        send(
+            &mut app,
+            &mut cache,
+            point,
+            &[key(Key::Named(named), Modifiers::empty())],
+        );
+    }
+    assert_eq!(app.menu.state.menu().highlighted(), Some(MenuItem::Screens));
+    draw(&app, size, 1., "combo-menu");
+    send(
+        &mut app,
+        &mut cache,
+        point,
+        &[key(Key::Named(Named::Escape), Modifiers::empty())],
+    );
+    assert!(!app.menu.state.is_open());
+    assert_eq!(app.query, "Fixture");
+    let ctrl = [
+        iced::Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::CTRL)),
+        iced::Event::Mouse(ButtonPressed(Button::Left)),
+        iced::Event::Mouse(mouse::Event::ButtonReleased(Button::Left)),
+        iced::Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::empty())),
+    ];
+    send(&mut app, &mut cache, Point::new(130., 230.), &ctrl);
+    assert_eq!(app.selected_handles(), [11, 22]);
+    assert!(app.drag.is_none());
+    draw(&app, size, 1., "combo-list");
+    app.view
+        .group
+        .update(toggle_group::Event::Toggle(ViewMode::Layout));
+    send(
+        &mut app,
+        &mut cache,
+        point,
+        &[iced::Event::Window(iced::window::Event::RedrawRequested(
+            iced::time::Instant::now(),
+        ))],
+    );
+    let card = crate::layout::layout_card_rect(&app.windows[0], &app.layout_geo().0);
+    let inside = Point::new(card.left as f32 + 40., card.top as f32 + 80.);
+    send(&mut app, &mut cache, inside, &ctrl);
+    assert_eq!(app.selected_handles(), [22]);
+    send(&mut app, &mut cache, inside, &ctrl);
+    assert_eq!(app.selected_handles(), [11, 22]);
+    assert!(app.drag.is_none());
+    draw(&app, size, 1., "combo-layout");
+    app.settings = Some(view::Section::ForegroundHotKey);
+    app.hotkey_errors[0] = format!("Ctrl+Alt+Space · {}", app.tr("hotkey_unavailable"));
+    draw(&app, size, 1., "combo-conflict");
+    app.hotkey_errors[0].clear();
+    draw(&app, size, 1., "combo-conflict-cleared");
+}
+
+#[test]
+#[ignore = "requires an isolated Windows desktop"]
+fn desktop_combined_show_recalls_only_the_fixture_manager() {
+    let (mut app, [manager, other]) = desktop_list();
+    let untouched = win32::window_placement(other);
+    app.manager_hwnd = manager;
+    win32::apply_window_action(manager, WindowAction::Minimize).unwrap();
+    assert_eq!(
+        win32::window_placement(manager).unwrap().state,
+        WindowState::Minimized
+    );
+    let _ = app.update(Message::GlobalHotKey(
+        crate::global_hotkey::HotKeyEvent::Show,
+    ));
+    let recalled = win32::window_placement(manager).unwrap();
+    println!(
+        "Native recall through HotKeyEvent::Show: {recalled:?}; foreground={}",
+        win32::is_foreground(manager)
+    );
+    assert_eq!(recalled.state, WindowState::Normal);
+    assert_eq!(win32::window_placement(other), untouched);
+    assert!(!crate::model::is_offscreen(&recalled.rect, &app.screens));
+    destroy_fixture(manager);
+    destroy_fixture(other);
+}

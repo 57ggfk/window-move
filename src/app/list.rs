@@ -1,83 +1,75 @@
-use super::preview::pending_preview;
+use super::preview::{fitted_size, pending_preview, private_preview, pushpin};
 use super::view::truncate_title;
 use super::{shortcuts, App, Message, ThumbnailMode};
 use crate::layout::LayoutDirection;
-use crate::model::{Screen, WindowInfo};
+use crate::model::WindowInfo;
 use crate::search::window_matches_query;
 use iced::widget::{column, container, image, mouse_area, row, scrollable, text, Column};
 use iced::{Alignment, Element, Length};
 
-pub(super) const LIST_COLUMN_WIDTH: f32 = 370.0;
-pub(super) const LIST_HEADER_HEIGHT: f32 = 30.0;
-pub(super) const LIST_CARD_HEIGHT: f32 = 88.0;
-pub(super) const LIST_EMPTY_HEIGHT: f32 = 60.0;
-pub(super) const LIST_GROUP_GAP: f32 = 6.0;
-pub(super) const LIST_SPACING: f32 = 4.0;
-
-pub(super) fn list_group_height(wins: usize) -> f32 {
-    LIST_HEADER_HEIGHT
-        + wins as f32 * LIST_CARD_HEIGHT
-        + if wins == 0 {
-            LIST_EMPTY_HEIGHT
-        } else {
-            LIST_GROUP_GAP
-        }
-}
-
-pub(super) fn list_group_heights(
-    screens: &[Screen],
-    groups: &[(usize, Vec<&WindowInfo>)],
-) -> Vec<f32> {
-    (0..screens.len())
-        .map(|screen| {
-            let wins = groups
-                .iter()
-                .find(|(index, _)| *index == screen)
-                .map(|(_, wins)| wins.len())
-                .unwrap_or(0);
-            list_group_height(wins)
-        })
-        .collect()
-}
-
-pub(super) fn list_drop_screen(
-    screens: &[Screen],
-    groups: &[(usize, Vec<&WindowInfo>)],
-    direction: LayoutDirection,
-    x: f32,
-    y: f32,
-) -> Option<usize> {
-    let heights = list_group_heights(screens, groups);
-    match direction {
-        LayoutDirection::Auto => {
-            let column = (x / LIST_COLUMN_WIDTH) as usize;
-            (column < heights.len()
-                && x >= column as f32 * LIST_COLUMN_WIDTH
-                && y >= 0.0
-                && y < heights[column])
-                .then_some(column)
-        }
-        LayoutDirection::Portrait => {
-            let mut offset = 0.0;
-            for (screen, &height) in heights.iter().enumerate() {
-                if x >= 0.0 && x < LIST_COLUMN_WIDTH && y >= offset && y < offset + height {
-                    return Some(screen);
-                }
-                offset += height + LIST_SPACING;
-            }
-            None
-        }
-    }
-}
-
 impl App {
     pub(super) fn list_view(&self) -> Element<'_, Message> {
-        scrollable(self.grouped_list())
-            .id(shortcuts::LIST)
-            .on_scroll(|viewport| Message::ListScrolled(viewport.absolute_offset().y))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
+        let list = scrollable(
+            self.base_grouped_list()
+                .padding(iced::Padding::ZERO.right(14))
+                .width(Length::Fill),
+        )
+        .id(shortcuts::LIST)
+        .on_scroll(|viewport| Message::ListScrolled(viewport.absolute_offset().y))
+        .width(Length::Fill)
+        .height(Length::Fill);
+        let stack = iced::widget::stack![list].clip(true);
+        if self.screens.is_empty()
+            || !self
+                .drag
+                .as_ref()
+                .is_some_and(|drag| drag.list && drag.moved)
+        {
+            return stack.into();
+        }
+        // Keep the scrolled list mounted. Screen targets cover the viewport,
+        // so empty monitors are reachable even after scrolling a long list.
+        let targets = self.screens.iter().enumerate().map(|(index, screen)| {
+            let label = self
+                .tr("a11y_screen_group")
+                .replace("{index}", &(index + 1).to_string());
+            let target = container(text(label).size(15)).center(Length::Fill).style(
+                move |theme: &iced::Theme| {
+                    let mut style = container::bordered_box(theme);
+                    style.background = Some(theme.palette().background.scale_alpha(0.93).into());
+                    style
+                },
+            );
+            let highlight = container(iced::widget::Space::new())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(|theme: &iced::Theme| container::Style {
+                    background: Some(theme.palette().primary.scale_alpha(0.15).into()),
+                    border: iced::Border {
+                        width: 2.,
+                        color: theme.palette().primary,
+                        radius: 4.0.into(),
+                    },
+                    ..Default::default()
+                });
+            mouse_area(iced::widget::hover(target, highlight))
+                .interaction(iced::mouse::Interaction::Grabbing)
+                .on_release(Message::ListDropTarget(screen.target()))
+                .into()
+        });
+        let zones: Element<'_, Message> = match self.direction {
+            LayoutDirection::Auto => iced::widget::Row::with_children(targets)
+                .spacing(4)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into(),
+            LayoutDirection::Portrait => Column::with_children(targets)
+                .spacing(4)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into(),
+        };
+        stack.push(zones).into()
     }
 
     pub(super) fn window_groups(&self) -> Vec<(usize, Vec<&WindowInfo>)> {
@@ -99,107 +91,29 @@ impl App {
             .collect()
     }
 
-    pub(super) fn grouped_list(&self) -> Column<'_, Message> {
-        if self.drag.is_none() {
-            return self.base_grouped_list();
-        }
-        let drag_hint = self.drag.as_ref().and_then(|drag| {
-            let groups: Vec<_> = self
-                .window_groups()
-                .into_iter()
-                .map(|(screen, wins)| {
-                    (
-                        screen,
-                        wins.into_iter()
-                            .filter(|win| win.hwnd != drag.hwnd)
-                            .collect(),
-                    )
-                })
-                .collect();
-            list_drop_screen(
-                &self.screens,
-                &groups,
-                self.direction,
-                drag.cursor.0,
-                drag.cursor.1,
-            )
-        });
-        let mut col = column![].spacing(LIST_SPACING);
-        let groups = self.window_groups();
-        let columns = match self.direction {
-            LayoutDirection::Portrait => 1,
-            LayoutDirection::Auto => self.screens.len().max(1),
-        };
-        for column_index in 0..columns {
-            let screen = column_index.min(self.screens.len().saturating_sub(1));
-            let wins = groups
-                .iter()
-                .find(|(index, _)| *index == screen)
-                .map(|(_, wins)| wins.as_slice())
-                .unwrap_or(&[]);
-            let mut group = column![text(self.screen_label(screen)).size(18)];
-            for win in wins {
-                let card = container(self.window_card(win)).id(shortcuts::row_id(win.hwnd));
-                group = group.push(card);
-            }
-            let highlighted = drag_hint == Some(screen);
-            if wins.is_empty() {
-                group = group.push(self.empty_screen_card(screen, highlighted));
-            } else if highlighted {
-                group = group.push(container(text("松开以移动到此屏幕").size(12)));
-            }
-            let palette = self.palette();
-            col = col.push(container(group.width(LIST_COLUMN_WIDTH)).padding(4).style(
-                move |theme: &iced::Theme| {
-                    let mut style = container::rounded_box(theme);
-                    if highlighted {
-                        style.background = Some(palette.selected_bg.into());
-                        style.border = iced::Border {
-                            color: palette.selected_border,
-                            width: 2.0,
-                            radius: 4.0.into(),
-                        };
-                    }
-                    style
-                },
-            ));
-        }
-        col
-    }
-
     fn base_grouped_list(&self) -> Column<'_, Message> {
         let mut col = column![].spacing(4);
-        for (screen, wins) in self.window_groups() {
+        let groups = self.window_groups();
+        if groups.is_empty() {
+            let key = if self.query.trim().is_empty() {
+                "empty_windows"
+            } else {
+                "empty_results"
+            };
+            return col.push(
+                container(text(self.tr(key)).size(14))
+                    .padding(14)
+                    .width(Length::Fill),
+            );
+        }
+        for (screen, wins) in groups {
             let title = self.screen_label(screen);
-            col = col.push(text(title).size(18));
+            col = col.push(text(title).size(15).line_height(iced::Pixels(22.)));
             for w in wins {
                 col = col.push(container(self.window_card(w)).id(shortcuts::row_id(w.hwnd)));
             }
         }
         col
-    }
-
-    fn empty_screen_card(&self, screen: usize, hovered: bool) -> Element<'_, Message> {
-        let palette = self.palette();
-        let drop = container(text("拖放到此屏幕").size(14))
-            .padding(12)
-            .width(Length::Fill)
-            .height(LIST_EMPTY_HEIGHT)
-            .style(move |theme: &iced::Theme| {
-                let mut style = container::rounded_box(theme);
-                if hovered {
-                    style.background = Some(palette.selected_bg.into());
-                    style.border = iced::Border {
-                        color: palette.selected_border,
-                        width: 2.0,
-                        radius: 4.0.into(),
-                    };
-                }
-                style
-            });
-        mouse_area(drop)
-            .on_release(Message::ListDropTarget(screen))
-            .into()
     }
 
     fn window_card<'a>(&'a self, win: &'a WindowInfo) -> Element<'a, Message> {
@@ -209,25 +123,62 @@ impl App {
             ThumbnailMode::Small => (80, 46),
             ThumbnailMode::Compact => (48, 30),
         };
-        let handle = self
-            .previews
-            .frames
-            .get(&win.hwnd)
-            .map(|preview| &preview.list)
-            .unwrap_or_else(|| pending_preview());
-        let placeholder = image(handle)
+        let preview = if self.privacy_mode {
+            private_preview()
+        } else {
+            self.previews
+                .frames
+                .get(&win.hwnd)
+                .map(|preview| &preview.list)
+                .unwrap_or_else(|| pending_preview())
+        };
+        let image = image(preview)
             .width(thumb_size.0)
             .height(thumb_size.1)
             .content_fit(iced::ContentFit::Contain);
+        let mut thumbnail = iced::widget::stack![image];
+        if win.topmost {
+            let bounds = iced::Size::new(thumb_size.0 as f32, thumb_size.1 as f32);
+            let fitted = fitted_size(preview, bounds);
+            let edge = 18_f32
+                .min(bounds.height * 0.5)
+                .min(fitted.width)
+                .min(fitted.height);
+            let pin = iced::widget::svg(pushpin()).width(edge).height(edge);
+            thumbnail = thumbnail.push(
+                container(
+                    container(pin)
+                        .align_right(fitted.width)
+                        .height(fitted.height),
+                )
+                .center(Length::Fill),
+            );
+        }
         let info = column![
-            text(truncate_title(&win.title, 60)).size(15),
-            text(&win.program).size(12),
-            text(self.window_meta(win)).size(11),
+            container(
+                text(truncate_title(&win.title, 60))
+                    .size(15)
+                    .line_height(iced::Pixels(20.))
+                    .wrapping(text::Wrapping::WordOrGlyph)
+                    .width(Length::Fill)
+            )
+            .max_height(40)
+            .clip(true),
+            container(
+                text(truncate_title(&win.program, 60))
+                    .size(12)
+                    .line_height(iced::Pixels(16.))
+                    .wrapping(text::Wrapping::None)
+                    .width(Length::Fill)
+            )
+            .clip(true),
+            text(self.window_meta(win))
+                .size(11)
+                .line_height(iced::Pixels(14.)),
         ]
+        .width(Length::Fill)
         .spacing(2);
-        let body = row![placeholder, info]
-            .spacing(10)
-            .align_y(Alignment::Center);
+        let body = row![thumbnail, info].spacing(10).align_y(Alignment::Center);
         let selected =
             self.selected == Some(win.hwnd) || self.multi_select.selected.is_selected(win.hwnd);
         let palette = self.palette();
@@ -244,22 +195,15 @@ impl App {
                             width: 2.0,
                             radius: 4.0.into(),
                         };
-                        style.shadow = iced::Shadow {
-                            color: iced::Color::from_rgba(
-                                palette.selected_border.r,
-                                palette.selected_border.g,
-                                palette.selected_border.b,
-                                0.35,
-                            ),
-                            offset: iced::Vector::new(0.0, 1.0),
-                            blur_radius: 4.0,
-                        };
+                        // tiny-skia draws shadows outside the scroll viewport and damage mask.
+                        // The selection border stays inside the row.
                     }
                     style
                 });
-        let area = mouse_area(card).on_press(Message::ListPress(hwnd));
-        let drag = mouse_area(area).on_press(Message::ListDragStart(hwnd, 0.0, 0.0));
-        self.menu.row(win.target(), drag.into())
+        let area = mouse_area(card)
+            .interaction(iced::mouse::Interaction::Pointer)
+            .on_press(Message::ListPress(hwnd));
+        self.menu.row(win.target(), area.into())
     }
 
     fn window_meta(&self, win: &WindowInfo) -> String {

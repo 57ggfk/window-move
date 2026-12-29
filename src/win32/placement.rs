@@ -17,6 +17,10 @@ pub(crate) struct WindowPosition {
 }
 
 impl WindowPosition {
+    pub(crate) fn placement(self) -> WindowPlacement {
+        self.placement
+    }
+
     pub(crate) fn screen(self) -> ScreenTarget {
         self.screen
     }

@@ -1,15 +1,14 @@
-use super::list::list_drop_screen;
 use super::{App, Message};
 use crate::layout::canvas_to_screen_with_origin;
 use crate::model::{Rect, WindowPlacement, WindowState, WindowTarget};
 use crate::win32;
 use iced::{Size, Task};
+use std::time::Instant;
 
-pub(super) fn centered_origin(rect: Rect, screen: &crate::model::Screen) -> (i32, i32) {
-    (
-        screen.rect.left + (screen.rect.width() - rect.width()) / 2,
-        screen.rect.top + (screen.rect.height() - rect.height()) / 2,
-    )
+pub(super) struct CardClick {
+    window: WindowTarget,
+    position: (f32, f32),
+    pressed: Instant,
 }
 
 #[derive(Clone)]
@@ -20,9 +19,8 @@ pub(super) struct Drag {
     maximized_size: Option<(i32, i32)>,
     // Cursor position where the press started (canvas px).
     start: (f32, f32),
+    pressed: Instant,
     pub(super) moved: bool,
-    // List drag cursor in scrollable content coordinates.
-    pub(super) cursor: (f32, f32),
     pub(super) list: bool,
     // Last virtual-screen position applied to the real window.
     pub(super) target: Option<(i32, i32)>,
@@ -57,139 +55,90 @@ impl Drag {
 }
 
 impl App {
+    pub(super) fn card_released(&mut self, position: iced::Point) -> Task<Message> {
+        let previous = self.last_click.take();
+        let Some(drag) = self.drag.as_ref() else {
+            return Task::none();
+        };
+        if self.control_pressed || self.composing || drag.should_move(position.x, position.y) {
+            return self.drag_end();
+        }
+        let click = CardClick {
+            window: drag.window,
+            position: drag.start,
+            pressed: drag.pressed,
+        };
+        self.drag = None;
+        let scale = self.display_scale.max(1.);
+        let double = previous.is_some_and(|first| {
+            first.window == click.window
+                && win32::double_click(
+                    click.pressed.duration_since(first.pressed),
+                    (click.position.0 - first.position.0) * scale,
+                    (click.position.1 - first.position.1) * scale,
+                )
+        });
+        if double {
+            return self.activate_card(click.window);
+        }
+        self.last_click = Some(click);
+        Task::none()
+    }
+
     pub(super) fn list_drag_start(&mut self, hwnd: usize, x: f32, y: f32) {
         if self.view.mode() != super::ViewMode::List
-            || self.control_pressed
             || self.menu.state.is_open()
             || self.drag.is_some()
         {
             return;
         }
-        let Some(win) = self.windows.iter().find(|w| w.hwnd == hwnd) else {
+        let Some(window) = self
+            .windows
+            .iter()
+            .find(|w| w.hwnd == hwnd)
+            .map(|win| win.target())
+        else {
             return;
         };
         self.menu.cancel();
-        self.status.clear();
-        self.selected = Some(hwnd);
-        let y = y + self.list_scroll_y;
+        self.select_window(hwnd, self.control_pressed);
+        if self.control_pressed {
+            return;
+        }
         self.drag = Some(Drag {
             hwnd,
             grab: (0, 0),
             maximized_size: None,
             start: (x, y),
+            pressed: Instant::now(),
             moved: false,
-            cursor: (x, y),
             list: true,
             target: None,
-            window: win.target(),
+            window,
             before: None,
             after: None,
         });
     }
 
-    pub(super) fn list_drag_move(&mut self, x: f32, y: f32) -> Task<Message> {
-        let Some(drag) = self.drag.as_mut() else {
-            return Task::none();
-        };
-        if !drag.list {
-            return Task::none();
+    pub(super) fn list_drag_move(&mut self, x: f32, y: f32) {
+        if let Some(drag) = self.drag.as_mut().filter(|drag| drag.list) {
+            drag.moved = drag.should_move(x, y);
         }
-        drag.cursor = (x, y + self.list_scroll_y);
-        drag.moved |=
-            (drag.cursor.0 - drag.start.0).abs() + (drag.cursor.1 - drag.start.1).abs() >= 4.0;
-        Task::none()
     }
 
-    pub(super) fn list_drag_end(&mut self) -> Task<Message> {
-        let Some(drag) = self.drag.clone() else {
+    pub(super) fn list_drag_end(&mut self) {
+        if self.drag.as_ref().is_some_and(|drag| drag.list) {
+            self.drag = None;
+        }
+    }
+
+    pub(super) fn list_drop_target(&mut self, screen: crate::model::ScreenTarget) -> Task<Message> {
+        let Some(drag) = self.drag.as_ref().filter(|drag| drag.list && drag.moved) else {
             return Task::none();
         };
-        if !drag.list {
-            return Task::none();
-        }
+        let target = drag.window;
         self.drag = None;
-        if !drag.moved {
-            return Task::none();
-        }
-        let groups = self
-            .window_groups()
-            .into_iter()
-            .map(|(screen, wins)| {
-                (
-                    screen,
-                    wins.into_iter()
-                        .filter(|win| win.hwnd != drag.hwnd)
-                        .collect(),
-                )
-            })
-            .collect::<Vec<_>>();
-        let Some(screen) = list_drop_screen(
-            &self.screens,
-            &groups,
-            self.direction,
-            drag.cursor.0,
-            drag.cursor.1,
-        ) else {
-            return Task::none();
-        };
-        self.list_move_selected(drag.hwnd, screen)
-    }
-
-    pub(super) fn list_drop_target(&mut self, screen: usize) -> Task<Message> {
-        if self.drag.is_some() {
-            return Task::none();
-        }
-        let Some(hwnd) = self.selected else {
-            return Task::none();
-        };
-        self.list_move_selected(hwnd, screen)
-    }
-
-    fn list_move_selected(&mut self, hwnd: usize, screen: usize) -> Task<Message> {
-        let Some(win) = self.windows.iter().find(|w| w.hwnd == hwnd).cloned() else {
-            return Task::none();
-        };
-        let target = win.target();
-        let screens = match win32::enumerate_screens() {
-            Ok(screens) => screens,
-            Err(error) => {
-                self.status = format!("读取屏幕失败: {error}");
-                return Task::none();
-            }
-        };
-        let Some(destination) = screens.get(screen) else {
-            self.status = "目标屏幕已断开".into();
-            return Task::none();
-        };
-        let before = match win32::capture_position(target, &screens) {
-            Ok(before) => before,
-            Err(error) => {
-                self.status = format!("移动失败: {error}");
-                return Task::none();
-            }
-        };
-        if !win32::is_current(target) {
-            self.status = "目标窗口已失效".into();
-            return Task::none();
-        }
-        let (left, top) = centered_origin(win.rect, destination);
-        let placement = match win32::move_window_with(hwnd, &|_| (left, top)) {
-            Ok(placement) => placement,
-            Err(error) => {
-                self.status = format!("移动失败: {error}");
-                return Task::none();
-            }
-        };
-        if !win32::is_current(target) {
-            self.status = "目标窗口已失效".into();
-            return Task::none();
-        }
-        if before.changed(placement) {
-            self.last_move = Some(super::UndoBatch::single(before));
-        }
-        self.status = format!("已移动到 ({left}, {top})");
-        let _ = self.sync_window(hwnd, Some(placement));
-        self.request_previews(Some(hwnd))
+        self.run_command(target, super::commands::Command::MoveToScreen(screen))
     }
 
     pub(super) fn drag_start(&mut self, hwnd: usize, cx: f32, cy: f32, viewport: Size) {
@@ -211,8 +160,8 @@ impl App {
             maximized_size: (state == WindowState::Maximized)
                 .then(|| (rect.width(), rect.height())),
             start: (cx, cy),
+            pressed: Instant::now(),
             moved: false,
-            cursor: (cx, cy),
             list: false,
             target: None,
             window,

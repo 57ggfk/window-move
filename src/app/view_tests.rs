@@ -107,9 +107,9 @@ fn narrow_toolbar_wraps_above_content_and_reserves_the_sidebar() {
                 .layout(&mut tree, &renderer, &limits);
             let toolbar = &root.children()[0];
             let content = &root.children()[1];
-            assert_eq!(toolbar.children().len(), 7);
+            assert_eq!(toolbar.children().len(), 6);
             let first = toolbar.children()[0].bounds();
-            let last = toolbar.children()[6].bounds();
+            let last = toolbar.children()[5].bounds();
             if width == 480.0 {
                 assert!(last.y >= first.y + first.height);
             } else if width == 1080.0 {

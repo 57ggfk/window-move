@@ -2,7 +2,7 @@ use super::commands::{screen_at_cursor, Command, ACTIONS};
 use super::{App, Message, ViewMode};
 use crate::model::{WindowAction, WindowInfo, WindowTarget};
 use crate::search::window_matches_query;
-use crate::templates::{target_screen_index, LayoutTemplate};
+use crate::templates::LayoutTemplate;
 use iced::{Element, Task};
 use iced_cube::{context_menu, dropdown_menu};
 
@@ -35,6 +35,7 @@ pub(super) enum TemplateMenuItem {
 }
 
 pub(super) struct TemplateMenu {
+    pub(super) target: Option<WindowTarget>,
     pub(super) state: dropdown_menu::State<TemplateMenuItem>,
     pub(super) generation: u64,
 }
@@ -43,6 +44,7 @@ impl Default for TemplateMenu {
     fn default() -> Self {
         Self {
             state: dropdown_menu::State::new([]),
+            target: None,
             generation: 0,
         }
     }
@@ -51,25 +53,16 @@ impl Default for TemplateMenu {
 impl TemplateMenu {
     pub(super) fn entries(app: &App) -> Vec<dropdown_menu::Entry<TemplateMenuItem>> {
         use dropdown_menu::{item, separator, submenu};
-        let cursor = crate::win32::cursor_position()
-            .ok()
-            .and_then(|point| screen_at_cursor(&app.screens, point))
-            .map(|(index, _)| index);
-        let selected_screen = app.selected_window().map(|win| win.screen);
-        let target_screen = target_screen_index(&app.screens, cursor, selected_screen);
+        let target_screen = app.selected_window().map(|win| win.screen);
         let title = target_screen.map_or_else(
             || app.tr("layout_templates").to_string(),
             |index| {
-                format!(
-                    "{} · {}",
-                    app.tr("layout_templates"),
-                    app.tr("template_screen")
-                        .replace("{screen}", &(index + 1).to_string())
-                )
+                app.tr("template_screen")
+                    .replace("{screen}", &(index + 1).to_string())
             },
         );
-        let mut entries = vec![dropdown_menu::item(TemplateMenuItem::Single(6), title)];
-        for (index, template) in SINGLE_TEMPLATES[..6].iter().enumerate() {
+        let mut entries = vec![dropdown_menu::group_label(title)];
+        for (index, template) in SINGLE_TEMPLATES.iter().enumerate() {
             entries.push(item(
                 TemplateMenuItem::Single(index),
                 app.tr(template.label_key()),
@@ -95,10 +88,16 @@ impl TemplateMenu {
     pub(super) fn cancel(&mut self) {
         self.generation += 1;
         self.state = dropdown_menu::State::new([]);
+        self.target = None;
     }
 
-    pub(super) fn toggle(&mut self, entries: Vec<dropdown_menu::Entry<TemplateMenuItem>>) {
+    pub(super) fn open(
+        &mut self,
+        target: WindowTarget,
+        entries: Vec<dropdown_menu::Entry<TemplateMenuItem>>,
+    ) {
         self.generation += 1;
+        self.target = Some(target);
         self.state = dropdown_menu::State::new(entries);
         let _ = self.state.update(dropdown_menu::Event::Toggle);
     }
@@ -229,6 +228,7 @@ impl App {
         }
         match event {
             Event::Open(target, _) | Event::OpenFromKeyboard(target) => {
+                self.list_drag_end();
                 let layout = self.view.mode() == ViewMode::Layout;
                 if layout
                     && (self.drag.is_some()
@@ -244,7 +244,6 @@ impl App {
                     self.status = self.tr("target_stale").into();
                     return Task::none();
                 };
-                self.template_menu.cancel();
                 self.select_window(target.hwnd, false);
                 self.menu.opened_at = index;
                 self.status.clear();
