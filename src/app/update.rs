@@ -114,7 +114,10 @@ impl App {
                 }
                 self.composing = active;
             }
-            Message::Focus => self.blurred = false,
+            Message::Focus => {
+                self.blurred = false;
+                self.sync_foreground();
+            }
             Message::Blur => {
                 self.blurred = true;
                 self.composing = false;
@@ -122,6 +125,7 @@ impl App {
                 self.shift_pressed = false;
                 self.menu.cancel();
                 self.template_menu.cancel();
+                self.sync_foreground();
                 return self.drag_end();
             }
             Message::SearchSubmitted => {}
@@ -556,6 +560,7 @@ impl App {
             } => {
                 return self.desktop_changed(placements, reordered);
             }
+            Message::ForegroundChanged(foreground) => self.foreground = foreground,
             Message::PreviewReady(hwnd, generation, preview) => {
                 self.previews.accept(hwnd, generation, preview);
             }

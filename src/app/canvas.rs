@@ -140,6 +140,7 @@ impl App {
             z_order: self.z_order.clone(),
             selected: self.selected,
             selected_set: self.multi_select.selected.handles().collect(),
+            foreground: self.foreground,
             query: self.query.clone(),
             direction: self.direction,
             palette: self.palette(),
@@ -164,6 +165,7 @@ pub(super) struct LayoutCanvas {
     z_order: Vec<WindowTarget>,
     selected: Option<usize>,
     selected_set: std::collections::HashSet<usize>,
+    foreground: Option<WindowTarget>,
     query: String,
     direction: LayoutDirection,
     palette: crate::theme::ThemePalette,
@@ -548,6 +550,16 @@ impl LayoutCanvas {
                 paint_card_stroke(frame, card.rect, stroke_color, stroke_width);
             });
         }
+        if let Some(card) = self.foreground_card(&version.cards) {
+            push_layer(&|frame| {
+                let (stroke_color, stroke_width) = if card.dragging {
+                    (palette.drag_border, 2.5)
+                } else {
+                    (palette.selected_border, 2.0)
+                };
+                paint_card_stroke(frame, card.rect, stroke_color, stroke_width);
+            });
+        }
         if let (Some(bar), Some(visual)) = (scrollbar, scrollbar_state) {
             push_layer(&|frame| {
                 let (track_color, thumb_color) = crate::theme::scrollbar_colors(theme, visual);
@@ -661,6 +673,7 @@ struct CanvasKey {
     scrollbar: Option<(LayoutScrollbar, ScrollbarState)>,
     preview_revision: u64,
     source: Source,
+    foreground: Option<WindowTarget>,
     cards: Vec<CardKey>,
 }
 
@@ -730,8 +743,31 @@ impl LayoutCanvas {
             scrollbar,
             preview_revision: self.preview_revision,
             source: self.source,
+            foreground: self.foreground,
             cards,
         }
+    }
+
+    fn foreground_card<'a>(&self, cards: &'a [CardKey]) -> Option<&'a CardKey> {
+        if self.selected_set.len() > 1 {
+            return None;
+        }
+        let selected = self.selected?;
+        let card = cards
+            .iter()
+            .find(|card| card.target.hwnd == selected && card.selected)?;
+        let win = self.windows.iter().find(|win| win.hwnd == selected)?;
+        if win.state == WindowState::Minimized || self.foreground != Some(win.target()) {
+            return None;
+        }
+        if self
+            .drag
+            .as_ref()
+            .is_some_and(|drag| drag.moved && drag.hwnd != selected)
+        {
+            return None;
+        }
+        Some(card)
     }
 
     pub(super) fn draw_order(&self) -> Vec<&WindowInfo> {

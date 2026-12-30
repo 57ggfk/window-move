@@ -14,6 +14,7 @@ pub(super) struct DesktopSnapshot {
     screens: Vec<Screen>,
     placements: HashMap<WindowTarget, Option<WindowPlacement>>,
     order: Option<Vec<WindowTarget>>,
+    foreground: Option<WindowTarget>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -34,6 +35,20 @@ impl DesktopSnapshot {
         placements: Vec<Observation>,
         order: Option<Vec<WindowTarget>>,
     ) -> DesktopChange {
+        let foreground = self.foreground.clone();
+        self.observe_with_foreground(screens, placements, order, foreground)
+            .0
+    }
+
+    fn observe_with_foreground(
+        &mut self,
+        screens: Vec<Screen>,
+        placements: Vec<Observation>,
+        order: Option<Vec<WindowTarget>>,
+        foreground: Option<WindowTarget>,
+    ) -> (DesktopChange, bool) {
+        let foreground_changed = self.foreground != foreground;
+        self.foreground = foreground;
         let reordered = order.is_some() && self.order != order;
         // After an incomplete chain the next complete sample must be delivered,
         // even if it has returned to the previous order.
@@ -50,7 +65,7 @@ impl DesktopSnapshot {
             }
         }
         self.placements = placements.into_iter().collect();
-        if screens_changed {
+        let change = if screens_changed {
             DesktopChange::ScreensChanged
         } else if members_changed || changed.len() >= DESKTOP_QUEUE {
             // Show desktop can minimize many windows within a single poll.
@@ -62,7 +77,8 @@ impl DesktopSnapshot {
             }
         } else {
             DesktopChange::None
-        }
+        };
+        (change, foreground_changed)
     }
 }
 
@@ -111,9 +127,14 @@ impl WatchDesktop {
                         .iter()
                         .map(|win| (win.target(), win32::window_placement(win.hwnd)))
                         .collect();
+                    let previous_foreground = snapshot.foreground.clone();
+                    let foreground = win32::foreground_window_target();
                     // Back pressure belongs on this watcher thread. A temporarily
                     // full channel must not permanently stop desktop updates.
-                    let message = match snapshot.observe(screens, placements, order) {
+                    let (change, _) =
+                        snapshot.observe_with_foreground(screens, placements, order, foreground);
+                    let foreground_changed = snapshot.foreground != previous_foreground;
+                    let message = match change {
                         DesktopChange::WindowListChanged => Some(Message::DesktopWindowListChanged),
                         DesktopChange::ScreensChanged => {
                             Some(Message::DesktopBaseline(snapshot.clone()))
@@ -128,8 +149,21 @@ impl WatchDesktop {
                             reordered,
                         }),
                     };
+                    let foreground_covered = matches!(
+                        message,
+                        Some(Message::DesktopBaseline(_) | Message::DesktopWindowListChanged)
+                    );
                     if let Some(message) = message {
                         if block_on(sender.send(message)).is_err() {
+                            break;
+                        }
+                    }
+                    if foreground_changed && !foreground_covered {
+                        if block_on(
+                            sender.send(Message::ForegroundChanged(snapshot.foreground.clone())),
+                        )
+                        .is_err()
+                        {
                             break;
                         }
                     }
@@ -147,6 +181,7 @@ impl App {
     // The first poll can differ from the UI's enumeration even with identical
     // monitors. Compare the complete baseline once, then consume watcher deltas.
     pub(super) fn reconcile_desktop(&mut self, snapshot: DesktopSnapshot) -> Task<Message> {
+        self.foreground = snapshot.foreground.clone();
         if self.screens != snapshot.screens {
             return self.update(Message::DesktopScreensChanged(snapshot.screens));
         }
@@ -168,6 +203,10 @@ impl App {
             }
         }
         self.desktop_changed(changed, true)
+    }
+
+    pub(super) fn sync_foreground(&mut self) {
+        self.foreground = win32::foreground_window_target();
     }
 
     pub(super) fn sync_z_order(&mut self) {
@@ -289,6 +328,7 @@ impl App {
         }
         self.layout_scroll = self.layout_scroll.min(self.layout_max_scroll());
         self.reveal_strip_items();
+        self.sync_foreground();
     }
 
     pub(super) fn sync_window(
@@ -630,6 +670,82 @@ mod preview_tests {
             DesktopChange::WindowListChanged
         );
         assert_eq!(snapshot.sample(screens, minimized), DesktopChange::None);
+    }
+
+    #[test]
+    fn foreground_change_is_independent_of_order_and_placements() {
+        let mut snapshot = DesktopSnapshot::default();
+        let screens = vec![screen(1)];
+        let a = WindowTarget { hwnd: 1, pid: 10 };
+        let b = WindowTarget { hwnd: 2, pid: 20 };
+        let p = placement(640, WindowState::Normal);
+        let entries = vec![(a, Some(p)), (b, Some(p))];
+        let order = Some(vec![b, a]);
+
+        let (change, foreground_changed) =
+            snapshot.observe_with_foreground(screens.clone(), entries.clone(), order.clone(), None);
+        assert_eq!(change, DesktopChange::ScreensChanged);
+        assert!(!foreground_changed);
+
+        let (change, foreground_changed) = snapshot.observe_with_foreground(
+            screens.clone(),
+            entries.clone(),
+            order.clone(),
+            Some(a),
+        );
+        assert_eq!(change, DesktopChange::None);
+        assert!(foreground_changed);
+        assert_eq!(snapshot.foreground, Some(a));
+
+        let (change, foreground_changed) = snapshot.observe_with_foreground(
+            screens.clone(),
+            entries.clone(),
+            order.clone(),
+            Some(b),
+        );
+        assert_eq!(change, DesktopChange::None);
+        assert!(foreground_changed);
+        assert_eq!(snapshot.foreground, Some(b));
+
+        let (change, foreground_changed) =
+            snapshot.observe_with_foreground(screens, entries, order, Some(b));
+        assert_eq!(change, DesktopChange::None);
+        assert!(!foreground_changed);
+    }
+
+    #[test]
+    fn baseline_and_foreground_messages_update_without_capture() {
+        let mut app = App::default();
+        app.screens = vec![screen(1)];
+        let target = WindowTarget { hwnd: 11, pid: 10 };
+        let p = placement(640, WindowState::Normal);
+        app.windows.push(WindowInfo {
+            hwnd: target.hwnd,
+            pid: target.pid,
+            title: "Fixture".into(),
+            program: "fixture.exe".into(),
+            screen: 0,
+            rect: p.rect,
+            state: p.state,
+            topmost: p.topmost,
+        });
+        app.z_order.push(target);
+        let mut snapshot = DesktopSnapshot::default();
+        snapshot.observe_with_foreground(
+            app.screens.clone(),
+            vec![(target, Some(p))],
+            Some(vec![target]),
+            Some(target),
+        );
+        let generation = app.previews.generation;
+        let _ = app.update(Message::DesktopBaseline(snapshot));
+        assert_eq!(app.foreground, Some(target));
+        assert_eq!(app.previews.generation, generation);
+
+        let other = WindowTarget { hwnd: 22, pid: 20 };
+        let _ = app.update(Message::ForegroundChanged(Some(other)));
+        assert_eq!(app.foreground, Some(other));
+        assert_eq!(app.previews.generation, generation);
     }
 
     #[test]

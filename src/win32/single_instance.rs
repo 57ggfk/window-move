@@ -453,6 +453,9 @@ pub fn is_foreground(hwnd: usize) -> bool {
 
 pub fn foreground_window_target() -> Option<crate::model::WindowTarget> {
     let hwnd = unsafe { GetForegroundWindow() };
+    if !is_foreground(hwnd) || unsafe { IsWindowVisible(hwnd) == 0 } {
+        return None;
+    }
     let pid = super::windows::window_pid(hwnd)?;
     Some(crate::model::WindowTarget { hwnd, pid })
 }
