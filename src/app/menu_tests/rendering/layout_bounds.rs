@@ -53,6 +53,7 @@ fn add_maximized(app: &mut App, rect: Rect, preview: (u32, u32)) {
             list: handle.clone(),
             layout: handle,
             captured: true,
+            icon: None,
         },
     );
 }
@@ -145,6 +146,7 @@ fn overlapping_cards(dark: bool) -> App {
                 list: handle.clone(),
                 layout: handle,
                 captured: true,
+                icon: None,
             },
         );
     }

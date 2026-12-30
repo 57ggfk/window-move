@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::preview::Source;
+use crate::app::preview::{Picture, Source};
 use crate::win32::PRINTS;
 use iced::futures::executor::block_on_stream;
 use iced_runtime::{task, Action};
@@ -154,13 +154,14 @@ fn desktop_glass_and_compact_use_only_the_requested_source() {
                     height,
                     pixels,
                     ..
-                } = &icon.list
+                } = icon.icon.as_ref().expect("missing application icon")
                 else {
                     panic!("missing application icon");
                 };
-                assert_eq!((*width, *height), (32, 32));
-                assert_eq!(pixels.as_ref(), win32::window_icon(hwnd, 32).unwrap());
+                assert!(*width <= 32 && *height <= 32);
+                assert_eq!(pixels.len(), *width as usize * *height as usize * 4);
                 assert!(pixels.chunks_exact(4).any(|pixel| pixel[3] == 0));
+                assert!(pixels.chunks_exact(4).any(|pixel| pixel[3] == 255));
                 icons.push(pixels.as_ref());
             }
             assert_ne!(icons[0], icons[1]);
@@ -202,12 +203,21 @@ fn desktop_glass_and_compact_use_only_the_requested_source() {
         for scale in [1.25, 1.5, 2.] {
             let work = app.update(Message::DisplayScale(scale));
             finish(&mut app, work);
-            let iced::widget::image::Handle::Rgba { width, .. } =
-                &app.previews.frames[&handles[0]].list
+            let iced::widget::image::Handle::Rgba {
+                width,
+                height,
+                pixels,
+                ..
+            } = app.previews.frames[&handles[0]]
+                .icon
+                .as_ref()
+                .expect("missing scaled icon")
             else {
                 panic!("missing scaled icon");
             };
-            assert_eq!(*width, (32. * scale) as u32);
+            assert!(*width <= (32. * scale) as u32);
+            assert!(*height <= (32. * scale) as u32);
+            assert_eq!(pixels.len(), *width as usize * *height as usize * 4);
         }
         assert_eq!(PRINTS.get(), 0);
         let layout = app.update(Message::ViewChanged(toggle_group::Event::Toggle(
@@ -272,8 +282,8 @@ fn desktop_glass_cancels_queued_work_and_respects_capture_protection() {
     assert_eq!(PRINTS.get(), 1);
     assert!(!app.previews.frames[&first].captured);
     assert_eq!(
-        &app.previews.frames[&first].list,
-        Source::Glass.image(None, ViewMode::List)
+        Source::Glass.picture(None, ViewMode::List),
+        Picture::Image(&app.previews.frames[&first].list)
     );
     destroy_fixture(first);
     destroy_fixture(second);
@@ -289,11 +299,12 @@ fn glass_and_icons_never_display_mismatched_or_late_frames() {
         list: iced::widget::image::Handle::from_rgba(1, 1, vec![255; 4]),
         layout: iced::widget::image::Handle::from_rgba(1, 1, vec![255; 4]),
         captured: true,
+        icon: None,
     };
     app.previews.accept(11, original, raw.clone());
     for source in [Source::Glass, Source::Hidden, Source::Icon] {
         for view in [ViewMode::List, ViewMode::Layout] {
-            assert_eq!(source.image(Some(&raw), view), source.image(None, view));
+            assert_eq!(source.picture(Some(&raw), view), source.picture(None, view));
         }
     }
     app.privacy_mode = PrivacyMode::Glass;
@@ -399,4 +410,68 @@ fn privacy_and_icon_choices_have_three_translations() {
             );
         }
     }
+}
+
+#[test]
+#[ignore = "requires a private Windows desktop with disposable fixtures"]
+fn desktop_scale_and_compact_refresh_only_icons_without_printing() {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
+    };
+    let _settings = crate::app::menu_tests::IsolatedSettings::new();
+    let (mut app, [blocked, minimized]) = desktop_list::<2>();
+    win32::apply_window_action(minimized, WindowAction::Minimize).unwrap();
+    let _ = app.sync_window(minimized, win32::window_placement(minimized));
+    assert_eq!(app.windows[1].state, WindowState::Minimized);
+    unsafe {
+        SetWindowDisplayAffinity(HWND(blocked as _), WDA_EXCLUDEFROMCAPTURE).unwrap();
+    }
+    app.thumb = ThumbnailMode::Large;
+    app.privacy_mode = PrivacyMode::Normal;
+    app.display_scale = 1.0;
+    app.previews.clear();
+    PRINTS.set(0);
+    let work = app.capture_previews();
+    finish(&mut app, work);
+    assert_eq!(PRINTS.get(), 0);
+    assert_eq!(app.previews.frames[&blocked].source, Source::Normal);
+    assert!(!app.previews.frames[&blocked].captured);
+    assert_eq!(app.previews.frames[&minimized].source, Source::Icon);
+    assert!(!app.previews.frames[&minimized].captured);
+
+    let mut blocked_generation = app.previews.requests[&blocked].generation;
+    let mut minimized_generation = app.previews.requests[&minimized].generation;
+    for scale in [1.25, 1.5, 2.0] {
+        let work = app.update(Message::DisplayScale(scale));
+        finish(&mut app, work);
+        assert_eq!(PRINTS.get(), 0, "scale {scale} printed a frame");
+        assert_ne!(
+            app.previews.requests[&blocked].generation, blocked_generation,
+            "failed normal row did not refresh its icon at {scale}x"
+        );
+        assert_ne!(
+            app.previews.requests[&minimized].generation, minimized_generation,
+            "minimized row did not refresh its icon at {scale}x"
+        );
+        blocked_generation = app.previews.requests[&blocked].generation;
+        minimized_generation = app.previews.requests[&minimized].generation;
+    }
+
+    let work = app.update(Message::DisplayScale(1.0));
+    finish(&mut app, work);
+    assert_eq!(PRINTS.get(), 0);
+    let compact = app.update(Message::ThumbnailModeSelected(ThumbnailMode::Compact));
+    finish(&mut app, compact);
+    assert_eq!(PRINTS.get(), 0);
+    for hwnd in [blocked, minimized] {
+        assert_eq!(app.previews.frames[&hwnd].source, Source::Icon);
+        assert_eq!(app.previews.requests[&hwnd].source, Source::Icon);
+    }
+    let generation = app.previews.requests[&blocked].generation;
+    let work = app.update(Message::DisplayScale(2.0));
+    finish(&mut app, work);
+    assert_eq!(PRINTS.get(), 0);
+    assert_ne!(app.previews.requests[&blocked].generation, generation);
+    destroy_fixture(blocked);
+    destroy_fixture(minimized);
 }

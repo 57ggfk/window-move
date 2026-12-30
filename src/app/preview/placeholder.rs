@@ -1,27 +1,247 @@
-use crate::win32::ICON_SIZE;
-use iced::widget::image;
+use crate::theme::ThemePalette;
+use iced::widget::{canvas, image, svg};
+use iced::{Color, Point, Rectangle, Size};
 
-pub(in crate::app) fn pending_preview() -> &'static image::Handle {
-    static PENDING: std::sync::OnceLock<image::Handle> = std::sync::OnceLock::new();
-    PENDING.get_or_init(|| notepad_placeholder(240, 136, None))
+pub(in crate::app) fn fallback_icon() -> &'static svg::Handle {
+    static ICON: std::sync::OnceLock<svg::Handle> = std::sync::OnceLock::new();
+    const ICON_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+      <defs>
+        <linearGradient id="tile" x1="3" y1="2" x2="29" y2="30" gradientUnits="userSpaceOnUse">
+          <stop offset="0" stop-color="#5a9bf7"/>
+          <stop offset="1" stop-color="#2f6fd0"/>
+        </linearGradient>
+      </defs>
+      <rect x="1.5" y="1.5" width="29" height="29" rx="7.5" fill="url(#tile)" stroke="#245ba8" stroke-width="1"/>
+      <rect x="6.5" y="8" width="19" height="16" rx="2.4" fill="#ffffff" fill-opacity="0.95"/>
+      <path d="M6.5 12.4h19" stroke="#9ab8e5" stroke-width="1.25"/>
+      <rect x="9" y="15.5" width="10.5" height="2" rx="1" fill="#82a5d7"/>
+      <rect x="9" y="19.2" width="6.5" height="2" rx="1" fill="#b2c8e7"/>
+    </svg>"##;
+    ICON.get_or_init(|| svg::Handle::from_memory(ICON_SVG))
 }
 
-pub(super) fn fallback_icon() -> &'static image::Handle {
-    static ICON: std::sync::OnceLock<image::Handle> = std::sync::OnceLock::new();
-    ICON.get_or_init(|| {
-        let mut pixels = Vec::with_capacity(32 * 32 * 4);
-        for y in 0..32 {
-            for x in 0..32 {
-                let color = match (x, y) {
-                    (5..=26, 11..=24) | (6..=8 | 11..=13, 7..=8) => [230, 241, 252, 255],
-                    (2..=29, 4..=27) => [59, 111, 172, 255],
-                    _ => [0; 4],
-                };
-                pixels.extend_from_slice(&color);
-            }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::app) enum IconPlacement {
+    Centered { edge: f32 },
+    TopLeft { edge: f32, inset: f32, top: f32 },
+}
+
+impl IconPlacement {
+    pub(super) fn edge(self) -> f32 {
+        match self {
+            Self::Centered { edge } | Self::TopLeft { edge, .. } => edge,
         }
-        image::Handle::from_rgba(32, 32, pixels)
-    })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct PlaceholderColors {
+    pub(super) surface: Color,
+    pub(super) border: Color,
+    pub(super) titlebar: Color,
+    pub(super) skeleton: Color,
+}
+
+impl PlaceholderColors {
+    fn with_opacity(self, opacity: f32) -> Self {
+        let opacity = opacity.clamp(0.0, 1.0);
+        let apply = |color: Color| Color {
+            a: color.a * opacity,
+            ..color
+        };
+        Self {
+            surface: apply(self.surface),
+            border: apply(self.border),
+            titlebar: apply(self.titlebar),
+            skeleton: apply(self.skeleton),
+        }
+    }
+}
+
+fn mix(left: Color, right: Color, amount: f32) -> Color {
+    let amount = amount.clamp(0.0, 1.0);
+    Color::from_rgba(
+        left.r + (right.r - left.r) * amount,
+        left.g + (right.g - left.g) * amount,
+        left.b + (right.b - left.b) * amount,
+        left.a + (right.a - left.a) * amount,
+    )
+}
+
+fn over(background: Color, foreground: Color) -> Color {
+    let alpha = foreground.a.clamp(0.0, 1.0);
+    Color::from_rgba(
+        foreground.r * alpha + background.r * (1.0 - alpha),
+        foreground.g * alpha + background.g * (1.0 - alpha),
+        foreground.b * alpha + background.b * (1.0 - alpha),
+        1.0,
+    )
+}
+
+pub(super) fn placeholder_colors(palette: ThemePalette) -> PlaceholderColors {
+    let surface = over(palette.screen_bg, palette.card_bg);
+    let border = mix(surface, palette.card_border, 0.58);
+    PlaceholderColors {
+        surface,
+        border,
+        titlebar: mix(surface, palette.card_border, 0.18),
+        skeleton: mix(surface, palette.card_border, 0.29),
+    }
+}
+
+fn titlebar_height(height: f32, placement: IconPlacement) -> f32 {
+    let base = (height * 0.22).clamp(8.0, 30.0);
+    match placement {
+        IconPlacement::Centered { .. } => base,
+        IconPlacement::TopLeft { edge, top, .. } => base.max(edge + top * 2.0).min(height * 0.42),
+    }
+}
+
+fn raster_logical_side(handle: &image::Handle, display_scale: f32) -> Option<f32> {
+    match handle {
+        image::Handle::Rgba { width, height, .. } => {
+            Some(*width.min(height) as f32 / display_scale.max(0.01))
+        }
+        _ => None,
+    }
+}
+
+fn icon_bounds(
+    bounds: Rectangle,
+    placement: IconPlacement,
+    icon: Option<&image::Handle>,
+    display_scale: f32,
+) -> Rectangle {
+    let requested = placement.edge().min(bounds.width).min(bounds.height);
+    let edge = icon
+        .and_then(|handle| raster_logical_side(handle, display_scale))
+        .map_or(requested, |native| native.min(requested));
+    let left = match placement {
+        IconPlacement::Centered { .. } => bounds.x + (bounds.width - edge) / 2.0,
+        IconPlacement::TopLeft { inset, .. } => bounds.x + inset.min(bounds.width),
+    };
+    let top = match placement {
+        IconPlacement::Centered { .. } => bounds.y + (bounds.height - edge) / 2.0,
+        IconPlacement::TopLeft { top, .. } => bounds.y + top.min(bounds.height),
+    };
+    Rectangle::new(Point::new(left, top), Size::new(edge, edge))
+}
+
+pub(in crate::app) fn draw_window_placeholder(
+    frame: &mut canvas::Frame,
+    bounds: Rectangle,
+    palette: ThemePalette,
+    icon: Option<&image::Handle>,
+    placement: IconPlacement,
+    display_scale: f32,
+    opacity: f32,
+) {
+    if bounds.width <= 1.0 || bounds.height <= 1.0 {
+        return;
+    }
+    let colors = placeholder_colors(palette).with_opacity(opacity);
+    let radius = (bounds.width.min(bounds.height) * 0.11).clamp(2.5, 7.5);
+    let base = canvas::Path::rounded_rectangle(bounds.position(), bounds.size(), radius.into());
+    frame.fill(&base, colors.border);
+    if bounds.width <= 2.0 || bounds.height <= 2.0 {
+        return;
+    }
+    let inner = Rectangle {
+        x: bounds.x + 1.0,
+        y: bounds.y + 1.0,
+        width: bounds.width - 2.0,
+        height: bounds.height - 2.0,
+    };
+    let inner_radius = (radius - 1.0).max(0.0);
+    frame.fill(
+        &canvas::Path::rounded_rectangle(inner.position(), inner.size(), inner_radius.into()),
+        colors.surface,
+    );
+
+    let titlebar = titlebar_height(inner.height, placement);
+    if inner.height >= 24.0 && titlebar < inner.height - 1.0 {
+        let path = canvas::Path::rounded_rectangle(
+            inner.position(),
+            Size::new(inner.width, titlebar),
+            iced::border::Radius {
+                top_left: inner_radius,
+                top_right: inner_radius,
+                bottom_left: 0.0,
+                bottom_right: 0.0,
+            },
+        );
+        frame.fill(&path, colors.titlebar);
+        frame.fill_rectangle(
+            Point::new(inner.x, inner.y + titlebar - 0.5),
+            Size::new(inner.width, 1.0),
+            colors.border,
+        );
+    }
+
+    let content_height = (inner.height - titlebar).max(0.0);
+    if inner.width >= 72.0 && content_height >= 18.0 {
+        let bar_height = (content_height * 0.10).clamp(3.5, 7.0);
+        for (offset, width_ratio) in [(0.22, 0.30), (0.42, 0.21)] {
+            let bar = canvas::Path::rounded_rectangle(
+                Point::new(
+                    inner.x + inner.width * 0.12,
+                    inner.y + titlebar + content_height * offset,
+                ),
+                Size::new(inner.width * width_ratio, bar_height),
+                (bar_height / 2.0).into(),
+            );
+            frame.fill(&bar, colors.skeleton);
+        }
+    }
+
+    let icon_bounds = icon_bounds(bounds, placement, icon, display_scale);
+    if icon_bounds.width > 0.0 {
+        if let Some(handle) = icon {
+            frame.draw_image(
+                icon_bounds,
+                canvas::Image::new(handle).opacity(opacity.clamp(0.0, 1.0)),
+            );
+        } else {
+            frame.draw_svg(
+                icon_bounds,
+                iced::advanced::svg::Svg::new(fallback_icon().clone())
+                    .opacity(opacity.clamp(0.0, 1.0)),
+            );
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(in crate::app) struct PlaceholderCanvas {
+    pub(in crate::app) palette: ThemePalette,
+    pub(in crate::app) icon: Option<image::Handle>,
+    pub(in crate::app) placement: IconPlacement,
+    pub(in crate::app) display_scale: f32,
+}
+
+impl canvas::Program<crate::app::Message> for PlaceholderCanvas {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &iced::Renderer,
+        _theme: &iced::Theme,
+        bounds: Rectangle,
+        _cursor: iced::mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        draw_window_placeholder(
+            &mut frame,
+            Rectangle::new(Point::ORIGIN, bounds.size()),
+            self.palette,
+            self.icon.as_ref(),
+            self.placement,
+            self.display_scale,
+            1.0,
+        );
+        vec![frame.into_geometry()]
+    }
 }
 
 // Generate a frosted surface once from soft colour fields. It never receives
@@ -107,89 +327,280 @@ pub(in crate::app) fn pushpin() -> iced::widget::svg::Handle {
         .clone()
 }
 
-pub(super) fn notepad_placeholder(
-    width: usize,
-    height: usize,
-    icon: Option<&[u8]>,
-) -> image::Handle {
-    let mut pixels = vec![255u8; width * height * 4];
-    let mut fill = |left: usize, top: usize, span: usize, rows: usize, color: [u8; 3]| {
-        for row in pixels.chunks_exact_mut(width * 4).skip(top).take(rows) {
-            for pixel in row.chunks_exact_mut(4).skip(left).take(span) {
-                pixel[..3].copy_from_slice(&color);
-            }
-        }
-    };
-    let chrome = [221, 232, 246];
-    let ink = [81, 100, 125];
-    let line = [220, 227, 236];
-    let white = [255, 255, 255];
-    let tab_width = (width / 2).min(width - 84);
-    fill(0, 0, width, 40, chrome);
-    fill(8, 4, tab_width - 4, 36, white);
-    fill(6, 6, tab_width, 34, white);
-    if tab_width > 64 {
-        fill(46, 20, tab_width - 58, 4, line);
-    }
-    fill(width - 74, 21, 11, 2, ink);
-    fill(width - 47, 16, 11, 11, ink);
-    fill(width - 45, 18, 7, 7, chrome);
-    for offset in 0..11 {
-        fill(width - 22 + offset, 16 + offset, 2, 2, ink);
-        fill(width - 12 - offset, 16 + offset, 2, 2, ink);
-    }
-    fill(0, 40, width, 18, [247, 249, 252]);
-    for start in [12, 46, 80] {
-        fill(start, 47, 22, 4, [188, 200, 217]);
-    }
-    fill(0, 58, width, 1, line);
-    fill(12, 70, 2, 13, [50, 117, 204]);
-    fill(0, height - 11, width, 11, [242, 246, 251]);
-    fill(0, height - 11, width, 1, line);
-    if icon.is_none() {
-        fill(15, 10, 20, 24, [85, 146, 205]);
-        fill(17, 15, 16, 17, white);
-        for top in [18, 23, 28] {
-            fill(19, top, 12, 2, chrome);
-        }
-    }
-    if let Some(icon) = icon {
-        let stride = ICON_SIZE as usize * 4;
-        for (row, source) in icon
-            .chunks_exact(stride)
-            .take(ICON_SIZE as usize)
-            .enumerate()
-        {
-            let start = ((row + 6) * width + 10) * 4;
-            for (dst, src) in pixels[start..start + stride]
-                .chunks_exact_mut(4)
-                .zip(source.chunks_exact(4))
-            {
-                let alpha = u16::from(src[3]);
-                for channel in 0..3 {
-                    dst[channel] = (255 - (255 - u16::from(src[channel])) * alpha / 255) as u8;
-                }
-            }
-        }
-    }
-    image::Handle::from_rgba(width as u32, height as u32, pixels)
+#[test]
+fn placeholder_geometry_respects_placement_and_native_icon_size() {
+    let bounds = Rectangle::new(Point::new(10.0, 20.0), Size::new(120.0, 76.0));
+    let centered = icon_bounds(bounds, IconPlacement::Centered { edge: 24.0 }, None, 1.0);
+    assert_eq!(
+        centered,
+        Rectangle::new(Point::new(58.0, 46.0), Size::new(24.0, 24.0))
+    );
+
+    let top_left = icon_bounds(
+        bounds,
+        IconPlacement::TopLeft {
+            edge: 20.0,
+            inset: 5.0,
+            top: 3.0,
+        },
+        None,
+        1.0,
+    );
+    assert_eq!(
+        top_left,
+        Rectangle::new(Point::new(15.0, 23.0), Size::new(20.0, 20.0))
+    );
+
+    let native = image::Handle::from_rgba(32, 32, vec![0; 32 * 32 * 4]);
+    let scaled = icon_bounds(
+        bounds,
+        IconPlacement::Centered { edge: 32.0 },
+        Some(&native),
+        2.0,
+    );
+    assert_eq!(scaled.width, 16.0);
+    assert_eq!(scaled.x + scaled.width / 2.0, bounds.x + bounds.width / 2.0);
+
+    let small_native = image::Handle::from_rgba(16, 16, vec![0; 16 * 16 * 4]);
+    let limited = icon_bounds(
+        bounds,
+        IconPlacement::Centered { edge: 32.0 },
+        Some(&small_native),
+        1.0,
+    );
+    assert_eq!(limited.width, 16.0);
+    assert_eq!(limited.height, 16.0);
+    assert_eq!(
+        limited.x + limited.width / 2.0,
+        bounds.x + bounds.width / 2.0
+    );
+    assert_eq!(
+        limited.y + limited.height / 2.0,
+        bounds.y + bounds.height / 2.0
+    );
+
+    let medium = super::layout_icon_placement(Size::new(200.0, 126.0));
+    let medium_bounds = Rectangle::new(Point::ORIGIN, Size::new(198.0, 124.0));
+    let placed = icon_bounds(medium_bounds, medium, Some(&native), 1.0);
+    assert_eq!(
+        placed,
+        Rectangle::new(Point::new(5.0, 3.0), Size::new(20.0, 20.0))
+    );
+    assert_eq!(
+        titlebar_height(medium_bounds.height, medium),
+        medium_bounds.height * 0.22
+    );
+    let large = super::layout_icon_placement(Size::new(320.0, 200.0));
+    assert_eq!(titlebar_height(198.0, large), 30.0);
+    assert_eq!(
+        titlebar_height(74.0, IconPlacement::Centered { edge: 24.0 }),
+        74.0 * 0.22
+    );
 }
 
 #[test]
-fn placeholder_preserves_icon_and_white_page() {
-    let color = [41, 167, 208, 255];
-    let icon = color.repeat((ICON_SIZE * ICON_SIZE) as usize);
-    for (width, height) in [(240, 136), (128, 384), (560, 96)] {
-        let image::Handle::Rgba { pixels, .. } = notepad_placeholder(width, height, Some(&icon))
-        else {
-            panic!("missing placeholder pixels");
-        };
-        for (left, top) in [(10, 6), (41, 37)] {
-            let offset = (top * width + left) * 4;
-            assert_eq!(&pixels[offset..offset + 4], &color);
+fn placeholder_colors_are_theme_derived_and_fallback_is_cached() {
+    let (_, light) = ThemePalette::resolve(crate::settings::ThemeMode::Light, false);
+    let (_, dark) = ThemePalette::resolve(crate::settings::ThemeMode::Dark, true);
+    let light = placeholder_colors(light);
+    let dark = placeholder_colors(dark);
+    assert!(light.surface.r > 0.8 && dark.surface.r < 0.3);
+    assert_ne!(light.surface, dark.surface);
+    assert_ne!(light.titlebar, dark.titlebar);
+    assert_ne!(light.skeleton, dark.skeleton);
+    assert!(std::ptr::eq(fallback_icon(), fallback_icon()));
+}
+
+#[cfg(test)]
+fn transparent_icon(side: u32, border: u32, color: [u8; 4]) -> image::Handle {
+    let mut pixels = vec![0u8; (side * side * 4) as usize];
+    for y in border..side.saturating_sub(border) {
+        for x in border..side.saturating_sub(border) {
+            let offset = ((y * side + x) * 4) as usize;
+            pixels[offset..offset + 4].copy_from_slice(&color);
         }
-        let page = (75 * width + width / 2) * 4;
-        assert_eq!(&pixels[page..page + 4], &[255; 4]);
-        assert!(pixels.chunks_exact(4).all(|pixel| pixel[..3] != [0; 3]));
     }
+    image::Handle::from_rgba(side, side, pixels)
+}
+
+#[cfg(test)]
+fn render_placeholder(
+    palette: ThemePalette,
+    icon: Option<image::Handle>,
+    placement: IconPlacement,
+    size: Size,
+    scale: f32,
+) -> (Size<u32>, Vec<u8>) {
+    use iced::advanced::renderer::{Headless, Style};
+    use iced_runtime::{user_interface::Cache, UserInterface};
+    let theme = palette.iced_theme();
+    let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.0));
+    let mut ui: UserInterface<crate::app::Message, iced::Theme, iced::Renderer> =
+        UserInterface::build(
+            canvas(PlaceholderCanvas {
+                palette,
+                icon,
+                placement,
+                display_scale: scale,
+            })
+            .width(size.width)
+            .height(size.height),
+            size,
+            Cache::default(),
+            &mut renderer,
+        );
+    ui.draw(
+        &mut renderer,
+        &theme,
+        &Style {
+            text_color: theme.palette().text,
+        },
+        iced::mouse::Cursor::Unavailable,
+    );
+    let physical = Size::new(
+        (size.width * scale).round() as u32,
+        (size.height * scale).round() as u32,
+    );
+    let rgba = renderer.screenshot(physical, scale, palette.screen_bg);
+    (physical, rgba)
+}
+
+#[cfg(test)]
+fn pixel(rgba: &[u8], size: Size<u32>, x: u32, y: u32) -> [u8; 3] {
+    let offset = ((y * size.width + x) * 4) as usize;
+    [rgba[offset], rgba[offset + 1], rgba[offset + 2]]
+}
+
+#[cfg(test)]
+fn color_bounds(
+    rgba: &[u8],
+    size: Size<u32>,
+    predicate: impl Fn([u8; 3]) -> bool,
+) -> Option<(u32, u32, u32, u32)> {
+    let mut bounds: Option<(u32, u32, u32, u32)> = None;
+    for y in 0..size.height {
+        for x in 0..size.width {
+            if !predicate(pixel(rgba, size, x, y)) {
+                continue;
+            }
+            bounds = Some(match bounds {
+                Some((left, top, right, bottom)) => {
+                    (left.min(x), top.min(y), right.max(x), bottom.max(y))
+                }
+                None => (x, y, x, y),
+            });
+        }
+    }
+    bounds
+}
+
+#[cfg(test)]
+fn magenta(pixel: [u8; 3]) -> bool {
+    pixel[0] > 200 && pixel[1] < 80 && pixel[2] > 200
+}
+
+#[cfg(test)]
+fn fallback_blue(pixel: [u8; 3]) -> bool {
+    pixel[0] < 150 && pixel[1] > 80 && pixel[2] > 190
+}
+
+#[cfg(test)]
+fn luma(pixel: [u8; 3]) -> u32 {
+    u32::from(pixel[0]) * 30 + u32::from(pixel[1]) * 59 + u32::from(pixel[2]) * 11
+}
+
+#[test]
+fn placeholder_canvas_preserves_icon_transparency_and_vector_fallback() {
+    let (_, light) = ThemePalette::resolve(crate::settings::ThemeMode::Light, false);
+    let (_, dark) = ThemePalette::resolve(crate::settings::ThemeMode::Dark, true);
+    let magenta_icon = transparent_icon(32, 2, [255, 0, 255, 255]);
+    for (name, palette) in [("light", light), ("dark", dark)] {
+        let (size, rgba) = render_placeholder(
+            palette,
+            Some(magenta_icon.clone()),
+            IconPlacement::Centered { edge: 32.0 },
+            Size::new(120.0, 68.0),
+            1.0,
+        );
+        let bounds = color_bounds(&rgba, size, magenta).expect("missing centered icon");
+        let width = bounds.2 - bounds.0 + 1;
+        let height = bounds.3 - bounds.1 + 1;
+        assert!(
+            (26..=29).contains(&width) && (26..=29).contains(&height),
+            "{name}: transparent border was lost: {width}x{height}"
+        );
+        let center_x = (bounds.0 + bounds.2) as f32 / 2.0;
+        let center_y = (bounds.1 + bounds.3) as f32 / 2.0;
+        assert!((center_x - 60.0).abs() <= 1.5, "{name}: {center_x}");
+        assert!((center_y - 34.0).abs() <= 1.5, "{name}: {center_y}");
+        let corner = pixel(&rgba, size, 0, 0);
+        assert!(corner != [255, 0, 255], "{name}: icon covered corner");
+        if name == "dark" {
+            assert!(luma(corner) / 100 < 140, "{name}: white placeholder leaked");
+        } else {
+            assert!(luma(corner) / 100 > 150, "{name}: surface was not light");
+        }
+    }
+
+    let small_icon = transparent_icon(16, 1, [255, 0, 255, 255]);
+    let (size, rgba) = render_placeholder(
+        light,
+        Some(small_icon),
+        IconPlacement::Centered { edge: 32.0 },
+        Size::new(120.0, 68.0),
+        2.0,
+    );
+    let bounds = color_bounds(&rgba, size, magenta).expect("missing scaled icon");
+    let width = bounds.2 - bounds.0 + 1;
+    assert!(
+        (12..=15).contains(&width),
+        "16px source was upscaled to {width} physical pixels"
+    );
+    let center_x = (bounds.0 + bounds.2) as f32 / 2.0;
+    let center_y = (bounds.1 + bounds.3) as f32 / 2.0;
+    assert!((center_x - 120.0).abs() <= 2.0, "{center_x}");
+    assert!((center_y - 68.0).abs() <= 2.0, "{center_y}");
+
+    let (size, rgba) = render_placeholder(
+        light,
+        Some(transparent_icon(32, 2, [255, 0, 255, 255])),
+        IconPlacement::TopLeft {
+            edge: 20.0,
+            inset: 5.0,
+            top: 3.0,
+        },
+        Size::new(200.0, 126.0),
+        1.0,
+    );
+    let bounds = color_bounds(&rgba, size, magenta).expect("missing top-left icon");
+    assert!((bounds.0 as i32 - 6).abs() <= 1, "{bounds:?}");
+    assert!((bounds.1 as i32 - 4).abs() <= 1, "{bounds:?}");
+    assert!(bounds.2 <= 24 && bounds.3 <= 24, "{bounds:?}");
+
+    let (size, rgba) = render_placeholder(
+        dark,
+        None,
+        IconPlacement::Centered { edge: 32.0 },
+        Size::new(120.0, 68.0),
+        1.0,
+    );
+    let bounds = color_bounds(&rgba, size, fallback_blue).expect("missing vector fallback");
+    let width = bounds.2 - bounds.0 + 1;
+    let height = bounds.3 - bounds.1 + 1;
+    assert!(
+        (24..=31).contains(&width) && (24..=31).contains(&height),
+        "fallback was not centered at 32px: {width}x{height}"
+    );
+    let center_x = (bounds.0 + bounds.2) as f32 / 2.0;
+    let center_y = (bounds.1 + bounds.3) as f32 / 2.0;
+    assert!((center_x - 60.0).abs() <= 1.5, "{center_x}");
+    assert!((center_y - 34.0).abs() <= 1.5, "{center_y}");
+    let white = rgba
+        .chunks_exact(4)
+        .filter(|pixel| pixel[0] > 240 && pixel[1] > 240 && pixel[2] > 240)
+        .count();
+    assert!(
+        white * 100 / ((size.width * size.height) as usize) < 20,
+        "dark fallback still paints a white page"
+    );
 }

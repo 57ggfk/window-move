@@ -1,10 +1,14 @@
-use super::preview::{fitted_size, pushpin, PUSHPIN_EDGE};
+use super::preview::{
+    fitted_size, list_icon_placement, list_pin_edge, pushpin, Picture, PlaceholderCanvas,
+};
 use super::view::truncate_title;
 use super::{shortcuts, App, Message, ThumbnailMode};
 use crate::model::WindowInfo;
 use crate::search::window_matches_query;
-use iced::widget::{column, container, image, mouse_area, row, scrollable, text, Column};
-use iced::{Alignment, Element, Length};
+use iced::widget::{
+    canvas, column, container, image, mouse_area, row, scrollable, svg, text, Column,
+};
+use iced::{Alignment, Element, Length, Padding, Size};
 
 impl App {
     pub(super) fn list_view(&self) -> Element<'_, Message> {
@@ -98,30 +102,61 @@ impl App {
             ThumbnailMode::Small => (80, 46),
             ThumbnailMode::Compact => (32, 32),
         };
-        let preview = self
+        let bounds = Size::new(thumb_size.0 as f32, thumb_size.1 as f32);
+        let picture = self
             .preview_source()
             .for_window(win)
-            .image(self.previews.frames.get(&hwnd), super::ViewMode::List);
-        let image = image(preview)
-            .width(thumb_size.0)
-            .height(thumb_size.1)
-            .content_fit(iced::ContentFit::Contain);
-        let mut thumbnail = iced::widget::stack![image];
-        if win.topmost {
-            let bounds = iced::Size::new(thumb_size.0 as f32, thumb_size.1 as f32);
-            let fitted = fitted_size(preview, bounds);
-            let edge = PUSHPIN_EDGE
-                .min(bounds.height * 0.5)
-                .min(fitted.width)
-                .min(fitted.height);
-            let pin = iced::widget::svg(pushpin()).width(edge).height(edge);
-            thumbnail = thumbnail.push(
-                container(
-                    container(pin)
-                        .align_right(fitted.width)
-                        .height(fitted.height),
+            .picture(self.previews.frames.get(&hwnd), super::ViewMode::List);
+        let (content, fitted): (Element<'a, Message>, Size) = match picture {
+            Picture::Image(handle) => {
+                let fitted = fitted_size(handle, bounds);
+                (
+                    container(
+                        image(handle)
+                            .width(fitted.width)
+                            .height(fitted.height)
+                            .content_fit(iced::ContentFit::Contain),
+                    )
+                    .center_x(bounds.width)
+                    .center_y(bounds.height)
+                    .into(),
+                    fitted,
                 )
-                .center(Length::Fill),
+            }
+            Picture::Placeholder { icon } => (
+                canvas(PlaceholderCanvas {
+                    palette: self.palette(),
+                    icon: icon.cloned(),
+                    placement: list_icon_placement(self.thumb),
+                    display_scale: self.display_scale,
+                })
+                .width(bounds.width)
+                .height(bounds.height)
+                .into(),
+                bounds,
+            ),
+        };
+        let mut thumbnail = iced::widget::stack![content]
+            .width(bounds.width)
+            .height(bounds.height);
+        if win.topmost {
+            let edge = list_pin_edge(self.thumb)
+                .min(fitted.width * 0.5)
+                .min(fitted.height * 0.5)
+                .max(1.0);
+            let left = ((bounds.width - fitted.width) / 2.0 + fitted.width - edge - 1.0).max(0.0);
+            let top = ((bounds.height - fitted.height) / 2.0 + 1.0).max(0.0);
+            let pin = svg(pushpin()).width(edge).height(edge);
+            thumbnail = thumbnail.push(
+                container(pin)
+                    .padding(Padding {
+                        top,
+                        left,
+                        right: 0.0,
+                        bottom: 0.0,
+                    })
+                    .width(bounds.width)
+                    .height(bounds.height),
             );
         }
         // Wrap between fields so narrow rows keep a Chinese state together.

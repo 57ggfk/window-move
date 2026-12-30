@@ -109,6 +109,7 @@ fn hiding_manager_stops_observation_and_discards_pending_and_late_captures() {
         list: handle.clone(),
         layout: handle,
         captured: true,
+        icon: None,
     };
     let _ = app.update(Message::PreviewReady(7, generation, late.clone()));
     let _ = app.update(Message::DesktopWindowListChanged);

@@ -693,6 +693,7 @@ mod preview_tests {
             list: handle.clone(),
             layout: handle,
             captured: true,
+            icon: None,
         };
         for hwnd in 1..=5 {
             app.previews.accept(hwnd, first, stale.clone());
@@ -734,6 +735,7 @@ mod preview_tests {
                 list: handle.clone(),
                 layout: handle,
                 captured: true,
+                icon: None,
             }
         };
         let _ = app.capture_previews();

@@ -839,16 +839,23 @@ impl App {
             let id = entry.id();
             let selected = self.hidden_selected.contains(&id);
             let focused = self.hidden_focus == Focus::Row(id);
-            let icon = self
-                .hidden_icons
-                .get(&id)
-                .and_then(Option::as_ref)
-                .unwrap_or_else(|| super::preview::Source::Icon.image(None, ViewMode::List));
+            let fallback = super::preview::fallback_icon();
+            let icon: Element<'_, Message> =
+                match self.hidden_icons.get(&id).and_then(Option::as_ref) {
+                    Some(handle) => iced::widget::image(handle.clone())
+                        .width(22)
+                        .height(22)
+                        .into(),
+                    None => iced::widget::svg(fallback.clone())
+                        .width(22)
+                        .height(22)
+                        .into(),
+                };
             let content = row![
                 iced::widget::checkbox(selected)
                     .size(17)
                     .on_toggle(move |_| Message::HiddenPress(id)),
-                iced::widget::image(icon.clone()).width(22).height(22),
+                icon,
                 text(self.hidden_title(entry))
                     .width(Length::Fill)
                     .size(13)
