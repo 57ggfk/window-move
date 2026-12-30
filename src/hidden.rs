@@ -1,10 +1,11 @@
 //! Persistent ledger of windows hidden by this manager, with identity checks.
 #![forbid(unsafe_code)]
 
-use crate::model::{Rect, Screen, WindowInfo, WindowState};
+use crate::model::{Rect, Screen, WindowInfo, WindowState, WindowTarget};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const MAX_HIDDEN_WINDOWS: usize = 64;
@@ -17,8 +18,29 @@ pub struct HiddenPlacement {
     pub normal: Rect,
 }
 
+// Wall-clock seconds and the identity signature can both repeat on a rapid re-hide.
+// Only in-process notifications carry this key. Loading a ledger starts fresh.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HiddenId {
+    pub hwnd: usize,
+    generation: u64,
+}
+
+fn next_generation() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Visibility {
+    Hidden,
+    Visible,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HiddenWindow {
+    generation: u64,
+    pub failure: Option<RestoreFailure>,
     pub hwnd: usize,
     pub pid: u32,
     pub title: String,
@@ -34,6 +56,24 @@ pub struct HiddenWindow {
 }
 
 impl HiddenWindow {
+    pub fn id(&self) -> HiddenId {
+        HiddenId {
+            hwnd: self.hwnd,
+            generation: self.generation,
+        }
+    }
+
+    pub fn pending(&self) -> bool {
+        !matches!(
+            self.failure,
+            Some(RestoreFailure::Gone | RestoreFailure::Identity(_))
+        )
+    }
+
+    pub fn active(&self) -> bool {
+        self.failure.is_none()
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn from_capture(
         hwnd: usize,
@@ -52,6 +92,8 @@ impl HiddenWindow {
             .map_or(0, |duration| duration.as_secs());
         let signature = identity_signature(hwnd, pid, &title, &program);
         Self {
+            generation: next_generation(),
+            failure: None,
             hwnd,
             pid,
             title,
@@ -97,8 +139,15 @@ impl HiddenWindow {
     }
 
     fn encode(&self) -> String {
+        let status = match self.failure {
+            Some(RestoreFailure::Unreadable) => "\tretry=unreadable",
+            Some(RestoreFailure::Gone) => "\tconflict=gone",
+            Some(RestoreFailure::Identity(IdentityError::ReusedHandle)) => "\tconflict=reused",
+            Some(RestoreFailure::Identity(IdentityError::Changed)) => "\tconflict=changed",
+            _ => "",
+        };
         format!(
-            "hwnd={:#x}\tpid={}\ttitle={}\tprogram={}\tscreen={}\tmonitor={}\trect={},{},{},{}\tnormal={},{},{},{}\tflags={}\tmin={},{}\tmax={},{}\tstate={}\ttopmost={}\thidden_at={}\tsignature={}\n",
+            "hwnd={:#x}\tpid={}\ttitle={}\tprogram={}\tscreen={}\tmonitor={}\trect={},{},{},{}\tnormal={},{},{},{}\tflags={}\tmin={},{}\tmax={},{}\tstate={}\ttopmost={}\thidden_at={}\tsignature={}{status}\n",
             self.hwnd,
             self.pid,
             escape(&self.title),
@@ -141,6 +190,7 @@ impl HiddenWindow {
         let mut topmost = None;
         let mut hidden_at = 0u64;
         let mut signature = String::new();
+        let mut failure = None;
         for field in line.trim_end().split('\t') {
             let (key, value) = field.split_once('=')?;
             match key {
@@ -168,11 +218,23 @@ impl HiddenWindow {
                 "topmost" => topmost = Some(value == "true"),
                 "hidden_at" => hidden_at = value.parse().ok()?,
                 "signature" => signature = value.to_string(),
+                "retry" if value == "unreadable" && failure.is_none() => {
+                    failure = Some(RestoreFailure::Unreadable)
+                }
+                "conflict" => {
+                    failure = Some(match value {
+                        "gone" => RestoreFailure::Gone,
+                        "reused" => RestoreFailure::Identity(IdentityError::ReusedHandle),
+                        _ => RestoreFailure::Identity(IdentityError::Changed),
+                    })
+                }
                 _ => {}
             }
         }
         let rect = rect?;
         Some(Self {
+            generation: next_generation(),
+            failure,
             hwnd: hwnd?,
             pid: pid?,
             title: title?,
@@ -266,6 +328,7 @@ pub enum IdentityError {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RestoreFailure {
     Gone,
+    Unreadable,
     Identity(IdentityError),
     Denied(String),
 }
@@ -273,6 +336,7 @@ pub enum RestoreFailure {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RestoreReport {
     pub restored: Vec<HiddenWindow>,
+    pub already_visible: Vec<HiddenId>,
     pub failed: Vec<(HiddenWindow, RestoreFailure)>,
 }
 
@@ -283,13 +347,15 @@ pub struct HiddenStore {
 }
 
 impl HiddenStore {
-    pub fn load() -> Self {
+    pub fn load() -> io::Result<Self> {
         Self::load_from(&path())
     }
 
-    pub fn load_from(file: &Path) -> Self {
-        let Ok(text) = std::fs::read_to_string(file) else {
-            return Self::default();
+    pub fn load_from(file: &Path) -> io::Result<Self> {
+        let text = match std::fs::read_to_string(file) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(error) => return Err(error),
         };
         let mut store = Self::default();
         for line in text.lines() {
@@ -297,11 +363,20 @@ impl HiddenStore {
                 store.clean_exit = rest.trim() == "clean";
                 continue;
             }
-            if let Some(entry) = HiddenWindow::decode(line) {
-                store.entries.insert(entry.hwnd, entry);
+            if line.trim().is_empty() {
+                continue;
+            }
+            let entry = HiddenWindow::decode(line).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "invalid hidden window record")
+            })?;
+            if store.entries.insert(entry.hwnd, entry).is_some() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "duplicate hidden window record",
+                ));
             }
         }
-        store
+        Ok(store)
     }
 
     pub fn save(&self) -> io::Result<()> {
@@ -331,32 +406,26 @@ impl HiddenStore {
         Ok(())
     }
 
-    /// Start a session and report whether the previous process ended while
-    /// still owning hidden windows. The active marker is persisted before any
-    /// new window is hidden.
     pub fn begin_session(&mut self) -> bool {
         let crashed = self.crashed_with_hidden_windows();
         self.clean_exit = false;
-        let _ = self.save();
         crashed
     }
 
-    pub fn mark_active(&mut self) {
-        self.clean_exit = false;
-        let _ = self.save();
-    }
-
-    pub fn mark_clean(&mut self) {
-        self.clean_exit = true;
-        let _ = self.save();
+    pub fn finish_session(&mut self) {
+        self.clean_exit = !self.entries.values().any(HiddenWindow::pending);
     }
 
     pub fn crashed_with_hidden_windows(&self) -> bool {
-        !self.clean_exit && !self.entries.is_empty()
+        !self.clean_exit && self.active_count() > 0
     }
 
-    pub fn len(&self) -> usize {
-        self.entries.len()
+    pub fn pending(&self) -> impl Iterator<Item = &HiddenWindow> {
+        self.entries.values().filter(|entry| entry.pending())
+    }
+
+    pub fn active_count(&self) -> usize {
+        self.entries.values().filter(|entry| entry.active()).count()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -372,16 +441,39 @@ impl HiddenStore {
     }
 
     pub fn list(&self) -> Vec<HiddenWindow> {
-        self.entries.values().cloned().collect()
+        self.entries
+            .values()
+            .filter(|entry| entry.active())
+            .cloned()
+            .collect()
+    }
+
+    /// Only a verified, still-hidden record makes a duplicate request a no-op.
+    pub fn already_hidden(&self, target: WindowTarget) -> Result<bool, RestoreFailure> {
+        let Some(entry) = self.get(target.hwnd) else {
+            return Ok(false);
+        };
+        if let Some(failure) = &entry.failure {
+            return Err(failure.clone());
+        }
+        if entry.pid != target.pid {
+            return Err(RestoreFailure::Identity(IdentityError::ReusedHandle));
+        }
+        Ok(true)
+    }
+
+    pub fn check_insert(&self, hwnd: usize) -> Result<(), InsertError> {
+        if self.contains(hwnd) {
+            return Err(InsertError::AlreadyHidden);
+        }
+        if self.pending().count() >= MAX_HIDDEN_WINDOWS {
+            return Err(InsertError::Full);
+        }
+        Ok(())
     }
 
     pub fn insert(&mut self, entry: HiddenWindow) -> Result<(), InsertError> {
-        if self.entries.contains_key(&entry.hwnd) {
-            return Err(InsertError::AlreadyHidden);
-        }
-        if self.entries.len() >= MAX_HIDDEN_WINDOWS {
-            return Err(InsertError::Full);
-        }
+        self.check_insert(entry.hwnd)?;
         self.entries.insert(entry.hwnd, entry);
         self.clean_exit = false;
         Ok(())
@@ -391,12 +483,45 @@ impl HiddenStore {
         self.entries.remove(&hwnd)
     }
 
+    pub fn current(&self, id: HiddenId) -> Option<&HiddenWindow> {
+        self.get(id.hwnd)
+            .filter(|entry| entry.id() == id && entry.pending())
+    }
+
+    /// Apply only to the observed generation. Keep doubtful identities as evidence.
+    pub fn observe(&mut self, id: HiddenId, result: Result<Visibility, RestoreFailure>) -> bool {
+        let Some(entry) = self.entries.get_mut(&id.hwnd) else {
+            return false;
+        };
+        if entry.id() != id || !entry.pending() {
+            return false;
+        }
+        let failure = match result {
+            Ok(Visibility::Visible) => {
+                self.entries.remove(&id.hwnd);
+                return true;
+            }
+            Ok(Visibility::Hidden) => None,
+            Err(RestoreFailure::Denied(_)) => return false,
+            Err(failure) => Some(failure),
+        };
+        if entry.failure == failure {
+            return false;
+        }
+        entry.failure = failure;
+        true
+    }
+
     pub fn record_outcome(&mut self, report: &RestoreReport) {
         for entry in &report.restored {
-            self.entries.remove(&entry.hwnd);
+            self.observe(entry.id(), Ok(Visibility::Visible));
         }
-        // Failed records stay in the ledger so they remain auditable and
-        // recoverable. A reused handle is quarantined rather than overwritten.
+        for &id in &report.already_visible {
+            self.observe(id, Ok(Visibility::Visible));
+        }
+        for (entry, failure) in &report.failed {
+            self.observe(entry.id(), Err(failure.clone()));
+        }
     }
 
     /// Resolve a saved placement against the current screens. When the
@@ -603,11 +728,19 @@ mod tests {
         assert!(text.contains("flags=2"));
         assert!(text.contains("hidden_at="));
         assert!(text.contains("signature="));
-        assert_eq!(HiddenStore::load_from(&file), store);
+        let loaded = HiddenStore::load_from(&file).unwrap();
+        assert_ne!(
+            loaded.get(0x1234).unwrap().id(),
+            store.get(0x1234).unwrap().id()
+        );
+        assert_eq!(
+            loaded.get(0x1234).unwrap().encode(),
+            store.get(0x1234).unwrap().encode()
+        );
         store.clean_exit = true;
         store.save_to(&file).unwrap();
-        let loaded = HiddenStore::load_from(&file);
-        assert_eq!(loaded.len(), 1);
+        let loaded = HiddenStore::load_from(&file).unwrap();
+        assert_eq!(loaded.active_count(), 1);
         assert!(!loaded.crashed_with_hidden_windows());
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }
@@ -619,14 +752,15 @@ mod tests {
         crashed.insert(entry(1)).unwrap();
         crashed.clean_exit = false;
         crashed.save_to(&file).unwrap();
-        let mut reopened = HiddenStore::load_from(&file);
+        let mut reopened = HiddenStore::load_from(&file).unwrap();
         assert!(reopened.begin_session());
-        let mut reopened = HiddenStore::load_from(&file);
+        reopened.save_to(&file).unwrap();
+        let mut reopened = HiddenStore::load_from(&file).unwrap();
         assert!(reopened.begin_session());
         let mut clean = HiddenStore::default();
         clean.clean_exit = true;
         clean.save_to(&file).unwrap();
-        let mut reopened = HiddenStore::load_from(&file);
+        let mut reopened = HiddenStore::load_from(&file).unwrap();
         assert!(!reopened.begin_session());
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }
@@ -659,16 +793,165 @@ mod tests {
         store.insert(entry(1)).unwrap();
         store.insert(entry(2)).unwrap();
         let report = RestoreReport {
-            restored: vec![entry(1)],
+            restored: vec![store.get(1).unwrap().clone()],
+            already_visible: Vec::new(),
             failed: vec![(
-                entry(2),
+                store.get(2).unwrap().clone(),
                 RestoreFailure::Identity(IdentityError::ReusedHandle),
             )],
         };
         assert!(!report.restored.is_empty() && !report.failed.is_empty());
         store.record_outcome(&report);
-        assert_eq!(store.len(), 1);
+        assert!(!store.contains(1));
+        assert_eq!(store.active_count(), 0);
         assert!(store.contains(2));
+    }
+
+    #[test]
+    fn repeat_hide_and_exit_use_only_the_current_verified_generation() {
+        let mut store = HiddenStore::default();
+        let target = info(7, 100).target();
+        let first = entry(7);
+        assert_eq!(store.already_hidden(target), Ok(false));
+        store.insert(first.clone()).unwrap();
+        assert_eq!(store.already_hidden(target), Ok(true));
+        assert_eq!(
+            store.already_hidden(info(7, 101).target()),
+            Err(RestoreFailure::Identity(IdentityError::ReusedHandle))
+        );
+        assert_eq!(store.get(7).unwrap().id(), first.id());
+        store.insert(entry(8)).unwrap();
+        assert!(store.observe(first.id(), Ok(Visibility::Visible)));
+        assert_eq!(store.already_hidden(target), Ok(false));
+        assert_eq!(
+            store
+                .list()
+                .iter()
+                .map(|item| item.hwnd)
+                .collect::<Vec<_>>(),
+            [8]
+        );
+        let new = entry(7);
+        store.insert(new.clone()).unwrap();
+        assert!(!store.observe(first.id(), Ok(Visibility::Visible)));
+        assert_eq!(store.get(7).unwrap().id(), new.id());
+        assert!(store.observe(new.id(), Err(RestoreFailure::Unreadable)));
+        assert_eq!(
+            store.already_hidden(target),
+            Err(RestoreFailure::Unreadable)
+        );
+    }
+
+    #[test]
+    fn incomplete_or_duplicate_records_are_not_loaded_as_an_empty_or_partial_ledger() {
+        let file = temp_file("invalid");
+        let line = entry(1).encode();
+        for suffix in ["hwnd=0x2\n", line.as_str()] {
+            let contents = format!("session=active\n{line}{suffix}");
+            std::fs::write(&file, &contents).unwrap();
+            assert_eq!(
+                HiddenStore::load_from(&file).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), contents);
+        }
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn failed_reconciliation_write_preserves_the_previous_file_until_retry() {
+        let file = temp_file("save-retry");
+        let mut store = HiddenStore::default();
+        let saved = entry(1);
+        store.insert(saved.clone()).unwrap();
+        store.save_to(&file).unwrap();
+        let block = file.with_extension("txt.tmp");
+        std::fs::create_dir(&block).unwrap();
+        assert!(store.observe(saved.id(), Ok(Visibility::Visible)));
+        assert!(store.save_to(&file).is_err());
+        assert!(HiddenStore::load_from(&file)
+            .unwrap()
+            .crashed_with_hidden_windows());
+        std::fs::remove_dir(&block).unwrap();
+        store.save_to(&file).unwrap();
+        assert!(!HiddenStore::load_from(&file)
+            .unwrap()
+            .crashed_with_hidden_windows());
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn conflicts_survive_reload_but_do_not_trigger_recovery_or_consume_capacity() {
+        let file = temp_file("conflicts");
+        let mut store = HiddenStore::default();
+        let mut renamed = info(3, 100);
+        renamed.title.push('!');
+        let reasons = [
+            RestoreFailure::Gone,
+            RestoreFailure::Identity(entry(2).verify_identity(&info(2, 101)).unwrap_err()),
+            RestoreFailure::Identity(entry(3).verify_identity(&renamed).unwrap_err()),
+        ];
+        for (index, reason) in reasons.iter().enumerate() {
+            let saved = entry(index + 1);
+            store.insert(saved.clone()).unwrap();
+            assert!(store.observe(saved.id(), Err(reason.clone())));
+            assert!(!store.observe(saved.id(), Ok(Visibility::Visible)));
+        }
+        store.save_to(&file).unwrap();
+        let mut loaded = HiddenStore::load_from(&file).unwrap();
+        assert!(!loaded.begin_session());
+        assert!(loaded.list().is_empty());
+        for (index, reason) in reasons.iter().enumerate() {
+            assert_eq!(
+                loaded.get(index + 1).unwrap().failure.as_ref(),
+                Some(reason)
+            );
+            assert_eq!(
+                loaded.insert(entry(index + 1)),
+                Err(InsertError::AlreadyHidden)
+            );
+        }
+        for i in 0..MAX_HIDDEN_WINDOWS {
+            loaded.insert(entry(100 + i)).unwrap();
+        }
+        assert_eq!(loaded.check_insert(999), Err(InsertError::Full));
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn unreadable_and_denied_are_retryable_and_only_verified_windows_count() {
+        let mut store = HiddenStore::default();
+        let saved = entry(7);
+        store.insert(saved.clone()).unwrap();
+        assert!(store.observe(saved.id(), Err(RestoreFailure::Unreadable)));
+        assert!(store.list().is_empty());
+        assert!(store.pending().next().is_some());
+        store.finish_session();
+        assert!(!store.clean_exit);
+        assert!(store.observe(saved.id(), Ok(Visibility::Hidden)));
+        assert!(!store.observe(saved.id(), Err(RestoreFailure::Denied("blocked".into()))));
+        assert!(store.crashed_with_hidden_windows());
+        assert_eq!(store.list(), [saved.clone()]);
+        assert!(store.observe(saved.id(), Ok(Visibility::Visible)));
+        store.finish_session();
+        assert!(store.clean_exit && store.is_empty());
+    }
+
+    #[test]
+    fn late_restore_report_cannot_remove_a_new_hide_for_the_same_window() {
+        let mut store = HiddenStore::default();
+        let old = entry(1);
+        store.insert(old.clone()).unwrap();
+        store.remove(1);
+        let mut new = entry(1);
+        new.hidden_at = old.hidden_at;
+        store.insert(new.clone()).unwrap();
+        store.record_outcome(&RestoreReport {
+            restored: vec![old.clone()],
+            already_visible: vec![old.id()],
+            failed: vec![(old, RestoreFailure::Gone)],
+        });
+        assert_eq!(store.get(1), Some(&new));
     }
 
     #[test]

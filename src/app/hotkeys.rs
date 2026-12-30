@@ -134,6 +134,7 @@ impl App {
             return Task::none();
         }
         if !self.hidden() && win32::is_foreground(self.manager_hwnd) {
+            self.reconcile_hidden();
             if toggle {
                 if let Err(error) = win32::minimize_manager(self.manager_hwnd) {
                     self.status = errors::describe(self.language, &error);
@@ -150,6 +151,7 @@ impl App {
         }
         let recalled = win32::recall_with_window(self.manager_hwnd);
         self.refresh();
+        self.reconcile_hidden();
         if let Err(error) = recalled {
             self.status = self.failure("recall_failed", &error);
         }

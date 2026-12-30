@@ -2,7 +2,7 @@ use super::ffi::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetModuleHandleW, GetSystemMetrics, LoadImageW,
     PostMessageW, RegisterClassW, SetForegroundWindow, WndClassW,
 };
-use crate::hidden::HiddenWindow;
+use crate::hidden::{HiddenId, HiddenWindow, Visibility};
 use crate::i18n::{self, Language};
 use std::io;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -16,8 +16,8 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, RegisterWindowMessageW,
     SetMenuDefaultItem, TrackPopupMenu, HICON, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING,
-    TPM_RIGHTBUTTON, WM_COMMAND, WM_DESTROY, WM_ENDSESSION, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
-    WM_RBUTTONUP,
+    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_COMMAND, WM_DESTROY, WM_ENDSESSION,
+    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP,
 };
 
 const WM_USER: u32 = 0x0400;
@@ -38,21 +38,27 @@ const TRAY_CLASS: &str = "WindowMoveTray\0";
 
 static TRAY_WINDOW: AtomicUsize = AtomicUsize::new(0);
 static TRAY_LANGUAGE: Mutex<Language> = Mutex::new(Language::En);
-static TRAY_HIDDEN: Mutex<Vec<HiddenWindow>> = Mutex::new(Vec::new());
-static TRAY_PRIVACY: Mutex<crate::settings::PrivacyMode> =
-    Mutex::new(crate::settings::PrivacyMode::Normal);
+#[derive(Clone, Default)]
+struct HiddenSnapshot {
+    entries: Vec<HiddenWindow>,
+    privacy: crate::settings::PrivacyMode,
+    retry_ledger: bool,
+}
+
+static TRAY_HIDDEN: LazyLock<Mutex<HiddenSnapshot>> =
+    LazyLock::new(|| Mutex::new(HiddenSnapshot::default()));
 static TRAY_EVENTS: LazyLock<super::NativeEvents<TrayEvent>> =
     LazyLock::new(super::NativeEvents::new);
 static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrayEvent {
     Show,
     CheckUpdate,
     AvailabilityChanged(bool),
     Exit,
-    RestoreHidden(usize),
-    RestoreAllHidden,
+    ReconcileHidden,
+    RestoreHidden(Vec<HiddenId>, bool),
 }
 
 pub fn set_language(language: Language) {
@@ -61,13 +67,66 @@ pub fn set_language(language: Language) {
     }
 }
 
-pub fn set_hidden_windows(entries: Vec<HiddenWindow>, privacy: crate::settings::PrivacyMode) {
+pub fn set_hidden_windows(
+    entries: Vec<HiddenWindow>,
+    privacy: crate::settings::PrivacyMode,
+    retry_ledger: bool,
+) {
     if let Ok(mut guard) = TRAY_HIDDEN.lock() {
-        *guard = entries;
+        *guard = HiddenSnapshot {
+            entries,
+            privacy,
+            retry_ledger,
+        };
     }
-    if let Ok(mut guard) = TRAY_PRIVACY.lock() {
-        *guard = privacy;
+}
+
+fn hidden_snapshot() -> HiddenSnapshot {
+    TRAY_HIDDEN
+        .lock()
+        .map(|guard| guard.clone())
+        .unwrap_or_default()
+}
+
+/// The watcher only signals a change. Never hold the snapshot lock across Win32 calls.
+pub(crate) fn hidden_changed() -> bool {
+    let snapshot = hidden_snapshot();
+    snapshot.retry_ledger
+        || snapshot
+            .entries
+            .iter()
+            .any(|entry| match super::hidden::probe_hidden(entry) {
+                Ok(Visibility::Visible) => true,
+                Ok(Visibility::Hidden) => !entry.active(),
+                Err(failure) => entry.failure.as_ref() != Some(&failure),
+            })
+}
+
+fn menu_snapshot() -> HiddenSnapshot {
+    let mut snapshot = hidden_snapshot();
+    if !snapshot.entries.is_empty() || snapshot.retry_ledger {
+        snapshot
+            .entries
+            .retain(|entry| super::hidden::probe_hidden(entry) == Ok(Visibility::Hidden));
+        TRAY_EVENTS.send(TrayEvent::ReconcileHidden);
     }
+    snapshot
+}
+
+#[cfg(test)]
+pub(crate) fn test_hidden_menu() -> (Vec<HiddenId>, Option<TrayEvent>) {
+    let snapshot = menu_snapshot();
+    let ids = snapshot.entries.iter().map(HiddenWindow::id).collect();
+    (
+        ids,
+        event_for_menu_id(MENU_HIDDEN_FIRST_ID as i32, &snapshot.entries),
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn test_next_event() -> Option<TrayEvent> {
+    use iced::futures::{FutureExt, StreamExt};
+    TRAY_EVENTS.stream().next().now_or_never().flatten()
 }
 
 pub fn subscription() -> iced::Subscription<TrayEvent> {
@@ -99,7 +158,7 @@ pub(crate) fn current_menu_labels() -> [&'static str; 3] {
     menu_labels(language)
 }
 
-pub(super) fn event_for_menu_id(id: i32) -> Option<TrayEvent> {
+fn event_for_menu_id(id: i32, entries: &[HiddenWindow]) -> Option<TrayEvent> {
     const OPEN: i32 = MENU_OPEN_ID as i32;
     const CHECK_UPDATE: i32 = MENU_CHECK_UPDATE_ID as i32;
     const EXIT: i32 = MENU_EXIT_ID as i32;
@@ -108,13 +167,15 @@ pub(super) fn event_for_menu_id(id: i32) -> Option<TrayEvent> {
         OPEN => Some(TrayEvent::Show),
         CHECK_UPDATE => Some(TrayEvent::CheckUpdate),
         EXIT => Some(TrayEvent::Exit),
-        RESTORE_ALL => Some(TrayEvent::RestoreAllHidden),
+        RESTORE_ALL if !entries.is_empty() => Some(TrayEvent::RestoreHidden(
+            entries.iter().map(HiddenWindow::id).collect(),
+            false,
+        )),
         id if id >= MENU_HIDDEN_FIRST_ID as i32 => {
             let index = (id - MENU_HIDDEN_FIRST_ID as i32) as usize;
-            let entries = TRAY_HIDDEN.lock().ok()?;
             entries
                 .get(index)
-                .map(|entry| TrayEvent::RestoreHidden(entry.hwnd))
+                .map(|entry| TrayEvent::RestoreHidden(vec![entry.id()], true))
         }
         _ => None,
     }
@@ -206,7 +267,7 @@ unsafe extern "system" fn tray_proc(
         return 0;
     }
     if message == WM_COMMAND && lparam == 0 {
-        if let Some(event) = event_for_menu_id(wparam as i32) {
+        if let Some(event) = event_for_menu_id(wparam as i32, &[]) {
             TRAY_EVENTS.send(event);
         }
         return 0;
@@ -238,14 +299,9 @@ fn open_menu(hwnd: usize) {
         let _ = unsafe { AppendMenuW(menu, MF_STRING, id, PCWSTR(text.as_ptr())) };
     }
     let _ = unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()) };
-    let hidden = TRAY_HIDDEN
-        .lock()
-        .map(|guard| guard.clone())
-        .unwrap_or_default();
-    let privacy = TRAY_PRIVACY
-        .lock()
-        .map(|guard| *guard)
-        .unwrap_or(crate::settings::PrivacyMode::Normal);
+    let snapshot = menu_snapshot();
+    let hidden = &snapshot.entries;
+    let privacy = snapshot.privacy;
     let language = TRAY_LANGUAGE
         .lock()
         .map(|guard| *guard)
@@ -303,16 +359,22 @@ fn open_menu(hwnd: usize) {
     let located = unsafe { GetCursorPos(&mut position) }.is_ok();
     unsafe { SetForegroundWindow(hwnd) };
     if located {
-        unsafe {
-            let _ = TrackPopupMenu(
+        // Return the command synchronously so even a nested menu or a concurrent
+        // refresh cannot rebind its row numbers to another snapshot.
+        let command = unsafe {
+            TrackPopupMenu(
                 menu,
-                TPM_RIGHTBUTTON,
+                TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY,
                 position.x,
                 position.y,
                 None,
                 HWND(hwnd as *mut core::ffi::c_void),
                 None,
-            );
+            )
+            .0
+        };
+        if let Some(event) = event_for_menu_id(command, hidden) {
+            TRAY_EVENTS.send(event);
         }
     }
     unsafe { PostMessageW(hwnd, WM_NULL, 0, 0) };
@@ -413,15 +475,19 @@ mod tests {
 
     #[test]
     fn menu_ids_map_to_tray_events() {
-        assert_eq!(event_for_menu_id(1), Some(TrayEvent::Show));
-        assert_eq!(event_for_menu_id(2), Some(TrayEvent::CheckUpdate));
-        assert_eq!(event_for_menu_id(3), Some(TrayEvent::Exit));
-        assert_eq!(event_for_menu_id(0), None);
-        assert_eq!(event_for_menu_id(4), None);
-        assert_eq!(event_for_menu_id(5), Some(TrayEvent::RestoreAllHidden));
-        set_hidden_windows(
-            vec![HiddenWindow::from_capture(
-                42,
+        assert_eq!(event_for_menu_id(1, &[]), Some(TrayEvent::Show));
+        assert_eq!(event_for_menu_id(2, &[]), Some(TrayEvent::CheckUpdate));
+        assert_eq!(event_for_menu_id(3, &[]), Some(TrayEvent::Exit));
+        assert_eq!(event_for_menu_id(0, &[]), None);
+        assert_eq!(event_for_menu_id(4, &[]), None);
+        assert_eq!(event_for_menu_id(5, &[]), None);
+    }
+
+    #[test]
+    fn hidden_menu_binds_single_and_all_to_the_original_rows_and_generations() {
+        let make = |hwnd| {
+            HiddenWindow::from_capture(
+                hwnd,
                 7,
                 "Fixture".into(),
                 "app.exe".into(),
@@ -431,12 +497,25 @@ mod tests {
                 crate::hidden::HiddenPlacement::default(),
                 crate::model::WindowState::Normal,
                 false,
-            )],
-            crate::settings::PrivacyMode::Normal,
+            )
+        };
+        let original = [make(42), make(43)];
+        let changed = [original[1].clone(), make(42)];
+        let first = event_for_menu_id(100, &original).unwrap();
+        assert_eq!(
+            first,
+            TrayEvent::RestoreHidden(vec![original[0].id()], true)
         );
-        assert_eq!(event_for_menu_id(100), Some(TrayEvent::RestoreHidden(42)));
-        assert_eq!(event_for_menu_id(101), None);
-        set_hidden_windows(Vec::new(), crate::settings::PrivacyMode::Normal);
+        assert_ne!(Some(first.clone()), event_for_menu_id(100, &changed));
+        assert_ne!(Some(first), event_for_menu_id(101, &changed));
+        assert_eq!(event_for_menu_id(102, &original), None);
+        assert_eq!(
+            event_for_menu_id(5, &original),
+            Some(TrayEvent::RestoreHidden(
+                vec![original[0].id(), original[1].id()],
+                false,
+            ))
+        );
     }
 
     #[test]

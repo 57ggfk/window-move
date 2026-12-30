@@ -81,35 +81,44 @@ impl WatchDesktop {
                 if sender.is_closed() {
                     break;
                 }
-                let Ok(screens) = win32::enumerate_screens() else {
-                    continue;
-                };
-                let windows = win32::enumerate_windows_excluding(0, &screens, &rules);
-                let placements = windows
-                    .iter()
-                    .map(|win| (win.target(), win32::window_placement(win.hwnd)))
-                    .collect();
-                // Back pressure belongs on this watcher thread. A temporarily
-                // full channel must not permanently stop desktop updates.
-                let message = match snapshot.observe(screens.clone(), placements) {
-                    DesktopChange::None => continue,
-                    DesktopChange::ScreensChanged { .. } => Message::DesktopScreensChanged(screens),
-                    DesktopChange::WindowListChanged => Message::DesktopWindowListChanged,
-                    DesktopChange::PlacementsChanged(changed) => {
-                        for hwnd in changed {
-                            let placement = win32::window_placement(hwnd);
-                            if block_on(
-                                sender.send(Message::DesktopWindowPlacement(hwnd, placement)),
-                            )
-                            .is_err()
-                            {
-                                return;
-                            }
+                // Probe the ledger independently. Deliver this after an ordinary refresh,
+                // which clears the status line, even if enumeration failed or was stable.
+                let hidden_changed = win32::tray::hidden_changed();
+                if let Ok(screens) = win32::enumerate_screens() {
+                    let windows = win32::enumerate_windows_excluding(0, &screens, &rules);
+                    let placements = windows
+                        .iter()
+                        .map(|win| (win.target(), win32::window_placement(win.hwnd)))
+                        .collect();
+                    // Back pressure belongs on this watcher thread. A temporarily
+                    // full channel must not permanently stop desktop updates.
+                    let message = match snapshot.observe(screens.clone(), placements) {
+                        DesktopChange::None => None,
+                        DesktopChange::ScreensChanged { .. } => {
+                            Some(Message::DesktopScreensChanged(screens))
                         }
-                        continue;
+                        DesktopChange::WindowListChanged => Some(Message::DesktopWindowListChanged),
+                        DesktopChange::PlacementsChanged(changed) => {
+                            for hwnd in changed {
+                                let placement = win32::window_placement(hwnd);
+                                if block_on(
+                                    sender.send(Message::DesktopWindowPlacement(hwnd, placement)),
+                                )
+                                .is_err()
+                                {
+                                    return;
+                                }
+                            }
+                            None
+                        }
+                    };
+                    if let Some(message) = message {
+                        if block_on(sender.send(message)).is_err() {
+                            break;
+                        }
                     }
-                };
-                if block_on(sender.send(message)).is_err() {
+                }
+                if hidden_changed && block_on(sender.send(Message::ReconcileHidden)).is_err() {
                     break;
                 }
             }

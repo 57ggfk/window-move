@@ -216,7 +216,7 @@ impl App {
         tree.nodes[hidden].name = format!(
             "{} ({})",
             crate::i18n::tr(language, "hidden_title"),
-            self.hidden.len()
+            self.hidden.active_count()
         );
         let templates = tree.push(
             Some(toolbar),
