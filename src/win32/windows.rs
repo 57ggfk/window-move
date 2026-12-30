@@ -4,7 +4,7 @@ use super::ffi::{
     IsWindowVisible, IsZoomed, MonitorFromRect, MonitorFromWindow, MonitorInfo, NativePlacement,
     OpenProcess, QueryFullProcessImageNameW, RawRect, GWL_EXSTYLE, WS_EX_TOPMOST,
 };
-use crate::exclusion::{is_excluded, ExclusionRule};
+use crate::ignore::{is_ignored, IgnoreRule};
 use crate::model::{Screen, WindowInfo, WindowPlacement, WindowState, WindowTarget, HWND};
 use std::ffi::OsString;
 use std::mem;
@@ -16,13 +16,13 @@ pub fn is_current(target: WindowTarget) -> bool {
 }
 
 /// A document can be renamed between a desktop snapshot and an action.
-pub(crate) fn is_managed(win: &WindowInfo, rules: &[ExclusionRule]) -> bool {
-    if !is_current(win.target()) || is_excluded(win, rules) {
+pub(crate) fn is_managed(win: &WindowInfo, rules: &[IgnoreRule]) -> bool {
+    if !is_current(win.target()) || is_ignored(win, rules) {
         return false;
     }
     if !rules
         .iter()
-        .any(|rule| matches!(rule, ExclusionRule::Title(_)))
+        .any(|rule| matches!(rule, IgnoreRule::Title(_) | IgnoreRule::Window { .. }))
     {
         return true;
     }
@@ -30,7 +30,7 @@ pub(crate) fn is_managed(win: &WindowInfo, rules: &[ExclusionRule]) -> bool {
         title: unsafe { window_title(win.hwnd) },
         ..win.clone()
     };
-    !current.title.is_empty() && !is_excluded(&current, rules)
+    !current.title.is_empty() && !is_ignored(&current, rules)
 }
 
 // A cloaked top-level surface can still have WS_VISIBLE and a title.
@@ -146,7 +146,7 @@ pub fn window_placement(hwnd: HWND) -> Option<WindowPlacement> {
 }
 
 unsafe extern "system" fn window_cb(hwnd: HWND, data: isize) -> i32 {
-    let ctx = &mut *(data as *mut (Vec<Screen>, HWND, Vec<WindowInfo>, Vec<ExclusionRule>));
+    let ctx = &mut *(data as *mut (Vec<Screen>, HWND, Vec<WindowInfo>, Vec<IgnoreRule>));
     if hwnd == ctx.1 || GetWindowTextLengthW(hwnd) <= 0 {
         return 1;
     }
@@ -214,15 +214,15 @@ pub fn enumerate_windows(exclude: HWND, screens: &[Screen]) -> Vec<WindowInfo> {
 pub fn enumerate_windows_excluding(
     exclude: HWND,
     screens: &[Screen],
-    rules: &[ExclusionRule],
+    rules: &[IgnoreRule],
 ) -> Vec<WindowInfo> {
-    let mut ctx: (Vec<Screen>, HWND, Vec<WindowInfo>, Vec<ExclusionRule>) =
+    let mut ctx: (Vec<Screen>, HWND, Vec<WindowInfo>, Vec<IgnoreRule>) =
         (screens.to_vec(), exclude, Vec::new(), rules.to_vec());
     unsafe {
         EnumWindows(Some(window_cb), &mut ctx as *mut _ as isize);
     }
     ctx.2
         .into_iter()
-        .filter(|win| !is_excluded(win, rules))
+        .filter(|win| !is_ignored(win, rules))
         .collect()
 }

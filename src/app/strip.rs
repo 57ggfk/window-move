@@ -41,7 +41,7 @@ impl App {
             live.state == WindowState::Minimized
                 && live.rect == window.rect
                 && live.screen_index(&screens) == window.screen
-                && win32::is_managed(window, &self.exclude_rules)
+                && win32::is_managed(window, &self.ignore_rules)
         }) else {
             let task = self.update(Message::Refresh);
             self.status = self.tr("target_stale").into();

@@ -314,8 +314,8 @@ fn toolbar_point(app: &App, item: usize, fraction: f32) -> Point {
 fn toolbar_actions_do_not_jump_when_switching_panels() {
     let mut app = scenario();
     let mut cache = Cache::default();
-    let settings = toolbar_point(&app, 5, 0.5);
-    let offscreen = toolbar_point(&app, 5, 0.16);
+    let settings = toolbar_point(&app, 6, 0.35);
+    let offscreen = toolbar_point(&app, 6, 0.16);
     let opened = click(&mut app, &mut cache, settings.x, settings.y);
     assert!(app.settings.is_some(), "{opened:?}");
     click(&mut app, &mut cache, settings.x, settings.y);
@@ -670,7 +670,7 @@ fn opening_settings_starts_at_the_top_after_scrolling_actions() {
         Point::new(922., 310.),
         &[wheel(-2500.)],
     );
-    let settings = toolbar_point(&app, 5, 0.5);
+    let settings = toolbar_point(&app, 6, 0.35);
     click(&mut app, &mut cache, settings.x, settings.y);
     assert!(app.settings.is_some());
     let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.));

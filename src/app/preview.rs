@@ -1,7 +1,7 @@
 mod placeholder;
 
 use super::{App, Message, PrivacyMode, ThumbnailMode, ViewMode};
-use crate::exclusion::{is_excluded, ExclusionRule};
+use crate::ignore::{is_ignored, IgnoreRule};
 use crate::model::{Rect, WindowInfo, WindowState, LIST_PREVIEW_WIDTH};
 use crate::win32;
 use iced::widget::image;
@@ -150,7 +150,7 @@ impl Preview {
 
     fn capture(
         win: &WindowInfo,
-        rules: &[ExclusionRule],
+        rules: &[IgnoreRule],
         source: Source,
         width: i32,
         active: impl Fn() -> bool,
@@ -315,7 +315,7 @@ impl App {
             if target.is_some_and(|target| target != hwnd) {
                 continue;
             }
-            if is_excluded(win, &self.exclude_rules) {
+            if is_ignored(win, &self.ignore_rules) {
                 self.previews.remove(hwnd);
                 continue;
             }
@@ -368,7 +368,7 @@ impl App {
             let ticket = Arc::downgrade(&request.active);
             self.previews.requests.insert(hwnd, request);
             let win = win.clone();
-            let rules = self.exclude_rules.clone();
+            let rules = self.ignore_rules.clone();
             tasks.push(
                 Task::future(async move {
                     let active = || {

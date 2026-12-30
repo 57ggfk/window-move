@@ -2,6 +2,7 @@ use super::ffi::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetModuleHandleW, GetSystemMetrics, LoadImageW,
     PostMessageW, RegisterClassW, SetForegroundWindow, WndClassW,
 };
+use crate::hidden::HiddenWindow;
 use crate::i18n::{self, Language};
 use std::io;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -13,8 +14,8 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, RegisterWindowMessageW,
-    SetMenuDefaultItem, TrackPopupMenu, HICON, MF_SEPARATOR, MF_STRING, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP,
+    SetMenuDefaultItem, TrackPopupMenu, HICON, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP,
 };
 
 const WM_USER: u32 = 0x0400;
@@ -24,6 +25,8 @@ const TRAY_ICON_ID: u32 = 1;
 const MENU_OPEN_ID: usize = 1;
 const MENU_CHECK_UPDATE_ID: usize = 2;
 const MENU_EXIT_ID: usize = 3;
+const MENU_RESTORE_ALL_ID: isize = 5;
+const MENU_HIDDEN_FIRST_ID: isize = 100;
 const IMAGE_ICON: u32 = 1;
 const LR_SHARED: u32 = 0x8000;
 const SM_CXSMICON: i32 = 49;
@@ -33,6 +36,9 @@ const TRAY_CLASS: &str = "WindowMoveTray\0";
 
 static TRAY_WINDOW: AtomicUsize = AtomicUsize::new(0);
 static TRAY_LANGUAGE: Mutex<Language> = Mutex::new(Language::En);
+static TRAY_HIDDEN: Mutex<Vec<HiddenWindow>> = Mutex::new(Vec::new());
+static TRAY_PRIVACY: Mutex<crate::settings::PrivacyMode> =
+    Mutex::new(crate::settings::PrivacyMode::Normal);
 static TRAY_EVENTS: LazyLock<super::NativeEvents<TrayEvent>> =
     LazyLock::new(super::NativeEvents::new);
 static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
@@ -42,11 +48,22 @@ pub enum TrayEvent {
     Show,
     CheckUpdate,
     Exit,
+    RestoreHidden(usize),
+    RestoreAllHidden,
 }
 
 pub fn set_language(language: Language) {
     if let Ok(mut guard) = TRAY_LANGUAGE.lock() {
         *guard = language;
+    }
+}
+
+pub fn set_hidden_windows(entries: Vec<HiddenWindow>, privacy: crate::settings::PrivacyMode) {
+    if let Ok(mut guard) = TRAY_HIDDEN.lock() {
+        *guard = entries;
+    }
+    if let Ok(mut guard) = TRAY_PRIVACY.lock() {
+        *guard = privacy;
     }
 }
 
@@ -83,10 +100,19 @@ pub(super) fn event_for_menu_id(id: i32) -> Option<TrayEvent> {
     const OPEN: i32 = MENU_OPEN_ID as i32;
     const CHECK_UPDATE: i32 = MENU_CHECK_UPDATE_ID as i32;
     const EXIT: i32 = MENU_EXIT_ID as i32;
+    const RESTORE_ALL: i32 = MENU_RESTORE_ALL_ID as i32;
     match id {
         OPEN => Some(TrayEvent::Show),
         CHECK_UPDATE => Some(TrayEvent::CheckUpdate),
         EXIT => Some(TrayEvent::Exit),
+        RESTORE_ALL => Some(TrayEvent::RestoreAllHidden),
+        id if id >= MENU_HIDDEN_FIRST_ID as i32 => {
+            let index = (id - MENU_HIDDEN_FIRST_ID as i32) as usize;
+            let entries = TRAY_HIDDEN.lock().ok()?;
+            entries
+                .get(index)
+                .map(|entry| TrayEvent::RestoreHidden(entry.hwnd))
+        }
         _ => None,
     }
 }
@@ -165,16 +191,71 @@ fn open_menu(hwnd: usize) {
         return;
     };
     let labels = current_menu_labels();
-    let entries = [
-        (MENU_OPEN_ID, labels[0]),
-        (MENU_CHECK_UPDATE_ID, labels[1]),
-        (MENU_EXIT_ID, labels[2]),
-    ];
-    for (id, label) in entries {
+    for (id, label) in [(MENU_OPEN_ID, labels[0]), (MENU_CHECK_UPDATE_ID, labels[1])] {
         let text = utf16(label);
         let _ = unsafe { AppendMenuW(menu, MF_STRING, id, PCWSTR(text.as_ptr())) };
     }
     let _ = unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()) };
+    let hidden = TRAY_HIDDEN
+        .lock()
+        .map(|guard| guard.clone())
+        .unwrap_or_default();
+    let privacy = TRAY_PRIVACY
+        .lock()
+        .map(|guard| *guard)
+        .unwrap_or(crate::settings::PrivacyMode::Normal);
+    let language = TRAY_LANGUAGE
+        .lock()
+        .map(|guard| *guard)
+        .unwrap_or(Language::En);
+    if let Ok(submenu) = unsafe { CreatePopupMenu() } {
+        if hidden.is_empty() {
+            let empty = utf16(i18n::tr(language, "tray_hidden_empty"));
+            let _ =
+                unsafe { AppendMenuW(submenu, MF_STRING | MF_GRAYED, 0, PCWSTR(empty.as_ptr())) };
+        }
+        for (index, entry) in hidden.iter().enumerate() {
+            let label = format!(
+                "{} · {}",
+                truncate_menu_title(&entry.display_title(privacy), 42),
+                i18n::tr(language, "tray_hidden_screen")
+                    .replace("{screen}", &(entry.screen_index + 1).to_string())
+            );
+            let text = utf16(&label);
+            let _ = unsafe {
+                AppendMenuW(
+                    submenu,
+                    MF_STRING,
+                    (MENU_HIDDEN_FIRST_ID as usize + index) as usize,
+                    PCWSTR(text.as_ptr()),
+                )
+            };
+        }
+        if !hidden.is_empty() {
+            let _ = unsafe { AppendMenuW(submenu, MF_SEPARATOR, 0, PCWSTR::null()) };
+            let restore_all = utf16(i18n::tr(language, "tray_restore_all"));
+            let _ = unsafe {
+                AppendMenuW(
+                    submenu,
+                    MF_STRING,
+                    MENU_RESTORE_ALL_ID as usize,
+                    PCWSTR(restore_all.as_ptr()),
+                )
+            };
+        }
+        let sub_label = utf16(i18n::tr(language, "tray_hidden"));
+        let _ = unsafe {
+            AppendMenuW(
+                menu,
+                MF_POPUP,
+                submenu.0 as usize,
+                PCWSTR(sub_label.as_ptr()),
+            )
+        };
+        let _ = unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()) };
+    }
+    let exit = utf16(labels[2]);
+    let _ = unsafe { AppendMenuW(menu, MF_STRING, MENU_EXIT_ID, PCWSTR(exit.as_ptr())) };
     let _ = unsafe { SetMenuDefaultItem(menu, MENU_OPEN_ID as u32, 0) };
     let mut position = POINT::default();
     let located = unsafe { GetCursorPos(&mut position) }.is_ok();
@@ -200,6 +281,15 @@ fn open_menu(hwnd: usize) {
     if let Some(event) = event_for_menu_id(command) {
         TRAY_EVENTS.send(event);
     }
+}
+
+fn truncate_menu_title(title: &str, max_chars: usize) -> String {
+    if title.chars().count() <= max_chars {
+        return title.to_string();
+    }
+    let mut out: String = title.chars().take(max_chars.saturating_sub(3)).collect();
+    out.push_str("...");
+    out
 }
 
 pub struct Tray {
@@ -290,6 +380,25 @@ mod tests {
         assert_eq!(event_for_menu_id(3), Some(TrayEvent::Exit));
         assert_eq!(event_for_menu_id(0), None);
         assert_eq!(event_for_menu_id(4), None);
+        assert_eq!(event_for_menu_id(5), Some(TrayEvent::RestoreAllHidden));
+        set_hidden_windows(
+            vec![HiddenWindow::from_capture(
+                42,
+                7,
+                "Fixture".into(),
+                "app.exe".into(),
+                0,
+                1,
+                crate::model::Rect::default(),
+                crate::hidden::HiddenPlacement::default(),
+                crate::model::WindowState::Normal,
+                false,
+            )],
+            crate::settings::PrivacyMode::Normal,
+        );
+        assert_eq!(event_for_menu_id(100), Some(TrayEvent::RestoreHidden(42)));
+        assert_eq!(event_for_menu_id(101), None);
+        set_hidden_windows(Vec::new(), crate::settings::PrivacyMode::Normal);
     }
 
     #[test]

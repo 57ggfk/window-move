@@ -240,8 +240,9 @@ impl App {
             return;
         }
         self.status.clear();
-        self.select_window(hwnd, self.control_pressed);
-        if self.control_pressed {
+        let extended = self.control_pressed || self.shift_pressed;
+        self.select_window(hwnd, extended);
+        if extended {
             return;
         }
         self.layout_viewport = viewport;

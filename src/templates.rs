@@ -5,7 +5,6 @@ use crate::model::{
     is_offscreen, Rect, Screen, WindowInfo, WindowPlacement, WindowState, WindowTarget,
 };
 
-pub const MAX_ARRANGE_WINDOWS: usize = 6;
 pub const MIN_TEMPLATE_SIZE: i32 = 160;
 const WORK_AREA_INSET: i32 = 8;
 
@@ -64,6 +63,48 @@ pub enum TemplatesError {
     TooFewWindows,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArrangeMode {
+    CurrentScreen,
+    Selected,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArrangeSkipReason {
+    Minimized,
+    Maximized,
+    Topmost,
+    Offscreen,
+    InvalidBounds,
+    Missing,
+    NoRoom,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArrangeSkipped {
+    pub hwnd: usize,
+    pub title: String,
+    pub reason: ArrangeSkipReason,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArrangePlan {
+    pub mode: ArrangeMode,
+    pub template: LayoutTemplate,
+    pub screen_index: usize,
+    pub participants: Vec<WindowInfo>,
+    pub skipped: Vec<ArrangeSkipped>,
+    pub rects: Vec<Rect>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArrangeError {
+    InvalidTarget,
+    InvalidScreen,
+    TooFewWindows,
+    ScreenTooSmall,
+}
+
 /// Keep the template margin inside the monitor's usable desktop area.
 pub fn work_area(screen: &Screen) -> Rect {
     let rect = screen.work_rect.unwrap_or(screen.rect);
@@ -87,6 +128,7 @@ pub fn target_screen_index(screens: &[Screen], monitor: usize) -> Option<usize> 
 
 /// Select windows eligible for a quick arrangement on `screen_index`.
 /// The selected window is always first when present; the rest follow hwnd order.
+#[cfg(test)]
 pub fn select_arrange_windows(
     windows: &[WindowInfo],
     screens: &[Screen],
@@ -122,14 +164,164 @@ pub fn select_arrange_windows(
         }
     }
     for win in candidates {
-        if indices.len() >= MAX_ARRANGE_WINDOWS {
-            break;
-        }
         if let Some(index) = windows.iter().position(|item| item.hwnd == win.hwnd) {
             indices.push(index);
         }
     }
     indices
+}
+
+fn arrangement_skip_reason(
+    win: &WindowInfo,
+    screens: &[Screen],
+    screen: &Screen,
+    require_on_target: bool,
+) -> Option<ArrangeSkipReason> {
+    match win.state {
+        WindowState::Minimized => return Some(ArrangeSkipReason::Minimized),
+        WindowState::Maximized => return Some(ArrangeSkipReason::Maximized),
+        WindowState::Normal => {}
+    }
+    if win.topmost {
+        return Some(ArrangeSkipReason::Topmost);
+    }
+    if win.rect.width() <= 1 || win.rect.height() <= 1 {
+        return Some(ArrangeSkipReason::InvalidBounds);
+    }
+    if is_offscreen(&win.rect, screens) || (require_on_target && !screen.rect.intersects(&win.rect))
+    {
+        return Some(ArrangeSkipReason::Offscreen);
+    }
+    None
+}
+
+fn fit_arrangement(
+    template: LayoutTemplate,
+    screen: &Screen,
+    eligible: Vec<WindowInfo>,
+) -> Result<(Vec<WindowInfo>, Vec<Rect>, Vec<ArrangeSkipped>), ArrangeError> {
+    let originals: Vec<Rect> = eligible.iter().map(|win| win.rect).collect();
+    if let Ok(rects) = plan_arrange(template, screen, eligible.len(), &originals) {
+        return Ok((eligible, rects, Vec::new()));
+    }
+    for count in (2..eligible.len()).rev() {
+        let Ok(rects) = plan_arrange(template, screen, count, &originals) else {
+            continue;
+        };
+        let mut participants = eligible;
+        let overflow = participants.split_off(count);
+        let skipped = overflow
+            .into_iter()
+            .map(|win| ArrangeSkipped {
+                hwnd: win.hwnd,
+                title: win.title,
+                reason: ArrangeSkipReason::NoRoom,
+            })
+            .collect();
+        return Ok((participants, rects, skipped));
+    }
+    Err(ArrangeError::ScreenTooSmall)
+}
+
+/// Build an explicit preview for a quick arrangement. Ineligible windows and
+/// windows that do not fit are reported instead of being silently dropped.
+pub fn plan_arrangement(
+    windows: &[WindowInfo],
+    screens: &[Screen],
+    mode: ArrangeMode,
+    template: LayoutTemplate,
+    target_hwnd: Option<usize>,
+    selected_handles: &[usize],
+    target_screen: Option<usize>,
+) -> Result<ArrangePlan, ArrangeError> {
+    if !template.is_arrangement() {
+        return Err(ArrangeError::TooFewWindows);
+    }
+    let mut ordered: Vec<&WindowInfo> = Vec::new();
+    let screen_index = match mode {
+        ArrangeMode::CurrentScreen => {
+            let target = target_hwnd
+                .and_then(|hwnd| windows.iter().find(|win| win.hwnd == hwnd))
+                .ok_or(ArrangeError::InvalidTarget)?;
+            let screen_index = target.screen;
+            if screen_index >= screens.len() {
+                return Err(ArrangeError::InvalidScreen);
+            }
+            ordered.push(target);
+            let mut rest: Vec<&WindowInfo> = windows
+                .iter()
+                .filter(|win| win.screen == screen_index && win.hwnd != target.hwnd)
+                .collect();
+            rest.sort_by_key(|win| win.hwnd);
+            ordered.extend(rest);
+            screen_index
+        }
+        ArrangeMode::Selected => {
+            if selected_handles.len() < 2 {
+                return Err(ArrangeError::TooFewWindows);
+            }
+            let screen_index = match target_screen {
+                Some(index) if index < screens.len() => index,
+                Some(_) => return Err(ArrangeError::InvalidScreen),
+                None => target_hwnd
+                    .and_then(|hwnd| windows.iter().find(|win| win.hwnd == hwnd))
+                    .or_else(|| {
+                        selected_handles
+                            .iter()
+                            .find_map(|hwnd| windows.iter().find(|win| win.hwnd == *hwnd))
+                    })
+                    .map(|win| win.screen)
+                    .ok_or(ArrangeError::InvalidTarget)?,
+            };
+            if screen_index >= screens.len() {
+                return Err(ArrangeError::InvalidScreen);
+            }
+            for hwnd in selected_handles {
+                if let Some(win) = windows.iter().find(|win| win.hwnd == *hwnd) {
+                    ordered.push(win);
+                }
+            }
+            screen_index
+        }
+    };
+    let screen = &screens[screen_index];
+    let mut eligible = Vec::new();
+    let mut skipped = Vec::new();
+    let require_on_target = mode == ArrangeMode::CurrentScreen;
+    if mode == ArrangeMode::Selected {
+        for hwnd in selected_handles {
+            if !windows.iter().any(|win| win.hwnd == *hwnd) {
+                skipped.push(ArrangeSkipped {
+                    hwnd: *hwnd,
+                    title: format!("#{hwnd}"),
+                    reason: ArrangeSkipReason::Missing,
+                });
+            }
+        }
+    }
+    for win in ordered {
+        match arrangement_skip_reason(win, screens, screen, require_on_target) {
+            Some(reason) => skipped.push(ArrangeSkipped {
+                hwnd: win.hwnd,
+                title: win.title.clone(),
+                reason,
+            }),
+            None => eligible.push(win.clone()),
+        }
+    }
+    if eligible.len() < 2 {
+        return Err(ArrangeError::TooFewWindows);
+    }
+    let (participants, rects, overflow) = fit_arrangement(template, screen, eligible)?;
+    skipped.extend(overflow);
+    Ok(ArrangePlan {
+        mode,
+        template,
+        screen_index,
+        participants,
+        skipped,
+        rects,
+    })
 }
 
 /// Plan a single-window template on `screen`, preserving the window's size
@@ -241,7 +433,7 @@ pub fn plan_arrange(
     if !template.is_arrangement() {
         return Err(TemplatesError::TooFewWindows);
     }
-    if count < 2 || count > MAX_ARRANGE_WINDOWS || originals.len() < count {
+    if count < 2 || originals.len() < count {
         return Err(TemplatesError::TooFewWindows);
     }
     let area = work_area(screen);
@@ -629,5 +821,204 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn arrangement_plan_keeps_more_than_six_windows_and_reports_skips() {
+        let screen = fixture_screen(0, 0, 1920, 1080);
+        let rect = Rect {
+            left: 100,
+            top: 100,
+            right: 500,
+            bottom: 400,
+        };
+        let mut windows: Vec<WindowInfo> = (1..=8).map(|hwnd| win(hwnd, 0, rect)).collect();
+        windows.push(win(20, 0, rect));
+        windows.last_mut().unwrap().state = WindowState::Minimized;
+        windows.push(win(21, 0, rect));
+        windows.last_mut().unwrap().state = WindowState::Maximized;
+        windows.push(win(22, 0, rect));
+        windows.last_mut().unwrap().topmost = true;
+        windows.push(win(
+            23,
+            0,
+            Rect {
+                left: 5000,
+                top: 100,
+                right: 5400,
+                bottom: 400,
+            },
+        ));
+
+        let plan = plan_arrangement(
+            &windows,
+            std::slice::from_ref(&screen),
+            ArrangeMode::CurrentScreen,
+            LayoutTemplate::Cascade,
+            Some(5),
+            &[],
+            None,
+        )
+        .unwrap();
+        assert_eq!(plan.screen_index, 0);
+        assert_eq!(plan.participants.len(), 8);
+        assert_eq!(plan.participants[0].hwnd, 5);
+        assert_eq!(plan.rects.len(), 8);
+        let area = work_area(&screen);
+        for rect in &plan.rects {
+            assert!(rect.left >= area.left && rect.right <= area.right);
+            assert!(rect.top >= area.top && rect.bottom <= area.bottom);
+        }
+        let reasons: Vec<(usize, ArrangeSkipReason)> = plan
+            .skipped
+            .iter()
+            .map(|item| (item.hwnd, item.reason))
+            .collect();
+        assert!(reasons.contains(&(20, ArrangeSkipReason::Minimized)));
+        assert!(reasons.contains(&(21, ArrangeSkipReason::Maximized)));
+        assert!(reasons.contains(&(22, ArrangeSkipReason::Topmost)));
+        assert!(reasons.contains(&(23, ArrangeSkipReason::Offscreen)));
+    }
+
+    #[test]
+    fn arrangement_plan_selected_windows_can_target_another_screen() {
+        let mut screens = [
+            fixture_screen(0, 0, 960, 640),
+            fixture_screen(960, 0, 960, 640),
+        ];
+        screens[1].monitor = 2;
+        let rect = Rect {
+            left: 40,
+            top: 40,
+            right: 440,
+            bottom: 340,
+        };
+        let mut windows = vec![
+            win(1, 0, rect),
+            win(
+                2,
+                1,
+                Rect {
+                    left: 1000,
+                    top: 40,
+                    right: 1400,
+                    bottom: 340,
+                },
+            ),
+            win(3, 0, rect),
+        ];
+        windows[2].state = WindowState::Minimized;
+
+        let plan = plan_arrangement(
+            &windows,
+            &screens,
+            ArrangeMode::Selected,
+            LayoutTemplate::Stack,
+            Some(1),
+            &[1, 2, 3],
+            Some(1),
+        )
+        .unwrap();
+        assert_eq!(plan.screen_index, 1);
+        assert_eq!(
+            plan.participants
+                .iter()
+                .map(|window| window.hwnd)
+                .collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+        assert_eq!(plan.skipped.len(), 1);
+        assert_eq!(plan.skipped[0].hwnd, 3);
+        assert_eq!(plan.skipped[0].reason, ArrangeSkipReason::Minimized);
+        let area = work_area(&screens[1]);
+        for rect in &plan.rects {
+            assert!(rect.left >= area.left && rect.right <= area.right);
+            assert!(rect.top >= area.top && rect.bottom <= area.bottom);
+        }
+
+        let default_target = plan_arrangement(
+            &windows,
+            &screens,
+            ArrangeMode::Selected,
+            LayoutTemplate::Stack,
+            Some(1),
+            &[1, 2, 3],
+            None,
+        )
+        .unwrap();
+        assert_eq!(default_target.screen_index, 0);
+    }
+
+    #[test]
+    fn arrangement_plan_marks_windows_that_do_not_fit_as_skipped() {
+        let screen = fixture_screen(0, 0, 1920, 1080);
+        let rect = Rect {
+            left: 100,
+            top: 100,
+            right: 500,
+            bottom: 400,
+        };
+        let windows: Vec<WindowInfo> = (1..=8).map(|hwnd| win(hwnd, 0, rect)).collect();
+        let plan = plan_arrangement(
+            &windows,
+            std::slice::from_ref(&screen),
+            ArrangeMode::CurrentScreen,
+            LayoutTemplate::Stack,
+            Some(1),
+            &[],
+            None,
+        )
+        .unwrap();
+        assert_eq!(plan.participants.len(), 6);
+        assert_eq!(plan.skipped.len(), 2);
+        assert!(plan
+            .skipped
+            .iter()
+            .all(|item| item.reason == ArrangeSkipReason::NoRoom));
+        assert_eq!(
+            plan.skipped
+                .iter()
+                .map(|item| item.hwnd)
+                .collect::<Vec<_>>(),
+            vec![7, 8]
+        );
+    }
+
+    #[test]
+    fn arrangement_plan_needs_two_eligible_windows() {
+        let screen = fixture_screen(0, 0, 1920, 1080);
+        let mut windows = vec![win(
+            1,
+            0,
+            Rect {
+                left: 100,
+                top: 100,
+                right: 500,
+                bottom: 400,
+            },
+        )];
+        windows.push(win(
+            2,
+            0,
+            Rect {
+                left: 100,
+                top: 100,
+                right: 500,
+                bottom: 400,
+            },
+        ));
+        windows[1].state = WindowState::Minimized;
+        assert_eq!(
+            plan_arrangement(
+                &windows,
+                std::slice::from_ref(&screen),
+                ArrangeMode::CurrentScreen,
+                LayoutTemplate::Cascade,
+                Some(1),
+                &[],
+                None,
+            ),
+            Err(ArrangeError::TooFewWindows)
+        );
     }
 }

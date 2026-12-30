@@ -2,7 +2,8 @@ use super::commands::{Command, ACTIONS};
 use super::{shortcuts, App, Message, ThumbnailMode, ViewMode};
 use crate::layout::LayoutDirection;
 use crate::settings::{LanguageMode, PrivacyMode};
-use crate::templates::LayoutTemplate;
+use crate::templates::{ArrangeMode, ArrangeSkipReason, LayoutTemplate};
+use crate::win32;
 use iced::widget::{column, container, row, scrollable, text, Column};
 use iced::{Alignment, Element, Length};
 use iced_cube::primitives::{
@@ -98,11 +99,17 @@ impl App {
             None if self.offscreen_panel => self.offscreen_panel_view(),
             None => self.side_panel(),
         };
-        let content: Element<'_, Message> = row![main, side].spacing(8).width(Length::Fill).into();
+        let base: Element<'_, Message> = row![main, side].spacing(8).width(Length::Fill).into();
+        let content: Element<'_, Message> = if self.hidden_panel {
+            iced::widget::stack![base, self.hidden_panel_view()].into()
+        } else {
+            base
+        };
         let status = if !self.status.is_empty() {
             text(&self.status)
-        } else if self.hotkey_errors.iter().any(Option::is_some) {
-            let warnings = ["toggle_hotkey", "foreground_hotkey"]
+        } else if self.hotkey_errors.iter().any(Option::is_some) || self.hide_hotkey_error.is_some()
+        {
+            let mut warnings = ["toggle_hotkey", "foreground_hotkey"]
                 .iter()
                 .zip(&self.hotkey_errors)
                 .filter_map(|(key, failure)| {
@@ -115,6 +122,14 @@ impl App {
                     ))
                 })
                 .collect::<Vec<_>>();
+            if let Some((binding, error)) = self.hide_hotkey_error.as_ref() {
+                warnings.push(format!(
+                    "{} {binding} · {} ({})",
+                    self.tr("hide_foreground"),
+                    self.tr("hotkey_unavailable"),
+                    crate::i18n::errors::describe(self.language, error)
+                ));
+            }
             text(warnings.join(" "))
         } else {
             text(
@@ -130,6 +145,10 @@ impl App {
                 (self.last_move.is_some() && self.drag.is_none() && !self.menu.state.is_open())
                     .then_some(Message::UndoMove),
             );
+        let undo_hidden = button(self.tr("hidden_undo"))
+            .size(Size::Sm)
+            .variant(Variant::Secondary)
+            .on_press_maybe(self.hidden_has_undo().then_some(Message::UndoHidden));
         let status_bar = row![
             container(
                 scrollable(container(status.size(13)).padding(iced::Padding::ZERO.right(14)))
@@ -137,6 +156,7 @@ impl App {
             )
             .max_height(52)
             .width(Length::Fill),
+            undo_hidden,
             undo
         ]
         .spacing(8)
@@ -146,6 +166,9 @@ impl App {
     }
 
     fn side_panel(&self) -> Element<'_, Message> {
+        if let Some(preview) = self.arrange_preview.as_ref() {
+            return self.arrange_preview_panel(preview);
+        }
         if self.is_batch_selection() {
             return self.batch_panel();
         }
@@ -205,14 +228,14 @@ impl App {
                     .width(Length::Fill),
             );
         }
-        menu = menu.push(text(self.tr("quick_arrange")).size(12));
+        menu = menu.push(text(self.tr("arrange_current_screen")).size(12));
         for template in LayoutTemplate::ALL
             .iter()
             .filter(|template| template.is_arrangement())
         {
             menu = menu.push(
                 action(self.tr(template.label_key()))
-                    .on_press(Message::Run(target, Command::Template(*template)))
+                    .on_press(Message::ArrangeCurrentPreview(*template))
                     .width(Length::Fill),
             );
         }
@@ -280,10 +303,26 @@ impl App {
                     .width(Length::Fill),
             );
         }
+        panel = panel.push(text(self.tr("arrange_selected_windows")).size(12));
+        for template in LayoutTemplate::ALL
+            .iter()
+            .filter(|template| template.is_arrangement())
+        {
+            panel = panel.push(
+                action(self.tr(template.label_key()))
+                    .on_press(Message::ArrangeSelectedPreview(*template))
+                    .width(Length::Fill),
+            );
+        }
         panel =
             panel.push(action(self.tr("batch_save_layout")).on_press(Message::SaveLayoutPreview));
         panel = panel
             .push(action(self.tr("batch_restore_layout")).on_press(Message::RestoreLayoutPreview));
+        panel = panel.push(
+            action(format!("{} ({})", self.tr("hide"), count))
+                .variant(Variant::Destructive)
+                .on_press(Message::HideSelected),
+        );
         side_scroll(panel)
     }
 
@@ -367,6 +406,111 @@ impl App {
             .into()
     }
 
+    fn arrange_preview_panel(
+        &self,
+        preview: &super::arrange::ArrangePreview,
+    ) -> Element<'_, Message> {
+        let heading = match preview.mode {
+            ArrangeMode::CurrentScreen => self
+                .tr("arrange_preview_current")
+                .replace("{template}", self.tr(preview.template.label_key())),
+            ArrangeMode::Selected => self
+                .tr("arrange_preview_selected")
+                .replace("{template}", self.tr(preview.template.label_key())),
+        };
+        let mut panel = column![
+            text(heading).size(14),
+            text(
+                self.tr("arrange_target_screen")
+                    .replace("{screen}", &(preview.screen + 1).to_string())
+            )
+            .size(12),
+            text(self.tr("arrange_preview_hint")).size(11),
+        ]
+        .spacing(6);
+        if preview.mode == ArrangeMode::Selected && self.screens.len() > 1 {
+            panel = panel.push(text(self.tr("arrange_screen_select")).size(11));
+            let mut screens = Vec::new();
+            for index in 0..self.screens.len() {
+                screens.push(
+                    button(
+                        self.tr("batch_preview_screen")
+                            .replace("{screen}", &(index + 1).to_string()),
+                    )
+                    .size(Size::Sm)
+                    .variant(if index == preview.screen {
+                        Variant::Primary
+                    } else {
+                        Variant::Outline
+                    })
+                    .on_press(Message::ArrangeScreen(index))
+                    .into(),
+                );
+            }
+            panel = panel.push(row(screens).spacing(2).wrap());
+        }
+        panel = panel.push(
+            text(
+                self.tr("arrange_participants")
+                    .replace("{count}", &preview.participants.len().to_string()),
+            )
+            .size(12),
+        );
+        for win in &preview.participants {
+            let title = truncate_title(&win.title, 26);
+            let label = if preview.mode == ArrangeMode::Selected {
+                format!(
+                    "• {} · {title}",
+                    self.tr("batch_preview_screen")
+                        .replace("{screen}", &(win.screen + 1).to_string())
+                )
+            } else {
+                format!("• {title}")
+            };
+            panel = panel.push(text(label).size(12));
+        }
+        if !preview.skipped.is_empty() {
+            panel = panel.push(
+                text(
+                    self.tr("arrange_skipped")
+                        .replace("{count}", &preview.skipped.len().to_string()),
+                )
+                .size(12),
+            );
+            for item in &preview.skipped {
+                let reason = match item.reason {
+                    ArrangeSkipReason::Minimized => "arrange_skip_minimized",
+                    ArrangeSkipReason::Maximized => "arrange_skip_maximized",
+                    ArrangeSkipReason::Topmost => "arrange_skip_topmost",
+                    ArrangeSkipReason::Offscreen => "arrange_skip_offscreen",
+                    ArrangeSkipReason::InvalidBounds => "arrange_skip_invalid",
+                    ArrangeSkipReason::Missing => "arrange_skip_missing",
+                    ArrangeSkipReason::NoRoom => "arrange_skip_no_room",
+                };
+                panel = panel.push(
+                    text(format!(
+                        "{} · {}",
+                        truncate_title(&item.title, 22),
+                        self.tr(reason)
+                    ))
+                    .size(11),
+                );
+            }
+        }
+        let confirm = button(self.tr("batch_confirm"))
+            .size(Size::Sm)
+            .on_press(Message::ConfirmArrange);
+        let cancel = button(self.tr("batch_cancel"))
+            .variant(Variant::Outline)
+            .size(Size::Sm)
+            .on_press(Message::CancelArrange);
+        column![side_scroll(panel), row![confirm, cancel].spacing(4).wrap()]
+            .spacing(6)
+            .width(220)
+            .height(Length::Fill)
+            .into()
+    }
+
     pub(super) fn language_label(&self, mode: LanguageMode) -> &'static str {
         match mode {
             LanguageMode::System => self.tr("system_default"),
@@ -420,13 +564,42 @@ impl App {
             .shortcuts(
                 Shortcuts::none().with(iced_cube::primitives::input::Shortcut::EscapeUnfocus),
             );
-        let exclusion = input("program:editor.exe", &self.exclusion_input)
-            .id("exclusion-rules")
-            .on_input(Message::ExclusionInput)
-            .on_submit(Message::SaveExclusionRules)
-            .shortcuts(
-                Shortcuts::none().with(iced_cube::primitives::input::Shortcut::EscapeUnfocus),
-            );
+        let hide_foreground = input(
+            self.tr("hide_foreground_hint"),
+            &self.hide_foreground_hotkey_setting,
+        )
+        .id("hide-foreground-binding")
+        .on_input(Message::HideForegroundHotKeyInput)
+        .on_submit(Message::SaveHideForegroundHotKey)
+        .shortcuts(Shortcuts::none().with(iced_cube::primitives::input::Shortcut::EscapeUnfocus));
+        let ignore = input(
+            "program:editor.exe; title:secret; window:app.exe|title",
+            &self.ignore_input,
+        )
+        .id("ignore-rules")
+        .on_input(Message::IgnoreInput)
+        .on_submit(Message::SaveIgnoreRules)
+        .shortcuts(Shortcuts::none().with(iced_cube::primitives::input::Shortcut::EscapeUnfocus));
+        let mut ignore_rows = column![].spacing(4);
+        if self.ignore_rules.is_empty() {
+            ignore_rows = ignore_rows.push(text(self.tr("ignore_empty")).size(11));
+        } else {
+            for rule in &self.ignore_rules {
+                ignore_rows = ignore_rows.push(
+                    row![
+                        text(format!("• {}", rule.storage()))
+                            .size(11)
+                            .width(Length::Fill),
+                        button(self.tr("ignore_remove"))
+                            .size(Size::Sm)
+                            .variant(Variant::Outline)
+                            .on_press(Message::RemoveIgnoreRule(rule.clone())),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
+                );
+            }
+        }
         let privacy = |mode, label| {
             iced::widget::radio(
                 self.tr(label),
@@ -457,6 +630,10 @@ impl App {
             text(self.tr("foreground_hotkey")),
             foreground,
             action(self.tr("save_foreground_hotkey")).on_press(Message::SaveForegroundHotKey),
+            text(self.tr("hide_foreground")),
+            hide_foreground,
+            action(self.tr("save_hide_foreground_hotkey"))
+                .on_press(Message::SaveHideForegroundHotKey),
             switch(self.startup_mode == crate::settings::StartupMode::Auto)
                 .label(if self.startup_mode == crate::settings::StartupMode::Auto {
                     self.tr("autostart_on")
@@ -471,10 +648,11 @@ impl App {
                     .replace("{version}", crate::update_check::CURRENT_VERSION),
             )
             .size(11),
-            text(self.tr("exclusion_rules")),
-            exclusion,
-            action(self.tr("save_exclusion_rules")).on_press(Message::SaveExclusionRules),
-            action(self.tr("clear_exclusion_rules")).on_press(Message::ClearExclusionRules),
+            text(self.tr("ignore_management")),
+            ignore,
+            action(self.tr("save_ignore_rules")).on_press(Message::SaveIgnoreRules),
+            action(self.tr("clear_ignore_rules")).on_press(Message::ClearIgnoreRules),
+            ignore_rows,
             text(self.tr("privacy_title")),
             privacy(PrivacyMode::Normal, "privacy_normal"),
             privacy(PrivacyMode::Glass, "privacy_glass"),
@@ -544,10 +722,19 @@ impl App {
         let topmost = switch(self.manager_topmost)
             .label(self.tr("always_on_top"))
             .on_toggle(|_| Message::ToggleManagerTopmost);
-        let trigger = button(self.tr("layout_templates"))
+        let trigger = button(self.tr("layout_templates_short"))
             .size(Size::Sm)
             .variant(Variant::Outline)
             .on_press_maybe(self.template_target().map(|_| Message::TemplateMenuToggle));
+        let hidden_icon: Element<'_, Message> = iced_cube::icon::icon(lucide!(EyeOff), 16.0).into();
+        let hidden = iced::widget::button(
+            row![hidden_icon, text(self.hidden.len())]
+                .spacing(3)
+                .align_y(Alignment::Center),
+        )
+        .padding([5, 7])
+        .style(iced::widget::button::secondary)
+        .on_press(Message::ShowHiddenPanel(!self.hidden_panel));
         let tools = container(
             toolbar::toolbar(&self.view.tools)
                 .edge(false)
@@ -564,6 +751,7 @@ impl App {
             search,
             topmost,
             self.template_menu.view(trigger),
+            hidden,
             tools
         ]
         .spacing(6)
@@ -607,6 +795,182 @@ impl App {
             .spacing(6)
             .width(220)
             .height(Length::Fill)
+            .into()
+    }
+
+    fn hidden_panel_view(&self) -> Element<'_, Message> {
+        let entries = self.hidden_entries();
+        let header = row![
+            text(format!("{} ({})", self.tr("hidden_title"), entries.len()))
+                .size(15)
+                .width(Length::Fill),
+            button(self.tr("back"))
+                .size(Size::Sm)
+                .variant(Variant::Outline)
+                .on_press(Message::ShowHiddenPanel(false))
+        ]
+        .align_y(Alignment::Center);
+        let mut content = column![].spacing(6);
+        if entries.is_empty() {
+            content = content.push(text(self.tr("hidden_empty")).size(12));
+        } else {
+            if self.privacy_mode != crate::settings::PrivacyMode::Normal {
+                content = content.push(text(self.tr("hidden_privacy")).size(11));
+            }
+            let restore_all = button(self.tr("hidden_restore_all"))
+                .size(Size::Sm)
+                .on_press(Message::HiddenRestoreAll)
+                .width(Length::Fill);
+            content = content.push(restore_all);
+            let selected = self.hidden_selected_count();
+            if selected > 0 {
+                content = content.push(
+                    button(
+                        self.tr("hidden_restore_selected")
+                            .replace("{count}", &selected.to_string()),
+                    )
+                    .size(Size::Sm)
+                    .on_press(Message::HiddenRestoreSelected)
+                    .width(Length::Fill),
+                );
+                let mut screen_buttons = Vec::new();
+                for index in 0..self.screens.len() {
+                    screen_buttons.push(
+                        button(format!(
+                            "{} {}",
+                            self.tr("hidden_restore_screen"),
+                            index + 1
+                        ))
+                        .size(Size::Sm)
+                        .variant(Variant::Outline)
+                        .on_press(Message::HiddenRestoreSelectedToScreen(index))
+                        .into(),
+                    );
+                }
+                if !screen_buttons.is_empty() {
+                    content = content.push(text(self.tr("hidden_restore_selected")).size(11));
+                    content = content.push(row(screen_buttons).spacing(2).wrap());
+                }
+            }
+            let mut all_screen_buttons = Vec::new();
+            for index in 0..self.screens.len() {
+                all_screen_buttons.push(
+                    button(format!(
+                        "{} {}",
+                        self.tr("hidden_restore_screen"),
+                        index + 1
+                    ))
+                    .size(Size::Sm)
+                    .variant(Variant::Outline)
+                    .on_press(Message::HiddenRestoreAllToScreen(index))
+                    .into(),
+                );
+            }
+            if !all_screen_buttons.is_empty() {
+                content = content.push(text(self.tr("hidden_restore_all")).size(11));
+                content = content.push(row(all_screen_buttons).spacing(2).wrap());
+            }
+            for entry in &entries {
+                let icon = win32::window_icon(entry.hwnd, win32::ICON_SIZE).map(|pixels| {
+                    iced::widget::image(iced::widget::image::Handle::from_rgba(
+                        win32::ICON_SIZE as u32,
+                        win32::ICON_SIZE as u32,
+                        pixels,
+                    ))
+                    .width(24)
+                    .height(24)
+                });
+                let mut row_content = row![]
+                    .spacing(6)
+                    .align_y(Alignment::Center)
+                    .width(Length::Fill);
+                if let Some(icon) = icon {
+                    row_content = row_content.push(icon);
+                }
+                row_content = row_content.push(
+                    column![
+                        text(truncate_title(&self.hidden_title(entry), 20)).size(12),
+                        text(
+                            self.tr("hidden_original_screen")
+                                .replace("{screen}", &(entry.screen_index + 1).to_string())
+                        )
+                        .size(10),
+                    ]
+                    .spacing(2)
+                    .width(Length::Fill),
+                );
+                let selected = self.hidden_is_selected(entry.hwnd);
+                let palette = self.palette();
+                let card = container(row_content).padding(8).width(Length::Fill).style(
+                    move |theme: &iced::Theme| {
+                        let mut style = container::rounded_box(theme);
+                        if selected {
+                            style.background = Some(palette.selected_bg.into());
+                            style.border = iced::Border {
+                                color: palette.selected_border,
+                                width: 2.0,
+                                radius: 4.0.into(),
+                            };
+                        }
+                        style
+                    },
+                );
+                let card = iced::widget::mouse_area(card)
+                    .interaction(iced::mouse::Interaction::Pointer)
+                    .on_press(Message::HiddenPress(
+                        entry.hwnd,
+                        self.control_pressed || self.shift_pressed,
+                    ))
+                    .on_double_click(Message::HiddenDoubleClick(entry.hwnd));
+                content = content.push(card);
+                content = content.push(
+                    row![
+                        button(self.tr("hidden_restore"))
+                            .size(Size::Sm)
+                            .variant(Variant::Outline)
+                            .on_press(Message::HiddenRestore(entry.hwnd, false)),
+                        button(self.tr("hidden_restore_active"))
+                            .size(Size::Sm)
+                            .variant(Variant::Outline)
+                            .on_press(Message::HiddenRestore(entry.hwnd, true)),
+                    ]
+                    .spacing(2)
+                    .wrap(),
+                );
+                let mut screens_row = Vec::new();
+                for index in 0..self.screens.len() {
+                    screens_row.push(
+                        button(format!("{}", index + 1))
+                            .size(Size::Sm)
+                            .variant(Variant::Outline)
+                            .on_press(Message::HiddenRestoreToScreen(entry.hwnd, index))
+                            .into(),
+                    );
+                }
+                if !screens_row.is_empty() {
+                    content = content.push(row(screens_row).spacing(2).wrap());
+                }
+            }
+        }
+        let list = scrollable(
+            content
+                .padding(iced::Padding::ZERO.right(14))
+                .width(Length::Fill),
+        )
+        .id("hidden-panel-scroll")
+        .height(Length::Fill);
+        let panel = container(column![header, list].spacing(6))
+            .id("hidden-panel")
+            .padding(10)
+            .width(360)
+            .max_height(560)
+            .style(container::bordered_box);
+        container(panel)
+            .padding(8)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::End)
+            .align_y(Alignment::Start)
             .into()
     }
 }

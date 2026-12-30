@@ -225,7 +225,7 @@ fn desktop_glass_cancels_queued_work_and_respects_capture_protection() {
     assert!(app.previews.frames.is_empty());
 
     app.privacy_mode = PrivacyMode::Glass;
-    app.exclude_rules = crate::exclusion::parse_rules("title:MenuFixture1");
+    app.ignore_rules = crate::ignore::parse_rules("title:MenuFixture1");
     let work = app.capture_previews();
     finish(&mut app, work);
     assert!(app.previews.frames[&first].captured);
@@ -306,7 +306,7 @@ fn desktop_glass_rechecks_changed_titles_against_current_rules() {
     use windows::Win32::UI::WindowsAndMessaging::SetWindowTextW;
     let (mut app, [hwnd]) = desktop_list();
     app.privacy_mode = PrivacyMode::Glass;
-    app.exclude_rules = crate::exclusion::parse_rules("title:secret");
+    app.ignore_rules = crate::ignore::parse_rules("title:secret");
     PRINTS.set(0);
     let queued = app.capture_previews();
     unsafe { SetWindowTextW(HWND(hwnd as _), w!("Secret fixture")).unwrap() };

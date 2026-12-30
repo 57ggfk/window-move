@@ -96,6 +96,7 @@ impl App {
             || (self.is_batch_selection()
                 && matches!(key, Shortcut::Activate | Shortcut::MoveToCursor))
             || (self.multi_select.preview.is_some() && key != Shortcut::Escape)
+            || (self.arrange_preview.is_some() && key != Shortcut::Escape)
         {
             return Task::none();
         }
@@ -113,6 +114,10 @@ impl App {
             }
             Shortcut::Find => iced::widget::operation::focus(SEARCH),
             Shortcut::Escape => {
+                if self.arrange_preview.is_some() {
+                    self.cancel_arrange();
+                    return Task::none();
+                }
                 if self.multi_select.preview.is_some() {
                     self.cancel_batch();
                     return Task::none();

@@ -1,4 +1,6 @@
-use crate::global_hotkey::{GlobalHotKeyConfig, HotKey, MOVE_FOREGROUND_ID, TOGGLE_ID};
+use crate::global_hotkey::{
+    GlobalHotKeyConfig, HotKey, HIDE_FOREGROUND_ID, MOVE_FOREGROUND_ID, TOGGLE_ID,
+};
 use crate::layout::LayoutDirection;
 use std::io;
 use std::path::PathBuf;
@@ -118,10 +120,11 @@ pub enum PrivacyMode {
 pub struct Settings {
     pub toggle: Option<HotKey>,
     pub move_foreground: Option<HotKey>,
+    pub hide_foreground: Option<HotKey>,
     pub theme: ThemeMode,
     pub language: LanguageMode,
     pub startup: StartupMode,
-    pub exclude_rules: Vec<String>,
+    pub ignore_rules: Vec<String>,
     pub privacy_mode: PrivacyMode,
     pub thumb: ThumbnailMode,
     pub direction: LayoutDirection,
@@ -133,10 +136,11 @@ impl Default for Settings {
         Self {
             toggle: hotkeys.toggle,
             move_foreground: hotkeys.move_foreground,
+            hide_foreground: hotkeys.hide_foreground,
             theme: ThemeMode::System,
             language: LanguageMode::System,
             startup: StartupMode::Manual,
-            exclude_rules: Vec::new(),
+            ignore_rules: Vec::new(),
             privacy_mode: PrivacyMode::Normal,
             thumb: ThumbnailMode::Large,
             direction: LayoutDirection::Auto,
@@ -166,21 +170,17 @@ impl Settings {
                         settings.move_foreground = parsed;
                     }
                 }
+                "hide_foreground" => {
+                    if let Some(parsed) = parse_hotkey(value, HIDE_FOREGROUND_ID) {
+                        settings.hide_foreground = parsed;
+                    }
+                }
                 "theme" => settings.theme = ThemeMode::parse(value),
                 "language" => settings.language = LanguageMode::parse(value),
                 "startup" => settings.startup = StartupMode::parse(value),
-                "exclude_rules" => {
-                    settings.exclude_rules = crate::exclusion::parse_rules(value)
-                        .into_iter()
-                        .map(|rule| match rule {
-                            crate::exclusion::ExclusionRule::Program(value) => {
-                                format!("program:{value}")
-                            }
-                            crate::exclusion::ExclusionRule::Title(value) => {
-                                format!("title:{value}")
-                            }
-                        })
-                        .collect();
+                "ignore_rules" | "exclude_rules" => {
+                    settings.ignore_rules =
+                        crate::ignore::serialize_rules(&crate::ignore::parse_rules(value));
                 }
                 "privacy_mode" => private = value.eq_ignore_ascii_case("true"),
                 "frosted_glass" => frosted_glass = value.eq_ignore_ascii_case("true"),
@@ -208,16 +208,19 @@ impl Settings {
         let hotkeys = GlobalHotKeyConfig {
             toggle: self.toggle,
             move_foreground: self.move_foreground,
+            hide_foreground: self.hide_foreground,
         };
         format!(
-            "toggle={}\nmove_foreground={}\ntheme={}\nlanguage={}\nstartup={}\nexclude_rules={}\nprivacy_mode={}\nfrosted_glass={}\nthumb_mode={}\nlayout_direction={}\n",
+            "toggle={}\nmove_foreground={}\nhide_foreground={}\ntheme={}\nlanguage={}\nstartup={}\nignore_rules={}\nprivacy_mode={}\nfrosted_glass={}\nthumb_mode={}\nlayout_direction={}\n",
             hotkeys.to_storage(),
             self.move_foreground
+                .map_or_else(|| "off".into(), HotKey::to_storage),
+            self.hide_foreground
                 .map_or_else(|| "off".into(), HotKey::to_storage),
             self.theme.storage(),
             self.language.storage(),
             self.startup.storage(),
-            self.exclude_rules.join(";"),
+            self.ignore_rules.join(";"),
             self.privacy_mode != PrivacyMode::Normal,
             self.privacy_mode == PrivacyMode::Glass,
             self.thumb.storage(),
@@ -236,7 +239,7 @@ fn parse_hotkey(raw: &str, id: i32) -> Option<Option<HotKey>> {
     } else {
         HotKey::parse(&normalized)
     };
-    (id == TOGGLE_ID || id == MOVE_FOREGROUND_ID).then_some(parsed)
+    (id == TOGGLE_ID || id == MOVE_FOREGROUND_ID || id == HIDE_FOREGROUND_ID).then_some(parsed)
 }
 
 pub fn path() -> PathBuf {
@@ -277,7 +280,7 @@ pub fn validate(raw: &str, id: i32) -> Option<Option<HotKey>> {
     } else {
         HotKey::parse(&normalized)
     };
-    (id == TOGGLE_ID || id == MOVE_FOREGROUND_ID).then_some(hotkey)
+    (id == TOGGLE_ID || id == MOVE_FOREGROUND_ID || id == HIDE_FOREGROUND_ID).then_some(hotkey)
 }
 
 #[cfg(test)]
@@ -289,6 +292,7 @@ mod tests {
         let defaults = Settings::default();
         assert_eq!(defaults.toggle, HotKey::parse("ctrl+alt+space"));
         assert_eq!(defaults.move_foreground, HotKey::parse("ctrl+alt+m"));
+        assert_eq!(defaults.hide_foreground, None);
         assert_eq!(defaults.theme, ThemeMode::System);
         assert_eq!(defaults.language, LanguageMode::System);
         assert_eq!(defaults.startup, StartupMode::Manual);
@@ -302,26 +306,28 @@ mod tests {
 
     #[test]
     fn invalid_and_unknown_values_fall_back_to_defaults() {
-        let text = "toggle=invalid\nmove_foreground=ctrl+alt+m\ntheme=neon\nlanguage=ja\nstartup=always\nexclude_rules=notepad; ; calc\nthumb_mode=huge\nlayout_direction=grid\nunknown=ignored\n";
+        let text = "toggle=invalid\nmove_foreground=ctrl+alt+m\nhide_foreground=invalid\ntheme=neon\nlanguage=ja\nstartup=always\nexclude_rules=notepad; ; calc\nthumb_mode=huge\nlayout_direction=grid\nunknown=ignored\n";
         let parsed = Settings::parse(text);
         assert_eq!(parsed.toggle, HotKey::parse("ctrl+alt+space"));
+        assert_eq!(parsed.hide_foreground, None);
         assert_eq!(parsed.theme, ThemeMode::System);
         assert_eq!(parsed.language, LanguageMode::System);
         assert_eq!(parsed.startup, StartupMode::Manual);
-        assert!(parsed.exclude_rules.is_empty());
+        assert!(parsed.ignore_rules.is_empty());
         assert_eq!(parsed.thumb, ThumbnailMode::Large);
         assert_eq!(parsed.direction, LayoutDirection::Auto);
     }
 
     #[test]
     fn parses_custom_preferences() {
-        let text = "theme=dark\nlanguage=zh-tw\nstartup=auto\nexclude_rules=PROGRAM:Notepad.EXE; title:Secret; invalid\nprivacy_mode=true\nthumb_mode=compact\nlayout_direction=portrait\n";
+        let text = "theme=dark\nlanguage=zh-tw\nstartup=auto\nhide_foreground=ctrl+alt+j\nexclude_rules=PROGRAM:Notepad.EXE; title:Secret; invalid\nprivacy_mode=true\nthumb_mode=compact\nlayout_direction=portrait\n";
         let parsed = Settings::parse(text);
         assert_eq!(parsed.theme, ThemeMode::Dark);
         assert_eq!(parsed.language, LanguageMode::TraditionalChinese);
         assert_eq!(parsed.startup, StartupMode::Auto);
+        assert_eq!(parsed.hide_foreground, HotKey::parse("ctrl+alt+j"));
         assert_eq!(
-            parsed.exclude_rules,
+            parsed.ignore_rules,
             vec!["program:notepad.exe", "title:secret"]
         );
         assert_eq!(parsed.privacy_mode, PrivacyMode::Hidden);
@@ -357,5 +363,26 @@ mod tests {
         );
         assert_eq!(validate("ctrl+unknown", MOVE_FOREGROUND_ID), None);
         assert_eq!(validate("CTRL+ALT+M", MOVE_FOREGROUND_ID), None);
+    }
+
+    #[test]
+    fn migrates_legacy_exclude_rules_to_ignore_rules() {
+        let parsed = Settings::parse(
+            "exclude_rules=PROGRAM:Notepad.EXE; title:Secret; window:Editor.EXE|Draft Title",
+        );
+        assert_eq!(
+            parsed.ignore_rules,
+            vec![
+                "program:notepad.exe",
+                "title:secret",
+                "window:editor.exe|draft title"
+            ]
+        );
+        let serialized = parsed.serialize();
+        assert!(serialized.contains(
+            "ignore_rules=program:notepad.exe;title:secret;window:editor.exe|draft title\n"
+        ));
+        assert!(!serialized.contains("exclude_rules="));
+        assert_eq!(Settings::parse(&serialized), parsed);
     }
 }

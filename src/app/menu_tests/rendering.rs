@@ -119,6 +119,36 @@ fn render_manager_fixtures() {
     draw(&app, regular, 1., "context");
     draw(&app, narrow, 1., "context-small");
     app.menu.cancel();
+    app.hidden_panel = true;
+    draw(&app, regular, 1., "hidden-panel-empty");
+    for (index, title) in [(1, "Quarterly report"), (2, "Private draft")] {
+        app.hidden
+            .insert(crate::hidden::HiddenWindow::from_capture(
+                0x1000 + index,
+                400 + index as u32,
+                title.into(),
+                "editor.exe".into(),
+                0,
+                1,
+                Rect {
+                    left: 120,
+                    top: 80,
+                    right: 720,
+                    bottom: 520,
+                },
+                crate::hidden::HiddenPlacement::default(),
+                WindowState::Normal,
+                false,
+            ))
+            .unwrap();
+    }
+    app.hidden_selected.insert(0x1001);
+    draw(&app, regular, 1., "hidden-panel");
+    draw(&app, narrow, 1., "hidden-panel-small");
+    app.privacy_mode = PrivacyMode::Hidden;
+    draw(&app, regular, 1., "hidden-panel-private");
+    app.privacy_mode = PrivacyMode::Normal;
+    app.hidden_panel = false;
     app.apply_choices(LanguageMode::TraditionalChinese, ThemeMode::System);
     app.system_dark = true;
     let _ = app.update(Message::ListPress(11));
@@ -160,6 +190,53 @@ fn render_manager_fixtures() {
             &format!("settings-long-{lang:?}"),
         );
     }
+}
+
+#[test]
+#[ignore = "renders synthetic ignore and arrange fixtures with tiny-skia"]
+fn render_ignore_and_arrange_fixtures() {
+    let regular = Size::new(1080., 760.);
+    let mut app = scenario();
+    app.settings = Some(view::Section::ForegroundHotKey);
+    app.ignore_rules =
+        crate::ignore::parse_rules("program:editor.exe; title:secret; window:notes.exe|Draft");
+    app.ignore_input = crate::ignore::serialize_rules(&app.ignore_rules).join(";");
+    draw(&app, Size::new(1080., 1600.), 1., "ignore-settings");
+    app.settings = None;
+    press_row(&mut app, 0, Button::Right);
+    draw(&app, regular, 1., "ignore-context");
+    app.menu.cancel();
+
+    let rect = app.windows[0].rect;
+    for hwnd in [33, 44, 55, 66, 77, 88] {
+        app.windows.push(WindowInfo {
+            hwnd,
+            title: format!("Fixture {hwnd}"),
+            screen: 0,
+            rect,
+            ..app.windows[0].clone()
+        });
+    }
+    app.windows
+        .iter_mut()
+        .find(|win| win.hwnd == 77)
+        .unwrap()
+        .state = WindowState::Minimized;
+    app.windows
+        .iter_mut()
+        .find(|win| win.hwnd == 88)
+        .unwrap()
+        .topmost = true;
+    app.select_window(11, false);
+    let _ = app.update(Message::ArrangeCurrentPreview(LayoutTemplate::Stack));
+    draw(&app, regular, 1., "arrange-current-preview");
+    app.cancel_arrange();
+
+    app.select_window(11, false);
+    app.select_window(22, true);
+    app.select_window(33, true);
+    let _ = app.update(Message::ArrangeSelectedPreview(LayoutTemplate::Cascade));
+    draw(&app, regular, 1., "arrange-selected-preview");
 }
 
 // Replay the locked tiny-skia compositor's damage pass into a retained buffer.

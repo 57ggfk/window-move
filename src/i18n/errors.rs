@@ -258,3 +258,9 @@ pub(crate) const POINTER_MOVE_FAILED: Diagnostic = Diagnostic {
     tw: "視窗未移至指標所在螢幕",
     en: "The window did not move to the pointer screen",
 };
+pub(crate) const HIDE_DENIED: Diagnostic = Diagnostic {
+    original: Language::ZhCn,
+    cn: "Windows 拒绝隐藏目标窗口",
+    tw: "Windows 拒絕隱藏目標視窗",
+    en: "Windows denied hiding the window",
+};

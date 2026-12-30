@@ -8,9 +8,12 @@ use iced::mouse::{Button, Event::ButtonPressed};
 use iced::Point;
 use iced_cube::dropdown_menu;
 
+mod arrange;
 mod batch;
 mod batch_desktop;
 mod batch_select;
+mod hidden;
+mod ignore;
 mod layout_menu;
 mod movement;
 mod rendering;
@@ -655,9 +658,9 @@ fn desktop_list<const N: usize>() -> (App, [usize; N]) {
         ..App::default()
     };
     app.apply_choices(LanguageMode::SimplifiedChinese, ThemeMode::System);
-    let expected = crate::settings::load().exclude_rules.join(";");
+    let expected = crate::settings::load().ignore_rules.join(";");
     assert_eq!(
-        app.exclude_rules,
+        app.ignore_rules,
         parse_rules(&expected),
         "desktop fixture must run with an isolated LOCALAPPDATA"
     );

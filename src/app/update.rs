@@ -1,6 +1,7 @@
 use super::commands::Command;
 use super::{system_theme::SystemThemeMessage, App, Message, ViewMode};
-use crate::global_hotkey::{MOVE_FOREGROUND_ID, TOGGLE_ID};
+use crate::global_hotkey::{HIDE_FOREGROUND_ID, MOVE_FOREGROUND_ID, TOGGLE_ID};
+use crate::model::WindowTarget;
 use crate::settings::{self, Settings, ThumbnailMode as SavedThumbnailMode};
 use iced::{Size, Task};
 
@@ -145,45 +146,64 @@ impl App {
                 self.menu.cancel();
                 self.foreground_hotkey_setting = value;
             }
-            Message::ExclusionInput(value) => {
+            Message::HideForegroundHotKeyInput(value) => {
                 self.menu.cancel();
-                self.exclusion_input = value;
+                self.hide_foreground_hotkey_setting = value;
             }
-            Message::SaveExclusionRules => {
+            Message::IgnoreInput(value) => {
+                self.menu.cancel();
+                self.ignore_input = value;
+            }
+            Message::SaveIgnoreRules => {
                 self.menu.cancel();
                 let mut current = settings::load();
-                let rules = crate::exclusion::parse_rules(&self.exclusion_input);
+                let rules = crate::ignore::parse_rules(&self.ignore_input);
                 current.privacy_mode = self.privacy_mode;
-                current.exclude_rules = rules
-                    .iter()
-                    .map(|rule| match rule {
-                        crate::exclusion::ExclusionRule::Program(value) => {
-                            format!("program:{value}")
-                        }
-                        crate::exclusion::ExclusionRule::Title(value) => format!("title:{value}"),
-                    })
-                    .collect();
+                current.ignore_rules = crate::ignore::serialize_rules(&rules);
                 if let Err(error) = settings::save(&current) {
                     self.status = self.failure("save_failed", &error);
                 } else {
-                    let task = self.save_privacy_settings(&current);
+                    let task = self.save_ignore_settings(&current);
                     self.status = self
-                        .tr("exclude_saved")
-                        .replace("{count}", &self.exclude_rules.len().to_string());
+                        .tr("ignore_saved")
+                        .replace("{count}", &self.ignore_rules.len().to_string());
                     return task;
                 }
             }
-            Message::ClearExclusionRules => {
+            Message::ClearIgnoreRules => {
                 self.menu.cancel();
                 let mut current = settings::load();
-                current.exclude_rules.clear();
+                current.ignore_rules.clear();
                 current.privacy_mode = self.privacy_mode;
                 if let Err(error) = settings::save(&current) {
                     self.status = self.failure("save_failed", &error);
                 } else {
-                    let task = self.save_privacy_settings(&current);
-                    self.status = self.tr("exclude_cleared").into();
+                    let task = self.save_ignore_settings(&current);
+                    self.status = self.tr("ignore_cleared").into();
                     return task;
+                }
+            }
+            Message::RemoveIgnoreRule(rule) => {
+                self.menu.cancel();
+                let mut current = settings::load();
+                let canonical = rule.storage();
+                if let Some(index) = current
+                    .ignore_rules
+                    .iter()
+                    .position(|item| item == &canonical)
+                {
+                    current.ignore_rules.remove(index);
+                    current.privacy_mode = self.privacy_mode;
+                    if let Err(error) = settings::save(&current) {
+                        self.status = self.failure("save_failed", &error);
+                    } else {
+                        let count = current.ignore_rules.len();
+                        let task = self.save_ignore_settings(&current);
+                        self.status = self
+                            .tr("ignore_removed")
+                            .replace("{count}", &count.to_string());
+                        return task;
+                    }
                 }
             }
             Message::PrivacySelected(mode) => {
@@ -191,6 +211,7 @@ impl App {
                 let mut current = settings::load();
                 current.privacy_mode = mode;
                 self.privacy_mode = mode;
+                self.sync_hidden_tray();
                 let previews = self.capture_previews();
                 self.status = match settings::save(&current) {
                     Ok(()) => self.tr("privacy_saved").into(),
@@ -214,16 +235,74 @@ impl App {
                     self.tr("foreground_hotkey"),
                 );
             }
+            Message::SaveHideForegroundHotKey => {
+                self.menu.cancel();
+                return self.save_global_hotkey(
+                    HIDE_FOREGROUND_ID,
+                    &self.hide_foreground_hotkey_setting.clone(),
+                    self.tr("hide_foreground"),
+                );
+            }
             Message::SettingsSection(section) => {
                 self.menu.cancel();
                 self.offscreen_panel = false;
+                self.hidden_panel = false;
                 self.settings = section;
             }
             Message::ShowOffscreenPanel(open) => {
                 self.menu.cancel();
                 self.settings = None;
+                self.hidden_panel = false;
                 self.offscreen_panel = open;
             }
+            Message::ShowHiddenPanel(open) => {
+                self.menu.cancel();
+                self.settings = None;
+                self.offscreen_panel = false;
+                self.hidden_panel = open;
+                if open {
+                    self.hidden_selected.clear();
+                }
+            }
+            Message::HiddenPress(hwnd, extended) => {
+                self.toggle_hidden_selection(hwnd, extended);
+            }
+            Message::HiddenDoubleClick(hwnd) => {
+                return self.hidden_restore(&[hwnd], None, true);
+            }
+            Message::HiddenRestore(hwnd, activate) => {
+                return self.hidden_restore(&[hwnd], None, activate);
+            }
+            Message::HiddenRestoreSelected => {
+                let targets = self.hidden_selected_targets();
+                return self.hidden_restore(&targets, None, false);
+            }
+            Message::HiddenRestoreAll => {
+                let targets = self
+                    .hidden_entries()
+                    .into_iter()
+                    .map(|entry| entry.hwnd)
+                    .collect::<Vec<_>>();
+                return self.hidden_restore(&targets, None, false);
+            }
+            Message::HiddenRestoreToScreen(hwnd, screen) => {
+                return self.hidden_restore(&[hwnd], Some(screen), false);
+            }
+            Message::HiddenRestoreSelectedToScreen(screen) => {
+                let targets = self.hidden_selected_targets();
+                return self.hidden_restore(&targets, Some(screen), false);
+            }
+            Message::HiddenRestoreAllToScreen(screen) => {
+                let targets = self
+                    .hidden_entries()
+                    .into_iter()
+                    .map(|entry| entry.hwnd)
+                    .collect::<Vec<_>>();
+                return self.hidden_restore(&targets, Some(screen), false);
+            }
+            Message::UndoHidden => return self.undo_hidden(),
+            Message::HideSelected => return self.hide_selected(),
+            Message::CloseRequested => return self.request_exit(),
             Message::ViewChanged(event) => {
                 drop(self.drag_end());
                 self.list_drag_end();
@@ -296,13 +375,15 @@ impl App {
             Message::RestoreDefaults => {
                 self.menu.cancel();
                 let defaults = Settings::default();
-                if let Err(error) =
-                    self.hotkeys
-                        .replace(defaults.toggle, defaults.move_foreground, || {
-                            crate::win32::set_autostart_enabled(false)?;
-                            settings::save(&defaults)
-                        })
-                {
+                if let Err(error) = self.hotkeys.replace(
+                    defaults.toggle,
+                    defaults.move_foreground,
+                    defaults.hide_foreground,
+                    || {
+                        crate::win32::set_autostart_enabled(false)?;
+                        settings::save(&defaults)
+                    },
+                ) {
                     self.status = self.failure("reset_failed", &error);
                     return Task::none();
                 }
@@ -384,6 +465,10 @@ impl App {
                     self.template_menu.cancel();
                 }
                 if let (Some(target), Some(template)) = (target, template) {
+                    if template.is_arrangement() {
+                        self.preview_arrange_current(template);
+                        return Task::none();
+                    }
                     return self.run_command(target, Command::Template(template));
                 }
                 return Task::none();
@@ -406,6 +491,11 @@ impl App {
             Message::RestoreLayoutPreview => self.preview_layout_restore(),
             Message::BatchMovePreview(screen) => self.preview_batch_move(screen),
             Message::BatchTemplatePreview(template) => self.preview_batch_template(template),
+            Message::ArrangeCurrentPreview(template) => self.preview_arrange_current(template),
+            Message::ArrangeSelectedPreview(template) => self.preview_arrange_selected(template),
+            Message::ArrangeScreen(screen) => self.set_arrange_screen(screen),
+            Message::ConfirmArrange => return self.confirm_arrange(),
+            Message::CancelArrange => self.cancel_arrange(),
             Message::ResolveRestoreMatch(saved, candidate) => {
                 self.resolve_restore_match(saved, candidate)
             }
@@ -444,6 +534,7 @@ impl App {
                     self.menu.cancel();
                     self.offscreen_panel = false;
                     self.last_move = None;
+                    self.arrange_preview = None;
                     self.cancel_batch();
                     self.refresh();
                     if self.status.is_empty() {
@@ -500,6 +591,7 @@ impl App {
 
     pub(super) fn apply_defaults(&mut self, defaults: &Settings) -> Task<Message> {
         self.hotkey_errors = Default::default();
+        self.hide_hotkey_error = None;
         self.startup_mode = defaults.startup;
         self.hotkey_setting = defaults
             .toggle
@@ -507,16 +599,62 @@ impl App {
         self.foreground_hotkey_setting = defaults
             .move_foreground
             .map_or_else(|| "off".into(), |key| key.to_storage());
+        self.hide_foreground_hotkey_setting = defaults
+            .hide_foreground
+            .map_or_else(|| "off".into(), |key| key.to_storage());
         self.apply_choices(defaults.language, defaults.theme);
         self.system_dark = crate::win32::system_uses_dark();
         self.thumb = super::ThumbnailMode::Large;
         self.direction = defaults.direction;
         self.privacy_mode = defaults.privacy_mode;
-        let task = self.save_privacy_settings(defaults);
+        let task = self.save_ignore_settings(defaults);
         if self.status.is_empty() {
             self.status = self.tr("reset_done").into();
         }
         task
+    }
+
+    pub(super) fn ignore_target(&mut self, target: WindowTarget, app_wide: bool) -> Task<Message> {
+        self.menu.cancel();
+        let Some(win) = self
+            .windows
+            .iter()
+            .find(|win| win.target() == target)
+            .cloned()
+        else {
+            self.status = self.tr("target_stale").into();
+            return Task::none();
+        };
+        let rule = if app_wide {
+            crate::ignore::rule_for_app(&win)
+        } else {
+            crate::ignore::rule_for_window(&win)
+        };
+        let canonical = rule.storage();
+        let mut current = settings::load();
+        if current.ignore_rules.iter().any(|item| item == &canonical) {
+            self.status = self.tr("ignore_exists").into();
+            return Task::none();
+        }
+        current.ignore_rules.push(canonical);
+        current.privacy_mode = self.privacy_mode;
+        if let Err(error) = settings::save(&current) {
+            self.status = self.failure("save_failed", &error);
+            return Task::none();
+        }
+        self.ignore_rules = crate::ignore::parse_rules(&current.ignore_rules.join(";"));
+        self.ignore_input = current.ignore_rules.join(";");
+        self.apply_ignore_filter();
+        let previews = self.capture_previews();
+        let name = if app_wide { win.program } else { win.title };
+        self.status = self
+            .tr(if app_wide {
+                "ignore_app_done"
+            } else {
+                "ignore_window_done"
+            })
+            .replace("{name}", &name);
+        previews
     }
 
     fn request_update_check(&mut self) -> Task<Message> {
@@ -557,12 +695,18 @@ impl App {
         match event {
             TrayEvent::Show => self.show_manager(false),
             TrayEvent::CheckUpdate => self.request_update_check(),
+            TrayEvent::RestoreHidden(hwnd) => return self.hidden_restore(&[hwnd], None, true),
+            TrayEvent::RestoreAllHidden => {
+                let targets = self
+                    .hidden_entries()
+                    .into_iter()
+                    .map(|entry| entry.hwnd)
+                    .collect::<Vec<_>>();
+                return self.hidden_restore(&targets, None, false);
+            }
             TrayEvent::Exit => {
                 self.menu.cancel();
-                match self.manager_window_id {
-                    Some(id) => iced::window::close(id),
-                    None => Task::none(),
-                }
+                return self.request_exit();
             }
         }
     }

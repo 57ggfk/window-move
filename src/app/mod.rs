@@ -1,7 +1,9 @@
 pub(crate) mod a11y;
+mod arrange;
 mod canvas;
 mod commands;
 mod drag;
+mod hidden;
 mod hotkeys;
 mod input;
 mod list;
@@ -29,9 +31,9 @@ mod shortcut_tests;
 #[cfg(test)]
 mod view_tests;
 
-use crate::exclusion::{parse_rules, ExclusionRule};
 use crate::global_hotkey::HotKeyEvent;
 use crate::i18n::{tr, Language};
+use crate::ignore::{is_ignored, parse_rules, IgnoreRule};
 use crate::layout::LayoutDirection;
 use crate::model::{is_offscreen, Screen, WindowInfo, WindowPlacement, WindowState, WindowTarget};
 use crate::settings::{LanguageMode, PrivacyMode, ThemeMode};
@@ -42,6 +44,7 @@ use iced::Size;
 use iced_cube::{context_menu, toggle_group};
 use menu::{MenuItem, WindowMenu};
 use preview::{Preview, PreviewCache};
+use std::collections::BTreeSet;
 use system_theme::SystemThemeMessage;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,11 +124,15 @@ enum Message {
     ThemeChanged(toggle_group::Event<ThemeMode>),
     HotKeyInput(String),
     ForegroundHotKeyInput(String),
-    ExclusionInput(String),
+    HideForegroundHotKeyInput(String),
+    IgnoreInput(String),
     SaveHotKey,
     SaveForegroundHotKey,
-    SaveExclusionRules,
-    ClearExclusionRules,
+    SaveHideForegroundHotKey,
+    SaveIgnoreRules,
+    ClearIgnoreRules,
+    RemoveIgnoreRule(IgnoreRule),
+    HideSelected,
     PrivacySelected(PrivacyMode),
     LanguageSelected(LanguageMode),
     ToggleStartup,
@@ -136,6 +143,17 @@ enum Message {
     RestoreDefaults,
     SettingsSection(Option<view::Section>),
     ShowOffscreenPanel(bool),
+    ShowHiddenPanel(bool),
+    HiddenPress(usize, bool),
+    HiddenDoubleClick(usize),
+    HiddenRestore(usize, bool),
+    HiddenRestoreSelected,
+    HiddenRestoreAll,
+    HiddenRestoreToScreen(usize, usize),
+    HiddenRestoreSelectedToScreen(usize),
+    HiddenRestoreAllToScreen(usize),
+    UndoHidden,
+    CloseRequested,
     ViewChanged(toggle_group::Event<ViewMode>),
     Direction(LayoutDirection),
     ThumbnailMode(ThumbnailMode),
@@ -160,6 +178,11 @@ enum Message {
     RestoreLayoutPreview,
     BatchMovePreview(usize),
     BatchTemplatePreview(crate::templates::LayoutTemplate),
+    ArrangeCurrentPreview(crate::templates::LayoutTemplate),
+    ArrangeSelectedPreview(crate::templates::LayoutTemplate),
+    ArrangeScreen(usize),
+    ConfirmArrange,
+    CancelArrange,
     ResolveRestoreMatch(usize, usize),
     ConfirmBatch,
     CancelBatch,
@@ -182,6 +205,7 @@ struct App {
     template_menu: menu::TemplateMenu,
     selected: Option<usize>,
     multi_select: multi_select::BatchState,
+    arrange_preview: Option<arrange::ArrangePreview>,
     control_pressed: bool,
     shift_pressed: bool,
     drag: Option<Drag>,
@@ -203,10 +227,12 @@ struct App {
     manager_hwnd: usize,
     hotkeys: crate::win32::Bindings,
     hotkey_errors: [Option<(String, std::io::Error)>; 2],
+    hide_hotkey_error: Option<(String, std::io::Error)>,
     hotkey_setting: String,
     foreground_hotkey_setting: String,
-    exclusion_input: String,
-    exclude_rules: Vec<ExclusionRule>,
+    hide_foreground_hotkey_setting: String,
+    ignore_input: String,
+    ignore_rules: Vec<IgnoreRule>,
     privacy_mode: PrivacyMode,
     language_mode: LanguageMode,
     language: Language,
@@ -215,6 +241,12 @@ struct App {
     system_dark: bool,
     settings: Option<view::Section>,
     offscreen_panel: bool,
+    hidden_panel: bool,
+    hidden: crate::hidden::HiddenStore,
+    hidden_selected: BTreeSet<usize>,
+    last_hidden: Vec<crate::hidden::HiddenWindow>,
+    hidden_flash: bool,
+    exiting: bool,
 }
 
 impl App {
@@ -229,8 +261,11 @@ impl App {
             foreground_hotkey_setting: settings
                 .move_foreground
                 .map_or_else(|| "off".into(), |key| key.to_storage()),
-            exclusion_input: settings.exclude_rules.join(";"),
-            exclude_rules: parse_rules(&settings.exclude_rules.join(";")),
+            hide_foreground_hotkey_setting: settings
+                .hide_foreground
+                .map_or_else(|| "off".into(), |key| key.to_storage()),
+            ignore_input: settings.ignore_rules.join(";"),
+            ignore_rules: parse_rules(&settings.ignore_rules.join(";")),
             privacy_mode: settings.privacy_mode,
             startup_mode: if crate::win32::autostart_enabled() {
                 crate::settings::StartupMode::Auto
@@ -239,6 +274,12 @@ impl App {
             },
             update_checking: false,
             system_dark: crate::win32::system_uses_dark(),
+            hidden: crate::hidden::HiddenStore::load(),
+            hidden_panel: false,
+            hidden_selected: BTreeSet::new(),
+            last_hidden: Vec::new(),
+            hidden_flash: false,
+            exiting: false,
             thumb: match settings.thumb {
                 crate::settings::ThumbnailMode::Large => ThumbnailMode::Large,
                 crate::settings::ThumbnailMode::Small => ThumbnailMode::Small,
@@ -248,6 +289,14 @@ impl App {
             ..Self::default()
         };
         app.apply_choices(settings.language, settings.theme);
+        let crashed = app.hidden.begin_session();
+        if crashed {
+            app.hidden_panel = true;
+            app.status = app
+                .tr("hidden_crash_notice")
+                .replace("{count}", &app.hidden.len().to_string());
+        }
+        app.sync_hidden_tray();
         if args.iter().any(|arg| arg == "layout") {
             app.view
                 .group
@@ -262,7 +311,10 @@ impl App {
     }
 
     fn template_target(&self) -> Option<WindowTarget> {
-        if self.is_batch_selection() || self.batch_preview().is_some() {
+        if self.is_batch_selection()
+            || self.batch_preview().is_some()
+            || self.arrange_preview.is_some()
+        {
             return None;
         }
         match self.view.mode() {
@@ -276,6 +328,7 @@ impl App {
         self.language = Language::resolve(mode, crate::win32::user_default_ui_language());
         self.view = ViewSelector::new(self.language, self.view.mode(), theme);
         crate::win32::set_tray_language(self.language);
+        self.sync_hidden_tray();
     }
 
     fn tr(&self, key: &str) -> &'static str {
@@ -303,15 +356,39 @@ impl App {
             .collect()
     }
 
-    fn save_privacy_settings(
-        &mut self,
-        current: &crate::settings::Settings,
-    ) -> iced::Task<Message> {
-        self.exclusion_input = current.exclude_rules.join(";");
-        self.exclude_rules = parse_rules(&self.exclusion_input);
+    fn save_ignore_settings(&mut self, current: &crate::settings::Settings) -> iced::Task<Message> {
+        self.ignore_input = current.ignore_rules.join(";");
+        self.ignore_rules = parse_rules(&self.ignore_input);
         self.previews.clear();
         self.refresh();
         self.capture_previews()
+    }
+
+    fn apply_ignore_filter(&mut self) {
+        self.previews.clear();
+        self.windows
+            .retain(|win| !is_ignored(win, &self.ignore_rules));
+        self.selected = self
+            .selected
+            .filter(|hwnd| self.windows.iter().any(|win| win.hwnd == *hwnd));
+        self.multi_select.range.drop_stale(&self.windows);
+        self.multi_select.selected = self.multi_select.range.selected.clone();
+        self.multi_select.preview = None;
+        self.arrange_preview = None;
+        self.last_move = None;
+        self.layout_scroll = self.layout_scroll.min(self.layout_max_scroll());
+        self.reveal_strip_items();
+    }
+
+    #[cfg(test)]
+    fn add_ignore_rule(&mut self, rule: IgnoreRule) -> bool {
+        if self.ignore_rules.contains(&rule) {
+            return false;
+        }
+        self.ignore_rules.push(rule);
+        self.ignore_input = crate::ignore::serialize_rules(&self.ignore_rules).join(";");
+        self.apply_ignore_filter();
+        true
     }
 }
 
@@ -346,6 +423,7 @@ pub(crate) fn run(
         ..Default::default()
     })
     .centered()
+    .exit_on_close_request(false)
     .subscription(|app| {
         let display = iced::event::listen_with(|event, _, _| match event {
             iced::Event::Window(iced::window::Event::Rescaled(scale)) => {
@@ -365,8 +443,9 @@ pub(crate) fn run(
             },
             system_theme::subscription().map(Message::SystemThemeChanged),
             crate::update_check::subscription().map(Message::UpdateChecked),
+            iced::window::close_requests().map(|_| Message::CloseRequested),
             iced::Subscription::run_with(
-                tracking::WatchDesktop::new(app.exclude_rules.clone()),
+                tracking::WatchDesktop::new(app.ignore_rules.clone()),
                 tracking::WatchDesktop::run,
             ),
         ])
