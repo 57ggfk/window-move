@@ -166,7 +166,21 @@ impl App {
                     .replace("{failed}", &failed.to_string())
             )
         };
-        self.capture_previews()
+        let previews = self.capture_previews();
+        if restored == 0
+            || self.hidden()
+            || matches!(
+                self.preview_source(),
+                super::preview::Source::Hidden | super::preview::Source::Icon
+            )
+        {
+            return previews;
+        }
+        // A window can be visible before DWM has presented its client area.
+        // Wait once per batch on the preview worker, keeping request cancellation intact.
+        Task::future(async { win32::hidden::wait_for_restored_frame() })
+            .discard()
+            .chain(previews)
     }
 
     pub(super) fn undo_hidden(&mut self) -> Task<Message> {
@@ -238,19 +252,11 @@ impl App {
     }
 
     pub(super) fn hidden_selected_targets(&self) -> Vec<usize> {
-        if self.hidden_selected.is_empty() {
-            self.hidden
-                .list()
-                .into_iter()
-                .map(|entry| entry.hwnd)
-                .collect()
-        } else {
-            self.hidden_selected
-                .iter()
-                .copied()
-                .filter(|hwnd| self.hidden.contains(*hwnd))
-                .collect()
-        }
+        self.hidden_selected
+            .iter()
+            .copied()
+            .filter(|hwnd| self.hidden.contains(*hwnd))
+            .collect()
     }
 
     pub(super) fn hidden_has_undo(&self) -> bool {
@@ -284,6 +290,7 @@ mod tests {
         let mut app = App::default();
         app.hidden.insert(entry(11)).unwrap();
         app.hidden.insert(entry(22)).unwrap();
+        assert!(app.hidden_selected_targets().is_empty());
         app.toggle_hidden_selection(11, false);
         assert_eq!(app.hidden_selected_targets(), [11]);
         app.toggle_hidden_selection(22, true);

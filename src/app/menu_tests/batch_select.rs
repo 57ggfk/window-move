@@ -64,6 +64,25 @@ fn right_click_keeps_a_selected_batch_and_offers_hide_selected() {
 }
 
 #[test]
+fn right_click_on_a_batch_previews_the_selected_screen() {
+    let mut app = three();
+    select_two(&mut app);
+    super::press_row(&mut app, 0, iced::mouse::Button::Right);
+    let screen = app.screens[0].target();
+    let _ = app.update(super::activate(&app, Command::MoveToScreen(screen)));
+    assert_eq!(app.batch_preview().expect("move preview").windows.len(), 2);
+    assert_eq!(app.selected_handles(), [11, 22]);
+    assert!(!app.menu.state.is_open());
+    super::press_row(&mut app, 1, iced::mouse::Button::Right);
+    assert!(app
+        .menu
+        .state
+        .menu()
+        .item(MenuItem::Command(Command::Center))
+        .is_none());
+}
+
+#[test]
 fn losing_focus_clears_ctrl_so_the_next_click_is_a_single_selection() {
     let mut app = three();
     let _ = app.update(Message::ControlPressed(true));

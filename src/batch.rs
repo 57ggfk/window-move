@@ -181,7 +181,7 @@ pub fn plan_batch_templates(
     BatchPlanResult::Planned(planned)
 }
 
-fn centered(current: Rect, screen: &Rect) -> Rect {
+pub(crate) fn centered(current: Rect, screen: &Rect) -> Rect {
     let left = screen.left + (screen.width() - current.width()) / 2;
     let top = screen.top + (screen.height() - current.height()) / 2;
     Rect {

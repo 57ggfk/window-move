@@ -593,6 +593,7 @@ impl IsolatedSettings {
 
 impl Drop for IsolatedSettings {
     fn drop(&mut self) {
+        let _ = std::fs::remove_file(self.file.with_file_name("hidden_windows.txt"));
         let _ = std::fs::remove_file(&self.file);
         let _ = std::fs::remove_file(self.file.with_extension("txt.tmp"));
         let _ = std::fs::remove_dir(self.file.parent().unwrap());

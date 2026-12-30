@@ -104,15 +104,14 @@ impl App {
         };
         let base: Element<'_, Message> = row![main, side].spacing(8).width(Length::Fill).into();
         let content: Element<'_, Message> = if self.hidden_panel {
-            iced::widget::stack![base, self.hidden_panel_view()].into()
+            iced::widget::stack![base, iced::widget::opaque(self.hidden_panel_view())].into()
         } else {
             base
         };
         let status = if !self.status.is_empty() {
             text(&self.status)
-        } else if self.hotkey_errors.iter().any(Option::is_some) || self.hide_hotkey_error.is_some()
-        {
-            let mut warnings = ["toggle_hotkey", "foreground_hotkey"]
+        } else if self.hotkey_errors.iter().any(Option::is_some) {
+            let warnings = ["toggle_hotkey", "foreground_hotkey", "hide_foreground"]
                 .iter()
                 .zip(&self.hotkey_errors)
                 .filter_map(|(key, failure)| {
@@ -125,14 +124,6 @@ impl App {
                     ))
                 })
                 .collect::<Vec<_>>();
-            if let Some((binding, error)) = self.hide_hotkey_error.as_ref() {
-                warnings.push(format!(
-                    "{} {binding} · {} ({})",
-                    self.tr("hide_foreground"),
-                    self.tr("hotkey_unavailable"),
-                    crate::i18n::errors::describe(self.language, error)
-                ));
-            }
             text(warnings.join(" "))
         } else if self.tray_unavailable && self.close_action == crate::settings::CloseAction::Tray {
             text(self.tr("tray_unavailable"))
@@ -828,36 +819,6 @@ impl App {
                 .on_press(Message::HiddenRestoreAll)
                 .width(Length::Fill);
             content = content.push(restore_all);
-            let selected = self.hidden_selected_count();
-            if selected > 0 {
-                content = content.push(
-                    button(
-                        self.tr("hidden_restore_selected")
-                            .replace("{count}", &selected.to_string()),
-                    )
-                    .size(Size::Sm)
-                    .on_press(Message::HiddenRestoreSelected)
-                    .width(Length::Fill),
-                );
-                let mut screen_buttons = Vec::new();
-                for index in 0..self.screens.len() {
-                    screen_buttons.push(
-                        button(format!(
-                            "{} {}",
-                            self.tr("hidden_restore_screen"),
-                            index + 1
-                        ))
-                        .size(Size::Sm)
-                        .variant(Variant::Outline)
-                        .on_press(Message::HiddenRestoreSelectedToScreen(index))
-                        .into(),
-                    );
-                }
-                if !screen_buttons.is_empty() {
-                    content = content.push(text(self.tr("hidden_restore_selected")).size(11));
-                    content = content.push(row(screen_buttons).spacing(2).wrap());
-                }
-            }
             let mut all_screen_buttons = Vec::new();
             for index in 0..self.screens.len() {
                 all_screen_buttons.push(
@@ -876,6 +837,7 @@ impl App {
                 content = content.push(text(self.tr("hidden_restore_all")).size(11));
                 content = content.push(row(all_screen_buttons).spacing(2).wrap());
             }
+            // Keep the cards stable between the first and second press of a double-click.
             for entry in &entries {
                 let icon = win32::window_icon(entry.hwnd, win32::ICON_SIZE).map(|pixels| {
                     iced::widget::image(iced::widget::image::Handle::from_rgba(
@@ -923,10 +885,7 @@ impl App {
                 );
                 let card = iced::widget::mouse_area(card)
                     .interaction(iced::mouse::Interaction::Pointer)
-                    .on_press(Message::HiddenPress(
-                        entry.hwnd,
-                        self.control_pressed || self.shift_pressed,
-                    ))
+                    .on_press(Message::HiddenPress(entry.hwnd))
                     .on_double_click(Message::HiddenDoubleClick(entry.hwnd));
                 content = content.push(card);
                 content = content.push(
@@ -955,6 +914,36 @@ impl App {
                 }
                 if !screens_row.is_empty() {
                     content = content.push(row(screens_row).spacing(2).wrap());
+                }
+            }
+            let selected = self.hidden_selected_count();
+            if selected > 0 {
+                content = content.push(
+                    button(format!(
+                        "{} ({selected})",
+                        self.tr("hidden_restore_selected")
+                    ))
+                    .size(Size::Sm)
+                    .on_press(Message::HiddenRestoreSelected)
+                    .width(Length::Fill),
+                );
+                let mut screen_buttons = Vec::new();
+                for index in 0..self.screens.len() {
+                    screen_buttons.push(
+                        button(format!(
+                            "{} {}",
+                            self.tr("hidden_restore_screen"),
+                            index + 1
+                        ))
+                        .size(Size::Sm)
+                        .variant(Variant::Outline)
+                        .on_press(Message::HiddenRestoreSelectedToScreen(index))
+                        .into(),
+                    );
+                }
+                if !screen_buttons.is_empty() {
+                    content = content.push(text(self.tr("hidden_restore_selected")).size(11));
+                    content = content.push(row(screen_buttons).spacing(2).wrap());
                 }
             }
         }

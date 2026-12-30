@@ -73,9 +73,11 @@ impl App {
         self.last_click = None;
         self.composing = false;
         self.control_pressed = false;
+        self.shift_pressed = false;
         self.menu.cancel();
         self.template_menu.cancel();
         self.cancel_batch();
+        self.cancel_arrange();
         drop(self.drag_end());
     }
 

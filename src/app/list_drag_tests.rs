@@ -243,7 +243,7 @@ fn panel_only_appears_after_threshold_and_stays_stable() {
             screen(1, 0, 0, 1920, 1080, 96, true),
             screen(2, 1920, 0, 3840, 1080, 96, false),
         ],
-        layout_viewport: Size::new(1080., 760.),
+        list_bounds: Rectangle::with_size(Size::new(1080., 760.)),
         windows: vec![WindowInfo {
             hwnd: 7,
             pid: 1,

@@ -354,7 +354,7 @@ fn shift_click_routes_modifiers_from_the_same_event_batch() {
 fn dragging_a_selected_row_keeps_the_multi_selection_and_previews_every_selected_window() {
     let mut app = range_app();
     app.screens = vec![screen(0), screen(1), screen(2)];
-    app.layout_viewport = Size::new(1080., 760.);
+    app.list_bounds = iced::Rectangle::with_size(Size::new(1080., 760.));
     let _ = app.select_with_modifiers(11, false, false);
     let _ = app.select_with_modifiers(22, false, true);
     assert_eq!(app.selected_handles(), vec![11, 22]);
