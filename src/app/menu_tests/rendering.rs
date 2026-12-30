@@ -92,6 +92,230 @@ fn save(name: &str, pixels: Size<u32>, rgba: &[u8]) {
     }
 }
 
+fn pushpin_pixels(edge: u32, scale: f32, dark: bool) -> (Size<u32>, Vec<u8>) {
+    let logical = edge as f32;
+    let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.0));
+    let pin = iced::widget::svg(preview::pushpin())
+        .width(logical)
+        .height(logical);
+    let mut ui: UserInterface<Message, iced::Theme, iced::Renderer> = UserInterface::build(
+        pin,
+        Size::new(logical, logical),
+        Cache::default(),
+        &mut renderer,
+    );
+    let theme = if dark {
+        iced::Theme::Dark
+    } else {
+        iced::Theme::Light
+    };
+    ui.draw(
+        &mut renderer,
+        &theme,
+        &Style {
+            text_color: theme.palette().text,
+        },
+        mouse::Cursor::Unavailable,
+    );
+    let physical = Size::new(
+        (logical * scale).round() as u32,
+        (logical * scale).round() as u32,
+    );
+    let background = if dark {
+        iced::Color::from_rgb8(25, 35, 49)
+    } else {
+        iced::Color::WHITE
+    };
+    let rgba = renderer.screenshot(physical, scale, background);
+    (physical, rgba)
+}
+
+#[derive(Debug)]
+struct PinMetrics {
+    bbox: Option<(u32, u32, u32, u32)>,
+    changed: usize,
+    red: usize,
+    needle: usize,
+}
+
+fn pin_metrics(rgba: &[u8], size: Size<u32>, background: [u8; 3]) -> PinMetrics {
+    let mut bbox: Option<(u32, u32, u32, u32)> = None;
+    let mut changed = 0;
+    let mut red = 0;
+    let mut needle = 0;
+    let dark_background =
+        u16::from(background[0]) + u16::from(background[1]) + u16::from(background[2]) < 300;
+    for y in 0..size.height {
+        for x in 0..size.width {
+            let offset = ((y * size.width + x) * 4) as usize;
+            let pixel = [rgba[offset], rgba[offset + 1], rgba[offset + 2]];
+            if !pixel
+                .iter()
+                .zip(background)
+                .any(|(channel, base)| channel.abs_diff(base) > 2)
+            {
+                continue;
+            }
+            changed += 1;
+            bbox = Some(match bbox {
+                Some((left, top, right, bottom)) => {
+                    (left.min(x), top.min(y), right.max(x), bottom.max(y))
+                }
+                None => (x, y, x, y),
+            });
+            let (r, g, b) = (
+                u16::from(pixel[0]),
+                u16::from(pixel[1]),
+                u16::from(pixel[2]),
+            );
+            if r > 90 && r > g + 35 && r > b + 35 {
+                red += 1;
+            }
+            let spread = r.max(g).max(b) - r.min(g).min(b);
+            let luma = (r * 30 + g * 59 + b * 11) / 100;
+            if spread < 45 && ((dark_background && luma > 90) || (!dark_background && luma < 235)) {
+                needle += 1;
+            }
+        }
+    }
+    PinMetrics {
+        bbox,
+        changed,
+        red,
+        needle,
+    }
+}
+
+#[test]
+fn pushpin_is_compact_and_crisp_at_small_sizes_and_dpi_scales() {
+    assert!(preview::PUSHPIN_EDGE <= 16.0);
+    for dark in [false, true] {
+        let background = if dark { [25, 35, 49] } else { [255, 255, 255] };
+        for edge in [16, 20, 24, 32, 40] {
+            for scale in [1.0, 1.25, 1.5, 2.0] {
+                let (size, rgba) = pushpin_pixels(edge, scale, dark);
+                let metrics = pin_metrics(&rgba, size, background);
+                let (left, top, right, bottom) = metrics
+                    .bbox
+                    .unwrap_or_else(|| panic!("missing pin at {edge}px, {scale}x, dark={dark}"));
+                let width = right - left + 1;
+                let height = bottom - top + 1;
+                assert!(
+                    metrics.red >= 8,
+                    "pin lost red cap/skirt at {edge}px, {scale}x, dark={dark}: {metrics:?}"
+                );
+                assert!(
+                    metrics.needle >= 1,
+                    "pin lost needle at {edge}px, {scale}x, dark={dark}: {metrics:?}"
+                );
+                assert!(
+                    width < size.width && height <= size.height,
+                    "pin exceeds {edge}px box at {scale}x: {width}x{height} in {size:?}"
+                );
+                assert!(
+                    metrics.changed * 100 / ((size.width * size.height) as usize) < 50,
+                    "pin fills too much of the {edge}px box: {metrics:?}"
+                );
+                for (x, y) in [
+                    (0, 0),
+                    (size.width - 1, 0),
+                    (0, size.height - 1),
+                    (size.width - 1, size.height - 1),
+                ] {
+                    let offset = ((y * size.width + x) * 4) as usize;
+                    assert_eq!(
+                        &rgba[offset..offset + 3],
+                        &background,
+                        "pin background touches corner at {edge}px, {scale}x, dark={dark}"
+                    );
+                }
+                if edge == 16 && scale == 1.0 {
+                    assert!(
+                        width <= 13 && height <= 16,
+                        "pin frame did not tighten at 16px: {width}x{height}"
+                    );
+                }
+            }
+        }
+    }
+
+    let (size_1x, rgba_1x) = pushpin_pixels(16, 1.0, false);
+    let (size_2x, rgba_2x) = pushpin_pixels(16, 2.0, false);
+    let bbox_1x = pin_metrics(&rgba_1x, size_1x, [255, 255, 255])
+        .bbox
+        .unwrap();
+    let bbox_2x = pin_metrics(&rgba_2x, size_2x, [255, 255, 255])
+        .bbox
+        .unwrap();
+    let width_1x = bbox_1x.2 - bbox_1x.0 + 1;
+    let width_2x = bbox_2x.2 - bbox_2x.0 + 1;
+    let height_1x = bbox_1x.3 - bbox_1x.1 + 1;
+    let height_2x = bbox_2x.3 - bbox_2x.1 + 1;
+    assert!(
+        width_2x.abs_diff(width_1x * 2) <= 4,
+        "{width_1x} -> {width_2x}"
+    );
+    assert!(
+        height_2x.abs_diff(height_1x * 2) <= 4,
+        "{height_1x} -> {height_2x}"
+    );
+}
+
+#[test]
+#[ignore = "renders synthetic pushpin size fixtures with tiny-skia"]
+fn render_pushpin_size_fixtures() {
+    for dark in [false, true] {
+        let theme = if dark { "dark" } else { "light" };
+        for edge in [16, 20, 24, 32, 40] {
+            for scale in [1.0, 2.0] {
+                let (size, rgba) = pushpin_pixels(edge, scale, dark);
+                save(
+                    &format!("pushpin-size-{theme}-{edge}-{}", (scale * 100.0) as u32),
+                    size,
+                    &rgba,
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "renders synthetic pin fixtures with tiny-skia"]
+fn render_pushpin_fixtures() {
+    for (theme_name, dark) in [("light", false), ("dark", true)] {
+        for (view_name, mode) in [("list", ViewMode::List), ("layout", ViewMode::Layout)] {
+            for (scale_name, scale) in [("100", 1.0), ("125", 1.25), ("150", 1.5), ("200", 2.0)] {
+                let mut app = scenario();
+                app.apply_choices(
+                    LanguageMode::English,
+                    if dark {
+                        ThemeMode::Dark
+                    } else {
+                        ThemeMode::Light
+                    },
+                );
+                app.system_dark = dark;
+                app.display_scale = scale;
+                app.windows[0].topmost = true;
+                app.windows[0].title = "Quarterly report — synthetic fixture".into();
+                app.windows[0].program = "fixture-editor.exe".into();
+                app.windows[1].topmost = false;
+                app.windows[1].title = "Design review — synthetic fixture".into();
+                app.windows[1].program = "fixture-viewer.exe".into();
+                app.selected = None;
+                app.view.group.update(toggle_group::Event::Toggle(mode));
+                app.layout_viewport = Size::new(980., 560.);
+                draw(
+                    &app,
+                    Size::new(980., 560.),
+                    scale,
+                    &format!("pushpin-{view_name}-{theme_name}-{scale_name}"),
+                );
+            }
+        }
+    }
+}
+
 mod strip;
 
 #[test]
@@ -666,7 +890,7 @@ fn privacy_and_pin_change_the_rendered_thumbnail_in_both_views() {
         for (on, off) in [(&pin, &normal), (&masked, &hidden)] {
             let red_pixels = pinned(on).saturating_sub(pinned(off));
             assert!(
-                (25..=112).contains(&red_pixels),
+                (10..=48).contains(&red_pixels),
                 "{mode:?} pin covers {red_pixels} red pixels"
             );
         }

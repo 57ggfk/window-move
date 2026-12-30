@@ -11,6 +11,8 @@ use placeholder::{fallback_icon, notepad_placeholder, pending_preview, private_p
 use std::collections::HashMap;
 use std::sync::Arc;
 
+pub(super) const PUSHPIN_EDGE: f32 = 16.0;
+
 pub(super) fn fitted_size(handle: &image::Handle, available: iced::Size) -> iced::Size {
     match handle {
         image::Handle::Rgba { width, height, .. } => {

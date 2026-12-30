@@ -1,4 +1,4 @@
-use super::preview::{fitted_size, pushpin};
+use super::preview::{fitted_size, pushpin, PUSHPIN_EDGE};
 use super::view::truncate_title;
 use super::{shortcuts, App, Message, ThumbnailMode};
 use crate::model::WindowInfo;
@@ -122,7 +122,7 @@ impl App {
         if win.topmost {
             let bounds = iced::Size::new(thumb_size.0 as f32, thumb_size.1 as f32);
             let fitted = fitted_size(preview, bounds);
-            let edge = 18_f32
+            let edge = PUSHPIN_EDGE
                 .min(bounds.height * 0.5)
                 .min(fitted.width)
                 .min(fitted.height);
