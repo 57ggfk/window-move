@@ -10,19 +10,34 @@ pub enum IgnoreRule {
 impl IgnoreRule {
     pub fn parse(raw: &str) -> Option<Self> {
         let (kind, value) = raw.trim().split_once(':')?;
-        match kind.trim().to_ascii_lowercase().as_str() {
-            "program" => {
-                let value = value.trim().to_ascii_lowercase();
+        let kind = kind.trim().to_ascii_lowercase();
+        // Only decode explicitly escaped rules. Legacy rules may contain literal %3B.
+        let decode = |field: &str| {
+            if kind.ends_with("-escaped") {
+                field
+                    .replace("%3B", ";")
+                    .replace("%0A", "\n")
+                    .replace("%0D", "\r")
+                    .replace("%20", " ")
+                    .replace("%25", "%")
+                    .to_ascii_lowercase()
+            } else {
+                field.trim().to_ascii_lowercase()
+            }
+        };
+        match kind.as_str() {
+            "program" | "program-escaped" => {
+                let value = decode(value);
                 (!value.is_empty()).then_some(Self::Program(value))
             }
-            "title" => {
-                let value = value.trim().to_ascii_lowercase();
+            "title" | "title-escaped" => {
+                let value = decode(value);
                 (!value.is_empty()).then_some(Self::Title(value))
             }
-            "window" => {
-                let (program, title) = value.trim().split_once('|')?;
-                let program = program.trim().to_ascii_lowercase();
-                let title = title.trim().to_ascii_lowercase();
+            "window" | "window-escaped" => {
+                let (program, title) = value.split_once('|')?;
+                let program = decode(program);
+                let title = decode(title);
                 (!program.is_empty() && !title.is_empty())
                     .then_some(Self::Window { program, title })
             }
@@ -31,10 +46,26 @@ impl IgnoreRule {
     }
 
     pub fn storage(&self) -> String {
-        match self {
-            Self::Program(value) => format!("program:{value}"),
-            Self::Title(value) => format!("title:{value}"),
-            Self::Window { program, title } => format!("window:{program}|{title}"),
+        let needs_escape = |text: &str| text.contains([';', '\n', '\r']) || text.trim() != text;
+        let (kind, value, escape) = match self {
+            Self::Program(value) => ("program", value.clone(), needs_escape(value)),
+            Self::Title(value) => ("title", value.clone(), needs_escape(value)),
+            Self::Window { program, title } => (
+                "window",
+                format!("{program}|{title}"),
+                needs_escape(program) || needs_escape(title),
+            ),
+        };
+        if escape {
+            let escaped = value
+                .replace('%', "%25")
+                .replace(';', "%3B")
+                .replace('\n', "%0A")
+                .replace('\r', "%0D")
+                .replace(' ', "%20");
+            format!("{kind}-escaped:{escaped}")
+        } else {
+            format!("{kind}:{value}")
         }
     }
 
@@ -113,6 +144,23 @@ mod tests {
         assert!(is_ignored(&win("notepad.exe", "Untitled"), &rules));
         assert!(is_ignored(&win("calc.exe", "My Secret doc"), &rules));
         assert!(!is_ignored(&win("calc.exe", "Untitled"), &rules));
+    }
+
+    #[test]
+    fn exact_rules_survive_delimiters_and_keep_their_scope() {
+        let item = win("Editor.exe", "Project A;title:other | X%20");
+        let rule = rule_for_window(&item);
+        let decoded = parse_rules(&rule.storage());
+        assert_eq!(decoded, [rule]);
+        assert!(is_ignored(&item, &decoded));
+        assert!(!is_ignored(&win("other.exe", "other"), &decoded));
+        assert!(!is_ignored(&win("Editor.exe", "Project A"), &decoded));
+        let program = rule_for_app(&win("Office;title:other.exe", "A"));
+        assert_eq!(parse_rules(&program.storage()), [program]);
+        assert!(is_ignored(
+            &win("Editor.exe", "literal%3B"),
+            &parse_rules("window:Editor.exe|literal%3B")
+        ));
     }
 
     #[test]

@@ -145,6 +145,62 @@ fn arrange_shortcuts_do_not_run_while_a_preview_is_pending() {
 }
 
 #[test]
+#[ignore = "requires a private Windows desktop with disposable fixtures"]
+fn desktop_confirm_rejects_a_newly_ignored_target_before_moving_any_window() {
+    let (mut app, handles) = desktop_list::<2>();
+    let before = handles.map(win32::window_placement);
+    app.ignore_rules = parse_rules("title:skipped");
+    select_all(&mut app, &handles);
+    for arrange in [false, true] {
+        let rename = |title: &str| {
+            #[link(name = "user32")]
+            extern "system" {
+                fn SetWindowTextW(hwnd: usize, title: *const u16) -> i32;
+            }
+            let title: Vec<_> = title.encode_utf16().chain([0]).collect();
+            assert_ne!(unsafe { SetWindowTextW(handles[1], title.as_ptr()) }, 0);
+        };
+        rename(&app.windows[1].title);
+        let _ = app.update(if arrange {
+            Message::ArrangeSelectedPreview(LayoutTemplate::Stack)
+        } else {
+            Message::BatchMovePreview(0)
+        });
+        assert!(app.arrange_preview.is_some() || app.batch_preview().is_some());
+        rename("Skipped while previewing");
+        let _ = app.update(if arrange {
+            Message::ConfirmArrange
+        } else {
+            Message::ConfirmBatch
+        });
+        assert_eq!(handles.map(win32::window_placement), before);
+        assert!(app.last_move.is_none());
+        assert!(!app.status.is_empty());
+    }
+    for hwnd in handles {
+        destroy_fixture(hwnd);
+    }
+}
+
+#[test]
+#[ignore = "requires a private Windows desktop with disposable fixtures"]
+fn desktop_confirm_rejects_a_changed_placement_before_the_watch_event() {
+    let (mut app, handles) = desktop_list::<2>();
+    select_all(&mut app, &handles);
+    let _ = app.update(Message::ArrangeSelectedPreview(LayoutTemplate::Stack));
+    assert!(app.arrange_preview.is_some());
+    win32::move_window_to_screen(handles[1], 0, &app.screens).unwrap();
+    let before = handles.map(win32::window_placement);
+    assert_ne!(before[1].unwrap().rect, app.windows[1].rect);
+    let _ = app.update(Message::ConfirmArrange);
+    assert_eq!(handles.map(win32::window_placement), before);
+    assert!(app.last_move.is_none());
+    for hwnd in handles {
+        destroy_fixture(hwnd);
+    }
+}
+
+#[test]
 fn shift_range_selection_cancels_arrange_preview_and_selects_range() {
     let mut app = sample();
     let rect = app.windows[0].rect;
