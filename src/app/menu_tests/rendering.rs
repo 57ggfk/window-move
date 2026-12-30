@@ -28,8 +28,12 @@ fn scenario() -> App {
     app.windows[0].title =
         "Fixture 11 — Long document title with a lengthy suffix · 測試視窗標題與搜尋結果".into();
     app.selected = Some(11);
-    app.hotkey_setting = "ctrl+alt+space".into();
-    app.foreground_hotkey_setting = "ctrl+alt+m".into();
+    let defaults = crate::settings::Settings::default();
+    app.configured = [
+        defaults.toggle,
+        defaults.move_foreground,
+        defaults.hide_foreground,
+    ];
     app.manager_topmost = true;
     app
 }

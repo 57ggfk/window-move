@@ -331,6 +331,48 @@ impl App {
                 );
                 tree.nodes[index].selected = item.id == self.view.theme();
             }
+            use super::recorder::{Action, Control};
+            for action in Action::ALL {
+                let title = self.tr(action.label());
+                let index = action as usize;
+                let inactive = self.hotkey_errors[index].is_some();
+                let mut parts = vec![title.to_string(), self.tr("hotkey_record").to_string()];
+                let caps = self.hotkey_caps(action);
+                if self.recording == Some(action) || caps.is_empty() {
+                    parts.push(self.hotkey_prompt(action).to_owned());
+                }
+                if !caps.is_empty() {
+                    parts.push(caps.join(" + "));
+                }
+                if inactive {
+                    parts.push(self.tr("hotkey_inactive").into());
+                }
+                let mut add = |control: Control, name: String, enabled: bool| {
+                    let node = tree.push(
+                        Some(side_panel),
+                        format!("window-move:settings:{}", control.id()),
+                        name,
+                        A11yRole::Button,
+                    );
+                    tree.nodes[node].enabled = enabled;
+                    tree.nodes[node].focusable = enabled;
+                    tree.nodes[node].focused =
+                        enabled && !self.blurred && self.hotkey_focus == Some(control);
+                };
+                add(Control::Record(action), parts.join(" · "), true);
+                if inactive {
+                    add(
+                        Control::Retry(action),
+                        format!("{} · {title}", self.tr("hotkey_retry")),
+                        true,
+                    );
+                }
+                add(
+                    Control::Clear(action),
+                    format!("{} · {title}", self.tr("hotkey_clear")),
+                    self.configured[index].is_some(),
+                );
+            }
             let close = tree.push(
                 Some(side_panel),
                 "window-move:close",
@@ -514,6 +556,40 @@ mod tests {
         assert_eq!(tree.find("window-move:window:202"), Some(9));
         assert!(tree.nodes[9].selected);
         assert!(tree.nodes[9].name.contains("最小化"));
+    }
+
+    #[test]
+    fn recorder_exposes_localized_focus_preview_and_registration_status() {
+        use super::super::recorder::{Action, Control};
+        let mut app = App::default();
+        app.settings = Some(crate::app::view::Section::ForegroundHotKey);
+        app.configured[0] = crate::global_hotkey::HotKey::parse("ctrl+alt+space");
+        app.hotkey_errors[0] = Some(std::io::Error::from_raw_os_error(1409));
+        app.recording = Some(Action::Move);
+        app.hotkey_focus = Some(Control::Record(Action::Move));
+        app.hotkey_modifiers = iced::keyboard::Modifiers::SHIFT;
+        for (language, unset, inactive, listening) in [
+            (Language::ZhCn, "未设置", "未生效", "请按组合键"),
+            (Language::ZhTw, "未設定", "未生效", "請按組合鍵"),
+            (Language::En, "Not set", "Inactive", "Press shortcut"),
+        ] {
+            app.language = language;
+            let tree = app.accessibility_tree();
+            let get = |id| &tree.nodes[tree.find(&format!("window-move:settings:{id}")).unwrap()];
+            let toggle = get("toggle-binding");
+            assert_eq!(toggle.role, A11yRole::Button);
+            assert!(toggle.name.contains(inactive) && toggle.name.contains("Ctrl + Alt + Space"));
+            assert!(get("toggle-retry").enabled);
+            let moving = get("foreground-binding");
+            assert!(moving.focused && moving.focusable && moving.name.contains(listening));
+            assert!(
+                moving.name.contains("Shift") && moving.name.contains(app.tr("foreground_hotkey"))
+            );
+            assert!(get("hide-foreground-binding").name.contains(unset));
+            assert!(
+                !get("hide-foreground-clear").enabled && !get("hide-foreground-clear").focusable
+            );
+        }
     }
 
     #[test]

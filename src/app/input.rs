@@ -1,4 +1,5 @@
 use super::{
+    recorder::{Action, Control, Event as Recorder},
     shortcuts::{self, Shortcut},
     App, Message, ViewMode,
 };
@@ -31,6 +32,8 @@ impl App {
             list_drag: self.drag.as_ref().is_some_and(|drag| drag.list),
             composing: self.composing,
             menu_invalidated: false,
+            recording: self.recording,
+            hotkey_focus: self.hotkey_focus,
             last_modifiers,
         })
     }
@@ -45,6 +48,8 @@ struct InputLayer<'a> {
     list_drag: bool,
     composing: bool,
     menu_invalidated: bool,
+    recording: Option<Action>,
+    hotkey_focus: Option<Control>,
     last_modifiers: keyboard::Modifiers,
 }
 
@@ -76,6 +81,7 @@ enum EditorFocus {
     None,
     Search,
     Settings,
+    Recorder(Control),
 }
 
 impl Operation for EditorFocus {
@@ -83,6 +89,8 @@ impl Operation for EditorFocus {
         if state.is_focused() {
             *self = if id == Some(&Id::new(shortcuts::SEARCH)) {
                 Self::Search
+            } else if let Some(control) = id.and_then(Control::from_id) {
+                Self::Recorder(control)
             } else {
                 Self::Settings
             };
@@ -95,6 +103,92 @@ impl Operation for EditorFocus {
 }
 
 impl InputLayer<'_> {
+    fn focused_control(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+    ) -> Option<Control> {
+        let mut focus = EditorFocus::default();
+        self.operate(tree, layout, renderer, &mut focus);
+        match focus {
+            EditorFocus::Recorder(control) => Some(control),
+            _ => None,
+        }
+    }
+
+    fn sync_focus(&mut self, focus: Option<Control>, shell: &mut Shell<'_, Message>) {
+        if self.hotkey_focus != focus {
+            self.hotkey_focus = focus;
+            self.recording = None;
+            shell.publish(Message::Recorder(Recorder::Focus(focus)));
+        }
+    }
+
+    fn activate_control(
+        &mut self,
+        control: Control,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+    ) {
+        let target = control.id();
+        self.operate(tree, layout, renderer, &mut focusable::focus(target.into()));
+        self.hotkey_focus = Some(control);
+        self.recording = match control {
+            Control::Record(action) => Some(action),
+            _ => None,
+        };
+    }
+
+    fn record_key(&mut self, event: &keyboard::Event, shell: &mut Shell<'_, Message>) -> bool {
+        use crate::global_hotkey::HotKey;
+        use keyboard::{key::Named, Key, Modifiers};
+        let capture = match event {
+            keyboard::Event::ModifiersChanged(modifiers) => Recorder::Preview(*modifiers),
+            keyboard::Event::KeyReleased { .. }
+            | keyboard::Event::KeyPressed { repeat: true, .. } => return true,
+            keyboard::Event::KeyPressed {
+                key,
+                modifiers,
+                physical_key,
+                location,
+                ..
+            } => match key {
+                Key::Named(Named::Tab)
+                    if modifiers.is_empty() || *modifiers == Modifiers::SHIFT =>
+                {
+                    self.recording = None;
+                    shell.publish(Message::Recorder(Recorder::Cancel));
+                    return false;
+                }
+                Key::Named(Named::Escape) if modifiers.is_empty() => Recorder::Cancel,
+                Key::Named(Named::Backspace | Named::Delete) if modifiers.is_empty() => {
+                    Recorder::Capture(None)
+                }
+                Key::Named(
+                    Named::Control
+                    | Named::Shift
+                    | Named::Alt
+                    | Named::AltGraph
+                    | Named::Super
+                    | Named::Meta,
+                ) => return true,
+                _ => match HotKey::from_press(key, *physical_key, *location, *modifiers) {
+                    Some(key) => Recorder::Capture(Some(key)),
+                    None => Recorder::Invalid,
+                },
+            },
+        };
+        if matches!(capture, Recorder::Cancel | Recorder::Capture(None))
+            || matches!(capture, Recorder::Capture(Some(key)) if !key.reserved())
+        {
+            self.recording = None;
+        }
+        shell.publish(Message::Recorder(capture));
+        true
+    }
+
     fn menu_open(&self) -> bool {
         self.app.menu.state.is_open() || self.app.template_menu.state.is_open()
     }
@@ -258,6 +352,50 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
             self.menu_invalidated |= active;
             shell.publish(Message::Composing(active));
         }
+        // The app snapshot only changes after the entire iced batch. Mirror
+        // recording transitions here before menu and shortcut dispatch.
+        if self.app.settings.is_some() {
+            match event {
+                Event::Mouse(mouse::Event::ButtonPressed(_))
+                | Event::Touch(iced::touch::Event::FingerPressed { .. }) => {
+                    self.sync_focus(None, shell)
+                }
+                Event::Window(iced::window::Event::Unfocused) => {
+                    self.recording = None;
+                    self.hotkey_focus = None;
+                }
+                Event::Window(iced::window::Event::Focused) => {
+                    let focus = self.focused_control(tree, layout, renderer);
+                    self.sync_focus(focus, shell);
+                }
+                Event::InputMethod(_) if self.composing => self.recording = None,
+                Event::Keyboard(key) if self.recording.is_some() => {
+                    let focus = self.focused_control(tree, layout, renderer);
+                    self.sync_focus(focus, shell);
+                    if self.recording.is_some() && self.record_key(key, shell) {
+                        shell.capture_event();
+                        return;
+                    }
+                }
+                Event::Keyboard(keyboard::Event::KeyPressed {
+                    key:
+                        keyboard::Key::Named(keyboard::key::Named::Enter | keyboard::key::Named::Space),
+                    modifiers,
+                    repeat,
+                    ..
+                }) if modifiers.is_empty() && !self.menu_open() => {
+                    if let Some(control) = self.focused_control(tree, layout, renderer) {
+                        if !repeat && !self.blurred && !self.composing && !self.menu_invalidated {
+                            self.activate_control(control, tree, layout, renderer);
+                            shell.publish(Message::Recorder(Recorder::Activate(control)));
+                        }
+                        shell.capture_event();
+                        return;
+                    }
+                }
+                _ => {}
+            }
+        }
         if self.app.hidden_panel && matches!(event, Event::Keyboard(_) | Event::InputMethod(_)) {
             use keyboard::key::Named;
             if let Event::Keyboard(keyboard::Event::KeyPressed {
@@ -331,6 +469,7 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
                 // Focus synchronously so the next character in this batch is
                 // delivered to the search editor, not the previous control.
                 if self.can_focus_search() {
+                    self.sync_focus(None, shell);
                     self.operate(
                         tree,
                         layout,
@@ -351,7 +490,7 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
                     shell.capture_event();
                     return;
                 }
-                if matches!(editor, EditorFocus::Settings) {
+                if matches!(editor, EditorFocus::Settings | EditorFocus::Recorder(_)) {
                     command = None;
                 } else if matches!(editor, EditorFocus::Search)
                     && matches!(
@@ -445,16 +584,47 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
                 _ => {}
             }
         }
-        self.content.as_widget_mut().update(
-            &mut tree.children[0],
-            event,
-            layout,
-            cursor,
-            renderer,
-            clipboard,
-            shell,
-            viewport,
-        );
+        if self.app.settings.is_some()
+            && matches!(
+                event,
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
+                    | Event::Touch(iced::touch::Event::FingerLifted { .. })
+            )
+        {
+            let mut messages = Vec::new();
+            let mut child = Shell::new(&mut messages);
+            self.content.as_widget_mut().update(
+                &mut tree.children[0],
+                event,
+                layout,
+                cursor,
+                renderer,
+                clipboard,
+                &mut child,
+                viewport,
+            );
+            let activation = std::cell::Cell::new(None);
+            shell.merge(child, |message| {
+                if let Message::Recorder(Recorder::Activate(control)) = message {
+                    activation.set(Some(control));
+                }
+                message
+            });
+            if let Some(control) = activation.get() {
+                self.activate_control(control, tree, layout, renderer);
+            }
+        } else {
+            self.content.as_widget_mut().update(
+                &mut tree.children[0],
+                event,
+                layout,
+                cursor,
+                renderer,
+                clipboard,
+                shell,
+                viewport,
+            );
+        }
         // A visible drop zone publishes its screen first. Always clear the drag,
         // including release over the toolbar, sidebar, or outside the window.
         if self.list_drag
@@ -481,6 +651,10 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
             self.operate(tree, layout, renderer, focus.as_mut());
             if let Outcome::Chain(mut step) = focus.finish() {
                 self.operate(tree, layout, renderer, step.as_mut());
+            }
+            if self.app.settings.is_some() {
+                let focus = self.focused_control(tree, layout, renderer);
+                self.sync_focus(focus, shell);
             }
             let mut reveal = iced::advanced::widget::operation::scope(
                 Id::new("side-panel"),

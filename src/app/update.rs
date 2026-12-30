@@ -1,6 +1,5 @@
 use super::commands::Command;
 use super::{system_theme::SystemThemeMessage, App, Message, ViewMode};
-use crate::global_hotkey::{HIDE_FOREGROUND_ID, MOVE_FOREGROUND_ID, TOGGLE_ID};
 use crate::model::WindowTarget;
 use crate::settings::{self, Settings, ThumbnailMode as SavedThumbnailMode};
 use iced::{Size, Task};
@@ -23,6 +22,20 @@ impl App {
             )
         {
             return Task::none();
+        }
+        if matches!(
+            message,
+            Message::Blur
+                | Message::Composing(true)
+                | Message::SettingsSection(_)
+                | Message::ShowHiddenPanel(_)
+                | Message::ShowOffscreenPanel(_)
+                | Message::RestoreDefaults
+        ) {
+            self.cancel_recording();
+            if !matches!(message, Message::Composing(true)) {
+                self.hotkey_focus = None;
+            }
         }
         if self.drag.as_ref().is_some_and(|drag| drag.minimized)
             && matches!(
@@ -160,18 +173,7 @@ impl App {
                 }
                 self.status = self.tr("theme_saved").into();
             }
-            Message::HotKeyInput(value) => {
-                self.menu.cancel();
-                self.hotkey_setting = value;
-            }
-            Message::ForegroundHotKeyInput(value) => {
-                self.menu.cancel();
-                self.foreground_hotkey_setting = value;
-            }
-            Message::HideForegroundHotKeyInput(value) => {
-                self.menu.cancel();
-                self.hide_foreground_hotkey_setting = value;
-            }
+            Message::Recorder(event) => return self.update_recorder(event),
             Message::IgnoreInput(value) => {
                 self.menu.cancel();
                 self.ignore_input = value;
@@ -240,30 +242,6 @@ impl App {
                     Err(error) => self.failure("privacy_error", &error),
                 };
                 return previews;
-            }
-            Message::SaveHotKey => {
-                self.menu.cancel();
-                return self.save_global_hotkey(
-                    TOGGLE_ID,
-                    &self.hotkey_setting.clone(),
-                    self.tr("toggle_hotkey"),
-                );
-            }
-            Message::SaveForegroundHotKey => {
-                self.menu.cancel();
-                return self.save_global_hotkey(
-                    MOVE_FOREGROUND_ID,
-                    &self.foreground_hotkey_setting.clone(),
-                    self.tr("foreground_hotkey"),
-                );
-            }
-            Message::SaveHideForegroundHotKey => {
-                self.menu.cancel();
-                return self.save_global_hotkey(
-                    HIDE_FOREGROUND_ID,
-                    &self.hide_foreground_hotkey_setting.clone(),
-                    self.tr("hide_foreground"),
-                );
             }
             Message::SettingsSection(section) => {
                 self.menu.cancel();
@@ -609,15 +587,12 @@ impl App {
         self.hotkey_errors = Default::default();
         self.startup_mode = defaults.startup;
         self.close_action = defaults.close_action;
-        self.hotkey_setting = defaults
-            .toggle
-            .map_or_else(|| "off".into(), |key| key.to_storage());
-        self.foreground_hotkey_setting = defaults
-            .move_foreground
-            .map_or_else(|| "off".into(), |key| key.to_storage());
-        self.hide_foreground_hotkey_setting = defaults
-            .hide_foreground
-            .map_or_else(|| "off".into(), |key| key.to_storage());
+        self.cancel_recording();
+        self.configured = [
+            defaults.toggle,
+            defaults.move_foreground,
+            defaults.hide_foreground,
+        ];
         self.apply_choices(defaults.language, defaults.theme);
         self.system_dark = crate::win32::system_uses_dark();
         self.thumb = super::ThumbnailMode::Large;
