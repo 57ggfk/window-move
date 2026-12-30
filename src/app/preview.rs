@@ -280,6 +280,9 @@ impl App {
     }
 
     pub(super) fn request_previews(&mut self, target: Option<usize>) -> Task<Message> {
+        if self.hidden() {
+            return Task::none();
+        }
         let default_source = self.preview_source();
         if self.previews.source != default_source {
             // Compact rows and minimized windows share the very same icon request,

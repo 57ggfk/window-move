@@ -41,6 +41,8 @@ Windows 下也可用：
 
 双击 `target/release/window-move.exe` 直接打开管理界面。PowerShell 脚本读取命令输出时，用管道等待图形程序退出并获取结果。
 
+点击管理器的 × 或按 Alt+F4 默认隐藏到系统托盘。双击托盘图标、按 Ctrl+Alt+Space 或再次启动可唤回。右键图标选择「退出 Window Move」可结束程序。要让关闭按钮直接退出，在「设置中心 → 关闭窗口时」选择「退出程序」。
+
 ```powershell
 $list = & ./target/release/window-move.exe list | Out-String -Stream
 ```

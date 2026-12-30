@@ -62,6 +62,40 @@ pub(super) fn finish(app: &mut App, work: iced::Task<Message>) {
 
 #[test]
 #[ignore = "requires a private Windows desktop with disposable fixtures"]
+fn desktop_tray_suspension_cancels_prints_until_the_same_manager_returns() {
+    let (mut app, [manager, target]) = desktop_list();
+    let _ = app.manager_ready(manager);
+    app.windows.retain(|w| w.hwnd == target);
+    PRINTS.set(0);
+    let visible = app.capture_previews();
+    finish(&mut app, visible);
+    assert_eq!(PRINTS.get(), 1);
+
+    let queued = app.request_previews(Some(target));
+    assert!(win32::set_manager_visible(manager, false));
+    app.suspend_manager();
+    finish(&mut app, queued);
+    assert_eq!(app.request_previews(Some(target)).units(), 0);
+    assert_eq!(PRINTS.get(), 1);
+    let blank = draw(&app, Size::new(480., 320.), 1., "tray-hidden");
+    assert!(blank.chunks_exact(4).all(|pixel| pixel == &blank[..4]));
+
+    let resumed = app.update(Message::Tray(win32::tray::TrayEvent::Show));
+    assert_eq!(app.manager_hwnd, manager);
+    assert!(win32::window_placement(manager).is_some());
+    // Only execute queued capture work for this test's target.
+    app.windows.retain(|w| w.hwnd == target);
+    app.previews.retain_windows(&app.windows);
+    finish(&mut app, resumed);
+    assert_eq!(PRINTS.get(), 2);
+    assert!(app.previews.frames.contains_key(&target));
+    assert_ne!(draw(&app, Size::new(480., 320.), 1., "tray-resumed"), blank);
+    destroy_fixture(target);
+    destroy_fixture(manager);
+}
+
+#[test]
+#[ignore = "requires a private Windows desktop with disposable fixtures"]
 fn desktop_glass_and_compact_use_only_the_requested_source() {
     let _settings = crate::app::menu_tests::IsolatedSettings::new();
     let (mut app, handles) = desktop_list::<2>();

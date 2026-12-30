@@ -1,9 +1,9 @@
 use super::ffi::{
-    raw_to_rect, CreateMutexW, CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowExW,
-    GetForegroundWindow, GetModuleHandleW, GetWindowRect, IsIconic, IsWindow, IsWindowVisible,
-    RawRect, RegisterClassW, RegisterHotKey, SetForegroundWindow, SetWindowPos, ShowWindow,
-    UnregisterHotKey, WndClassW, ERROR_ALREADY_EXISTS, ERROR_HOTKEY_ALREADY_EXISTS, HWND_MESSAGE,
-    WM_HOTKEY,
+    raw_to_rect, CreateMutexW, CreateWindowExW, DefSubclassProc, DefWindowProcW, DestroyWindow,
+    FindWindowExW, GetForegroundWindow, GetModuleHandleW, GetWindowRect, IsIconic, IsWindow,
+    IsWindowVisible, RawRect, RegisterClassW, RegisterHotKey, SetForegroundWindow, SetWindowPos,
+    SetWindowSubclass, ShowWindow, UnregisterHotKey, WndClassW, ERROR_ALREADY_EXISTS,
+    ERROR_HOTKEY_ALREADY_EXISTS, HWND_MESSAGE, WM_HOTKEY,
 };
 use super::screens::{cursor_position, enumerate_screens};
 use crate::global_hotkey::{HotKey, HotKeyEvent};
@@ -21,9 +21,47 @@ fn utf16(text: &str) -> Vec<u16> {
 const WM_USER: u32 = 0x0400;
 const WM_ACTIVATE_MANAGER: u32 = WM_USER + 1;
 const WM_SETTINGCHANGE: u32 = 0x001A;
+const WM_CLOSE: u32 = 0x0010;
+const MANAGER_CLOSE_SUBCLASS_ID: usize = 0x574D43;
 const HOTKEY_CLASS: &str = "WindowMoveHotkey";
 static HOTKEY_EVENTS: LazyLock<super::NativeEvents<HotKeyEvent>> =
     LazyLock::new(super::NativeEvents::new);
+static CLOSE_REQUESTS: LazyLock<super::NativeEvents<()>> = LazyLock::new(super::NativeEvents::new);
+
+pub fn close_request_subscription() -> iced::Subscription<()> {
+    iced::Subscription::run(|| CLOSE_REQUESTS.stream())
+}
+
+pub(super) fn post_close_request() {
+    CLOSE_REQUESTS.send(());
+}
+
+// iced's CloseRequested subscription may not be installed when WM_CLOSE arrives
+// during startup or a subscription rebuild. Observe the real HWND synchronously
+// instead, letting the app decide between hiding to the tray and exiting.
+unsafe extern "system" fn manager_close_proc(
+    hwnd: usize,
+    message: u32,
+    wparam: usize,
+    lparam: isize,
+    _id: usize,
+    _reference: usize,
+) -> isize {
+    if message == WM_CLOSE {
+        post_close_request();
+        return 0;
+    }
+    DefSubclassProc(hwnd, message, wparam, lparam)
+}
+
+pub fn observe_manager_close(hwnd: usize) {
+    if hwnd == 0 {
+        return;
+    }
+    unsafe {
+        let _ = SetWindowSubclass(hwnd, Some(manager_close_proc), MANAGER_CLOSE_SUBCLASS_ID, 0);
+    }
+}
 
 pub fn hotkey_subscription() -> iced::Subscription<HotKeyEvent> {
     iced::Subscription::run(|| HOTKEY_EVENTS.stream())
@@ -262,6 +300,18 @@ impl Drop for Bindings {
         {
             unsafe { UnregisterHotKey(self.hwnd, key.registration_id()) };
         }
+    }
+}
+
+pub fn set_manager_visible(hwnd: usize, visible: bool) -> bool {
+    if super::windows::window_pid(hwnd) != Some(std::process::id()) {
+        return false;
+    }
+    const SW_HIDE: i32 = 0;
+    const SW_SHOW: i32 = 5;
+    unsafe {
+        ShowWindow(hwnd, if visible { SW_SHOW } else { SW_HIDE });
+        (IsWindowVisible(hwnd) != 0) == visible
     }
 }
 

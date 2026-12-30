@@ -10,12 +10,14 @@ use std::sync::{LazyLock, Mutex, OnceLock};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_REALTIME, NIF_TIP, NIIF_INFO,
+    NIIF_NOSOUND, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, RegisterWindowMessageW,
     SetMenuDefaultItem, TrackPopupMenu, HICON, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP,
+    TPM_RIGHTBUTTON, WM_COMMAND, WM_DESTROY, WM_ENDSESSION, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
+    WM_RBUTTONUP,
 };
 
 const WM_USER: u32 = 0x0400;
@@ -47,6 +49,7 @@ static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
 pub enum TrayEvent {
     Show,
     CheckUpdate,
+    AvailabilityChanged(bool),
     Exit,
     RestoreHidden(usize),
     RestoreAllHidden,
@@ -135,16 +138,40 @@ pub(super) fn icon_data(hwnd: usize, icon: HICON) -> NOTIFYICONDATAW {
     data
 }
 
-fn add_icon(hwnd: usize) -> io::Result<()> {
+// A live callback window does not imply that Explorer still has our icon.
+// Retry a missing icon, including after starting before the Windows shell.
+pub fn ensure_icon() -> bool {
+    let hwnd = TRAY_WINDOW.load(Ordering::SeqCst);
+    if hwnd == 0 || taskbar_created_message() == 0 {
+        return false;
+    }
     let icon = tray_icon();
     if icon.is_invalid() {
-        return Err(io::Error::last_os_error());
+        return false;
     }
     let data = icon_data(hwnd, icon);
-    if !unsafe { Shell_NotifyIconW(NIM_ADD, &data) }.as_bool() {
-        return Err(io::Error::last_os_error());
+    unsafe {
+        Shell_NotifyIconW(NIM_MODIFY, &data).as_bool()
+            || Shell_NotifyIconW(NIM_ADD, &data).as_bool()
     }
-    Ok(())
+}
+
+fn restore_icon() {
+    TRAY_EVENTS.send(TrayEvent::AvailabilityChanged(ensure_icon()));
+}
+
+pub fn show_hint(message: &str) -> bool {
+    let hwnd = TRAY_WINDOW.load(Ordering::SeqCst);
+    let mut data = icon_data(hwnd, HICON::default());
+    data.uFlags = NIF_INFO | NIF_REALTIME;
+    data.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
+    for (dest, unit) in data.szInfoTitle.iter_mut().zip(TRAY_TIP.encode_utf16()) {
+        *dest = unit;
+    }
+    for (dest, unit) in data.szInfo.iter_mut().take(255).zip(message.encode_utf16()) {
+        *dest = unit;
+    }
+    unsafe { Shell_NotifyIconW(NIM_MODIFY, &data).as_bool() }
 }
 
 fn remove_icon(hwnd: usize) {
@@ -170,9 +197,24 @@ unsafe extern "system" fn tray_proc(
     wparam: usize,
     lparam: isize,
 ) -> isize {
-    if message == taskbar_created_message() {
-        let _ = add_icon(hwnd);
+    if message != WM_NULL && message == taskbar_created_message() {
+        restore_icon();
         return 1;
+    }
+    if message == WM_ENDSESSION && wparam != 0 {
+        TRAY_EVENTS.send(TrayEvent::Exit);
+        return 0;
+    }
+    if message == WM_COMMAND && lparam == 0 {
+        if let Some(event) = event_for_menu_id(wparam as i32) {
+            TRAY_EVENTS.send(event);
+        }
+        return 0;
+    }
+    if message == WM_DESTROY && TRAY_WINDOW.swap(0, Ordering::SeqCst) == hwnd {
+        remove_icon(hwnd);
+        TRAY_EVENTS.send(TrayEvent::AvailabilityChanged(false));
+        return 0;
     }
     if message == TRAY_CALLBACK {
         let mouse = (lparam as u32) & 0xffff;
@@ -260,27 +302,21 @@ fn open_menu(hwnd: usize) {
     let mut position = POINT::default();
     let located = unsafe { GetCursorPos(&mut position) }.is_ok();
     unsafe { SetForegroundWindow(hwnd) };
-    let command = if located {
+    if located {
         unsafe {
-            TrackPopupMenu(
+            let _ = TrackPopupMenu(
                 menu,
-                TPM_RIGHTBUTTON | TPM_RETURNCMD,
+                TPM_RIGHTBUTTON,
                 position.x,
                 position.y,
                 None,
                 HWND(hwnd as *mut core::ffi::c_void),
                 None,
-            )
+            );
         }
-        .0
-    } else {
-        0
-    };
+    }
     unsafe { PostMessageW(hwnd, WM_NULL, 0, 0) };
     let _ = unsafe { DestroyMenu(menu) };
-    if let Some(event) = event_for_menu_id(command) {
-        TRAY_EVENTS.send(event);
-    }
 }
 
 fn truncate_menu_title(title: &str, max_chars: usize) -> String {
@@ -298,6 +334,7 @@ pub struct Tray {
 
 impl Tray {
     pub fn detached() -> Self {
+        TRAY_EVENTS.send(TrayEvent::AvailabilityChanged(false));
         Self { hwnd: 0 }
     }
 
@@ -338,21 +375,22 @@ impl Tray {
         if hwnd == 0 {
             return Err(io::Error::last_os_error());
         }
-        if let Err(error) = add_icon(hwnd) {
-            unsafe { DestroyWindow(hwnd) };
-            return Err(error);
-        }
         TRAY_WINDOW.store(hwnd, Ordering::SeqCst);
+        // Keep the broadcast receiver alive even if Explorer isn't ready yet.
+        restore_icon();
         Ok(Self { hwnd })
     }
 }
 
 impl Drop for Tray {
     fn drop(&mut self) {
-        if self.hwnd != 0 {
+        if self.hwnd != 0
+            && TRAY_WINDOW
+                .compare_exchange(self.hwnd, 0, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+        {
             remove_icon(self.hwnd);
             unsafe { DestroyWindow(self.hwnd) };
-            let _ = TRAY_WINDOW.compare_exchange(self.hwnd, 0, Ordering::SeqCst, Ordering::SeqCst);
         }
     }
 }
@@ -435,6 +473,7 @@ mod tests {
     #[ignore = "creates a real tray icon"]
     fn tray_icon_survives_create_and_drop() {
         let tray = Tray::create(Language::En).expect("tray creation succeeds");
+        assert!(ensure_icon());
         assert!(tray.hwnd != 0);
         assert_eq!(TRAY_WINDOW.load(Ordering::SeqCst), tray.hwnd);
         drop(tray);

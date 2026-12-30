@@ -19,8 +19,10 @@ $quick = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList @(
   '-NoProfile', '-Command', 'Start-Sleep -Milliseconds 150; exit 7'
 ) -PassThru
 try {
+  if (!$quick.WaitForExit(10000)) { throw 'Exit-code fixture timed out' }
   Assert-SmokeFailure { Wait-SmokeWindowFor $quick 'SmokeQuickExit' 2 } `
     'exited \(7\) before showing its window' 'stale HasExited'
+  Assert-SmokeFailure { Wait-SmokeManagerExit $quick 1000 } 'exit code 7' 'nonzero exit'
   Write-Host 'PASS: stale HasExited reports process exit with code'
 } finally {
   if (!$quick.HasExited) { $quick.Kill() }
@@ -33,6 +35,7 @@ $hidden = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList @(
 try {
   Assert-SmokeFailure { Wait-SmokeWindowFor $hidden 'SmokeMissingWindow' 1 } `
     'Expected window not found for PID .* \(alive\)' 'missing window timeout'
+  Assert-SmokeFailure { Wait-SmokeManagerExit $hidden 100 } 'timed out' 'close timeout'
   Write-Host 'PASS: missing window timeout reports live process'
 } finally {
   if (!$hidden.HasExited) { $hidden.Kill() }
@@ -41,20 +44,14 @@ try {
 
 $exe = Join-Path $PSScriptRoot '../target/release/window-move.exe'
 if (-not (Test-Path $exe)) { throw "Missing release binary: $exe" }
-$alive = Start-Process -FilePath $exe -PassThru
-try {
-  $handle = Wait-SmokeWindowFor $alive $managerTitle 10
-  Write-Host 'PASS: Wait-SmokeWindowFor finds live manager window'
-  if ($handle -eq [IntPtr]::Zero) { throw 'Missing manager handle' }
-  if (![SmokeWindow]::Matches($handle, $alive.Id, $managerTitle)) {
+Invoke-SmokeManager -Exe $exe -WaitSeconds 10 -TimeoutMs 3000 -Check {
+  param($alive, $handle)
+  if ($handle -eq [IntPtr]::Zero -or ![SmokeWindow]::Matches($handle, $alive.Id, $managerTitle)) {
     throw 'Manager window does not match process and title'
   }
-  Close-SmokeWindow $alive $handle $managerTitle
-  if (!$alive.WaitForExit(3000)) { throw 'Fixture did not close on WM_CLOSE' }
-  Write-Host 'PASS: Close-SmokeWindow closes manager window'
-} finally {
-  if (!$alive.HasExited) { $alive.Kill() }
-  $alive.Dispose()
+  Write-Host 'PASS: Wait-SmokeWindowFor finds live manager window'
 }
+
+Invoke-SmokeManager -Exe $exe -CloseToTray
 
 Write-Host 'SMOKE WINDOW TEST OK'

@@ -89,6 +89,9 @@ fn side_scroll(content: Column<'_, Message>) -> Element<'_, Message> {
 
 impl App {
     pub(super) fn view(&self) -> Element<'_, Message> {
+        if self.hidden() {
+            return iced::widget::space().into();
+        }
         let toolbar = self.toolbar();
         let main: Element<'_, Message> = match self.view.mode() {
             ViewMode::List => self.list_view().into(),
@@ -131,6 +134,8 @@ impl App {
                 ));
             }
             text(warnings.join(" "))
+        } else if self.tray_unavailable && self.close_action == crate::settings::CloseAction::Tray {
+            text(self.tr("tray_unavailable"))
         } else {
             text(
                 self.tr("screen_status")
@@ -641,6 +646,7 @@ impl App {
                     self.tr("autostart_off")
                 })
                 .on_toggle(|_| Message::ToggleStartup),
+            self.close_action_choices(),
             action(self.tr("check_update"))
                 .on_press_maybe((!self.update_checking).then_some(Message::CheckUpdate)),
             text(

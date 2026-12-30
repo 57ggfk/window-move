@@ -68,10 +68,8 @@ try {
 
   $null = Get-FixtureRow
   Write-Host "PASS: fixture PID $($fixture.Id), HWND $hwnd and title match"
-  $managerHandle = [IntPtr]::Zero
-  $manager = Start-Process -FilePath $exe -PassThru
-  try {
-    $managerHandle = Wait-SmokeWindow $manager $managerTitle
+  Invoke-SmokeManager -Exe $exe -TimeoutMs 4000 -Check {
+    param($manager, $managerHandle)
     if (!(Test-Topmost $managerHandle)) { throw 'Expected manager to start topmost' }
     if (Test-Topmost $fixtureHandle) { throw 'Expected a non-topmost fixture' }
     foreach ($expected in $true, $false) {
@@ -87,12 +85,6 @@ try {
       if (!(Test-Topmost $managerHandle)) { throw 'Manager lost topmost' }
       Write-Host "PASS: fixture WS_EX_TOPMOST=$actual, manager WS_EX_TOPMOST=True"
     }
-  } finally {
-    if (Get-Process -Id $manager.Id -ErrorAction SilentlyContinue) {
-      Close-SmokeWindow $manager $managerHandle $managerTitle
-      if (!$manager.WaitForExit(4000)) { $manager.Kill() }
-    }
-    $manager.Dispose()
   }
   $current = Get-FixtureRow
   if ($current -cnotmatch "`t屏幕 ([0-9]+)`t") { throw 'Missing fixture screen' }
@@ -107,11 +99,10 @@ try {
   }
   Invoke-Manager --window-action $hwnd close
   if (!$fixture.WaitForExit(4000)) { throw 'Fixture did not close' }
+  if ($fixture.ExitCode -ne 0) { throw "Fixture failed with exit code $($fixture.ExitCode)" }
 } finally {
-  if (Get-Process -Id $fixture.Id -ErrorAction SilentlyContinue) {
-    Close-SmokeWindow $fixture $fixtureHandle $title
-    if (!$fixture.WaitForExit(2000)) { $fixture.Kill() }
-  }
+  # Only a failed assertion above can leave our disposable fixture alive.
+  if (!$fixture.HasExited) { $fixture.Kill() }
   $fixture.Dispose()
 }
 

@@ -22,25 +22,9 @@ if ($subsystem -ne 2) {
 }
 Write-Host "PASS: Windows GUI subsystem"
 
-$args = @()
-if ($Layout) { $args += 'layout' }
-
-Write-Host "launching: $exe $($args -join ' ')"
-$proc = Start-Process -FilePath $exe -ArgumentList $args -PassThru
-try {
-  $handle = Wait-SmokeWindowFor $proc $managerTitle ([Math]::Max(10, $WaitSeconds))
+Invoke-SmokeManager -Exe $exe -Layout:$Layout -WaitSeconds ([Math]::Max(10, $WaitSeconds)) -Check {
+  param($proc, $handle)
   Write-Host "PASS: window alive with title '$managerTitle' (pid $($proc.Id))"
-
   Start-Sleep -Seconds 1
-  if (!(Get-Process -Id $proc.Id -ErrorAction SilentlyContinue) -or
-      ![SmokeWindow]::Matches($handle, $proc.Id, $managerTitle)) {
-    throw 'Manager window lost during alive check'
-  }
-  Close-SmokeWindow $proc $handle $managerTitle
-  if (!$proc.WaitForExit(2000)) { throw 'Manager did not close on WM_CLOSE' }
-  Write-Host "PASS: window closed cleanly on WM_CLOSE"
-} finally {
-  if (Get-Process -Id $proc.Id -ErrorAction SilentlyContinue) { $proc.Kill() }
-  $proc.Dispose()
 }
 exit 0

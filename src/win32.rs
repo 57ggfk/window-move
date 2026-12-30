@@ -41,10 +41,12 @@ pub(crate) use placement::{capture_position, move_minimized, restore_position, W
 pub(crate) use screens::cursor_position;
 pub(crate) use screens::enumerate_screens;
 pub(crate) use single_instance::{
-    foreground_window_target, is_foreground, minimize_manager, notify_existing, recall_with_window,
-    Bindings, GlobalHotKey,
+    close_request_subscription, hotkey_subscription, set_system_theme_sender,
 };
-pub(crate) use single_instance::{hotkey_subscription, set_system_theme_sender};
+pub(crate) use single_instance::{
+    foreground_window_target, is_foreground, minimize_manager, notify_existing,
+    observe_manager_close, recall_with_window, set_manager_visible, Bindings, GlobalHotKey,
+};
 pub(crate) use templates::apply_template;
 pub(crate) use theme::system_uses_dark;
 pub(crate) use tray::{set_language as set_tray_language, subscription as tray_subscription};

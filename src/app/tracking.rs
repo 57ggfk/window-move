@@ -78,6 +78,9 @@ impl WatchDesktop {
             let mut snapshot = DesktopSnapshot::default();
             while !sender.is_closed() {
                 std::thread::sleep(std::time::Duration::from_millis(150));
+                if sender.is_closed() {
+                    break;
+                }
                 let Ok(screens) = win32::enumerate_screens() else {
                     continue;
                 };
