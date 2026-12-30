@@ -79,6 +79,7 @@ impl InputLayer<'_> {
 
     fn can_focus_search(&self) -> bool {
         self.app.drag.is_none()
+            && !self.app.hidden_panel
             && self.app.multi_select.preview.is_none()
             && self.app.arrange_preview.is_none()
     }

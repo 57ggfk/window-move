@@ -26,6 +26,14 @@ const SWP_NOACTIVATE: u32 = 0x0010;
 const HWND_TOPMOST: usize = -1isize as usize;
 const HWND_NOTOPMOST: usize = -2isize as usize;
 
+pub(crate) fn wait_for_restored_frame() {
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmFlush() -> i32;
+    }
+    unsafe { DwmFlush() };
+}
+
 fn manager_window(hwnd: usize) -> bool {
     let title = unsafe { window_title(hwnd) }.to_lowercase();
     title.starts_with("window move")

@@ -311,6 +311,51 @@ fn toolbar_point(app: &App, item: usize, fraction: f32) -> Point {
 }
 
 #[test]
+#[ignore = "requires a private Windows desktop with disposable fixtures"]
+fn desktop_hidden_card_double_click_restores_the_same_window() {
+    let _settings = crate::app::menu_tests::IsolatedSettings::new();
+    let (mut app, [hwnd]) = desktop_list();
+    let target = app
+        .windows
+        .iter()
+        .find(|win| win.hwnd == hwnd)
+        .unwrap()
+        .target();
+    let before = win32::window_placement(hwnd).unwrap();
+    app.hide_targets(&[target]).unwrap();
+    let _ = app.update(Message::ShowHiddenPanel(true));
+    let mut cache = Cache::default();
+    let first = click(&mut app, &mut cache, 780., 226.);
+    assert_eq!(app.hidden_selected_targets(), [hwnd], "{first:?}");
+    let second = click(&mut app, &mut cache, 780., 226.);
+    assert!(app.hidden.is_empty(), "{second:?}");
+    assert_eq!(win32::window_placement(hwnd), Some(before));
+    destroy_fixture(hwnd);
+}
+
+#[test]
+fn hidden_panel_consumes_clicks_and_escape_before_the_windows_below() {
+    let mut app = scenario();
+    app.query = "Fixture".into();
+    app.hidden_panel = true;
+    let mut cache = Cache::default();
+    let point = Point::new(780., 220.);
+    let pressed = send(
+        &mut app,
+        &mut cache,
+        point,
+        &[iced::Event::Mouse(ButtonPressed(Button::Right))],
+    );
+    assert!(!app.menu.state.is_open(), "{pressed:?}");
+    assert_eq!(app.selected, Some(11));
+    let _ = app.handle_shortcut(shortcuts::Shortcut::Next, true);
+    assert_eq!(app.selected, Some(11));
+    let _ = app.handle_shortcut(shortcuts::Shortcut::Escape, true);
+    assert!(!app.hidden_panel);
+    assert_eq!(app.query, "Fixture");
+}
+
+#[test]
 fn toolbar_actions_do_not_jump_when_switching_panels() {
     let mut app = scenario();
     let mut cache = Cache::default();

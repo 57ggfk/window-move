@@ -1,7 +1,5 @@
 use super::{App, Message, UndoBatch};
-use crate::global_hotkey::{
-    HotKey, HotKeyEvent, HIDE_FOREGROUND_ID, MOVE_FOREGROUND_ID, TOGGLE_ID,
-};
+use crate::global_hotkey::{HotKey, HotKeyEvent, MOVE_FOREGROUND_ID, TOGGLE_ID};
 use crate::i18n::errors;
 use crate::model::WindowTarget;
 use crate::{settings, win32};
@@ -29,7 +27,7 @@ impl App {
             hide,
             || Ok(()),
         ) {
-            self.hide_hotkey_error = Some((self.hide_foreground_hotkey_setting.clone(), error));
+            self.hotkey_errors[2] = Some((self.hide_foreground_hotkey_setting.clone(), error));
         }
     }
 
@@ -87,9 +85,6 @@ impl App {
             return Task::none();
         }
         self.hotkey_errors[index] = None;
-        if id == HIDE_FOREGROUND_ID {
-            self.hide_hotkey_error = None;
-        }
         let value = hotkey.map_or_else(|| "off".into(), HotKey::to_storage);
         self.status = format!("{name} · {value}");
         if id == TOGGLE_ID {
@@ -285,8 +280,20 @@ mod tests {
         let _ = app.update(Message::SaveHotKey);
         assert_eq!(app.hotkeys.toggle, HotKey::parse("ctrl+alt+j"));
         assert_eq!(app.hotkeys.move_foreground, move_key);
-        let hide = HotKey::parse("ctrl+alt+j");
+        assert_eq!(app.hotkeys.hide_foreground, None);
+        let _ = app.update(Message::HideForegroundHotKeyInput("ctrl+alt+h".into()));
+        let _ = app.update(Message::SaveHideForegroundHotKey);
+        let hide = HotKey::parse("ctrl+alt+h");
         assert_eq!(app.hotkeys.hide_foreground, hide);
+        assert_eq!(settings::load().hide_foreground, hide);
+        for invalid in ["invalid", "ctrl+alt+j", "ctrl+alt+m"] {
+            let _ = app.update(Message::HideForegroundHotKeyInput(invalid.into()));
+            let _ = app.update(Message::SaveHideForegroundHotKey);
+            assert_eq!(settings::load().hide_foreground, hide);
+            assert_eq!(app.hotkeys.hide_foreground, hide);
+            assert_eq!(app.hotkeys.toggle, HotKey::parse("ctrl+alt+j"));
+            assert_eq!(app.hotkeys.move_foreground, move_key);
+        }
         let _ = app.update(Message::ForegroundHotKeyInput("off".into()));
         let _ = app.update(Message::SaveForegroundHotKey);
         assert!(app.hotkeys.move_foreground.is_none());
@@ -296,6 +303,10 @@ mod tests {
         assert_eq!(reopened.hotkeys.toggle, HotKey::parse("ctrl+alt+j"));
         assert_eq!(reopened.hotkeys.move_foreground, None);
         assert_eq!(reopened.hotkeys.hide_foreground, hide);
+        let _ = reopened.update(Message::HideForegroundHotKeyInput("off".into()));
+        let _ = reopened.update(Message::SaveHideForegroundHotKey);
+        assert_eq!(reopened.hotkeys.hide_foreground, None);
+        assert_eq!(settings::load().hide_foreground, None);
     }
 
     #[test]
@@ -344,6 +355,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(40));
             }
         };
+        let _settings = crate::app::menu_tests::IsolatedSettings::new();
         let (_first, target) = fixture("ForegroundFixture");
         let (_second, other) = fixture("FocusChangedFixture");
         let before = win32::window_placement(target.hwnd).unwrap();
@@ -368,6 +380,20 @@ mod tests {
         assert_eq!(win32::window_placement(target.hwnd), Some(before));
         assert_eq!(win32::window_placement(other.hwnd), Some(untouched));
         assert!(app.last_move.is_none());
+        assert_eq!(
+            app.hide_foreground_global(Some(target), || Some(other)),
+            app.tr("hide_foreground_changed")
+        );
+        assert_eq!(win32::window_placement(target.hwnd), Some(before));
+        assert_eq!(
+            app.hide_foreground_global(Some(target), || Some(target)),
+            app.tr("hidden_with_undo")
+        );
+        assert!(win32::window_placement(target.hwnd).is_none());
+        assert_eq!(win32::window_placement(other.hwnd), Some(untouched));
+        let _ = app.update(Message::UndoHidden);
+        assert_eq!(win32::window_placement(target.hwnd), Some(before));
+        assert!(app.hidden.is_empty());
         println!(
             "target={} other={} moved={:?} undo={:?}",
             target.hwnd, other.hwnd, after.rect, before.rect

@@ -276,6 +276,7 @@ impl App {
             }
             Message::ShowHiddenPanel(open) => {
                 self.menu.cancel();
+                self.template_menu.cancel();
                 self.settings = None;
                 self.offscreen_panel = false;
                 self.hidden_panel = open;
@@ -283,8 +284,8 @@ impl App {
                     self.hidden_selected.clear();
                 }
             }
-            Message::HiddenPress(hwnd, extended) => {
-                self.toggle_hidden_selection(hwnd, extended);
+            Message::HiddenPress(hwnd) => {
+                self.toggle_hidden_selection(hwnd, self.control_pressed || self.shift_pressed);
             }
             Message::HiddenDoubleClick(hwnd) => {
                 return self.hidden_restore(&[hwnd], None, true);
@@ -614,7 +615,6 @@ impl App {
 
     pub(super) fn apply_defaults(&mut self, defaults: &Settings) -> Task<Message> {
         self.hotkey_errors = Default::default();
-        self.hide_hotkey_error = None;
         self.startup_mode = defaults.startup;
         self.close_action = defaults.close_action;
         self.hotkey_setting = defaults
