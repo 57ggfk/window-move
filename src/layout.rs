@@ -104,7 +104,44 @@ pub fn layout_geometry(
 /// Map a window's real rect into a layout canvas rect.
 pub fn layout_card_rect(win: &WindowInfo, geo: &LayoutGeometry) -> Rect {
     let index = win.screen.min(geo.screen_rects.len().saturating_sub(1));
-    virtual_to_canvas(win.rect, geo, index)
+    let Some(&canvas) = geo.screen_rects.get(index) else {
+        return Rect::default();
+    };
+    let projected = virtual_to_canvas(win.rect, geo, index);
+    if win.state == WindowState::Maximized {
+        Rect {
+            left: projected.left.max(canvas.left),
+            top: projected.top.max(canvas.top),
+            right: projected.right.min(canvas.right),
+            bottom: projected.bottom.min(canvas.bottom),
+        }
+    } else {
+        projected
+    }
+}
+
+/// Geometry for a card stroke drawn entirely inside `card`.
+///
+/// The returned rectangle is inset by half of the effective width, so a
+/// centered stroke covers the card edge without crossing outside it. Very small
+/// cards cap the width at half their shorter side to keep the path valid.
+pub fn layout_card_stroke(card: Rect, width: f32) -> Option<(Rectangle, f32)> {
+    if card.width() <= 0 || card.height() <= 0 || !width.is_finite() || width <= 0.0 {
+        return None;
+    }
+    let limit = card.width().min(card.height()) as f32 / 2.0;
+    let width = width.min(limit);
+    let half = width / 2.0;
+    Some((
+        Rectangle::new(
+            Point::new(card.left as f32 + half, card.top as f32 + half),
+            Size::new(
+                (card.width() as f32 - width).max(0.0),
+                (card.height() as f32 - width).max(0.0),
+            ),
+        ),
+        width,
+    ))
 }
 
 fn virtual_to_canvas(win: Rect, geo: &LayoutGeometry, index: usize) -> Rect {
@@ -290,6 +327,9 @@ pub fn hit_test<'a>(
             continue;
         }
         let card = layout_card_rect(win, geo);
+        if card.width() <= 0 || card.height() <= 0 {
+            continue;
+        }
         if x >= card.left as f32
             && x < card.right as f32
             && y >= card.top as f32

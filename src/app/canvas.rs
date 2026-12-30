@@ -5,8 +5,8 @@ use super::preview::{
 use super::{App, Drag, Message};
 use crate::layout::strip::Strip;
 use crate::layout::{
-    hit_test, layout_card_rect, layout_dim_alpha, layout_draw_order, layout_scrollbar,
-    scrolled_layout, LayoutAxis, LayoutDirection, LayoutGeometry,
+    hit_test, layout_card_rect, layout_card_stroke, layout_dim_alpha, layout_draw_order,
+    layout_scrollbar, scrolled_layout, LayoutAxis, LayoutDirection, LayoutGeometry,
 };
 use crate::model::{Rect, Screen, WindowInfo, WindowState};
 use crate::theme::ScrollbarState;
@@ -14,6 +14,58 @@ use iced::widget::canvas;
 use iced::{Element, Length, Point, Rectangle, Size};
 use iced_cube::{context_menu, dropdown_menu};
 use std::collections::HashMap;
+
+fn paint_card_stroke(frame: &mut canvas::Frame, card: Rect, color: iced::Color, width: f32) {
+    let Some((stroke, stroke_width)) = layout_card_stroke(card, width) else {
+        return;
+    };
+    let half = stroke_width / 2.0;
+    let outer = Rectangle {
+        x: stroke.x - half,
+        y: stroke.y - half,
+        width: stroke.width + stroke_width,
+        height: stroke.height + stroke_width,
+    };
+    if stroke_width * 2.0 >= outer.width.min(outer.height) {
+        frame.fill_rectangle(outer.position(), outer.size(), color);
+        return;
+    }
+    if stroke_width >= 1.0 {
+        frame.stroke_rectangle(
+            stroke.position(),
+            stroke.size(),
+            canvas::Stroke::default()
+                .with_color(color)
+                .with_width(stroke_width),
+        );
+        return;
+    }
+
+    let band = 1.0_f32.min(outer.width).min(outer.height);
+    let coverage = iced::Color {
+        a: color.a * stroke_width,
+        ..color
+    };
+    frame.fill_rectangle(outer.position(), Size::new(outer.width, band), coverage);
+    frame.fill_rectangle(
+        Point::new(outer.x, outer.y + outer.height - band),
+        Size::new(outer.width, band),
+        coverage,
+    );
+    let side_height = outer.height - band * 2.0;
+    if side_height > 0.0 {
+        frame.fill_rectangle(
+            Point::new(outer.x, outer.y + band),
+            Size::new(band, side_height),
+            coverage,
+        );
+        frame.fill_rectangle(
+            Point::new(outer.x + outer.width - band, outer.y + band),
+            Size::new(band, side_height),
+            coverage,
+        );
+    }
+}
 
 impl App {
     pub(super) fn layout_geo(&self) -> (LayoutGeometry, i32) {
@@ -428,76 +480,79 @@ impl canvas::Program<Message> for LayoutCanvas {
                 let size = Size::new(card.width() as f32, card.height() as f32);
                 frame.fill_rectangle(top_left, size, fill);
                 let available =
-                    Size::new((size.width - 2.0).max(1.0), (size.height - 2.0).max(1.0));
-                let available_origin = Point::new(top_left.x + 1.0, top_left.y + 1.0);
-                let available = Rectangle::new(available_origin, available);
+                    Size::new((size.width - 2.0).max(0.0), (size.height - 2.0).max(0.0));
                 match self
                     .source
                     .picture(self.previews.get(&win.hwnd), super::ViewMode::Layout)
                 {
                     Picture::Image(handle) => {
-                        let fitted = fitted_size(handle, available.size());
-                        let origin = Point::new(
-                            available.x + (available.width - fitted.width) / 2.0,
-                            available.y + (available.height - fitted.height) / 2.0,
+                        let fitted = fitted_size(handle, available);
+                        let preview_size = Size::new(
+                            (fitted.width - 1.0).max(0.0),
+                            (fitted.height - 1.0).max(0.0),
                         );
-                        frame.draw_image(
-                            Rectangle::new(origin, fitted),
-                            canvas::Image::new(handle).opacity(alpha),
-                        );
-                        if win.topmost {
-                            let edge = layout_pin_edge(size)
-                                .min(fitted.width * 0.5)
-                                .min(fitted.height * 0.5)
-                                .max(1.0);
-                            frame.draw_svg(
-                                Rectangle::new(
-                                    Point::new(
-                                        origin.x + fitted.width - edge - 1.0,
-                                        origin.y + 1.0,
-                                    ),
-                                    Size::new(edge, edge),
-                                ),
-                                &pushpin(),
+                        if available.width >= 1.0
+                            && available.height >= 1.0
+                            && preview_size.width >= 1.0
+                            && preview_size.height >= 1.0
+                        {
+                            let origin = Point::new(
+                                top_left.x + (size.width - fitted.width) / 2.0 + 0.5,
+                                top_left.y + (size.height - fitted.height) / 2.0 + 0.5,
                             );
+                            let preview = Rectangle::new(origin, preview_size);
+                            frame.draw_image(preview, canvas::Image::new(handle).opacity(alpha));
+                            if win.topmost {
+                                let edge = layout_pin_edge(size)
+                                    .min(preview.width * 0.5)
+                                    .min(preview.height * 0.5)
+                                    .max(1.0);
+                                frame.draw_svg(
+                                    Rectangle::new(
+                                        Point::new(preview.x + preview.width - edge, preview.y),
+                                        Size::new(edge, edge),
+                                    ),
+                                    &pushpin(),
+                                );
+                            }
                         }
                     }
                     Picture::Placeholder { icon } => {
-                        draw_window_placeholder(
-                            &mut *frame,
-                            available,
-                            self.palette,
-                            icon,
-                            layout_icon_placement(size),
-                            self.scale,
-                            alpha,
-                        );
-                        if win.topmost {
-                            let edge = layout_pin_edge(size)
-                                .min(available.width * 0.5)
-                                .min(available.height * 0.5)
-                                .max(1.0);
-                            frame.draw_svg(
-                                Rectangle::new(
-                                    Point::new(
-                                        available.x + available.width - edge - 1.0,
-                                        available.y + 1.0,
-                                    ),
-                                    Size::new(edge, edge),
-                                ),
-                                &pushpin(),
+                        if available.width >= 1.0 && available.height >= 1.0 {
+                            let placeholder = Rectangle::new(
+                                Point::new(top_left.x + 1.0, top_left.y + 1.0),
+                                available,
                             );
+                            draw_window_placeholder(
+                                &mut *frame,
+                                placeholder,
+                                self.palette,
+                                icon,
+                                layout_icon_placement(size),
+                                self.scale,
+                                alpha,
+                            );
+                            if win.topmost {
+                                let edge = layout_pin_edge(size)
+                                    .min(placeholder.width * 0.5)
+                                    .min(placeholder.height * 0.5)
+                                    .max(1.0);
+                                frame.draw_svg(
+                                    Rectangle::new(
+                                        Point::new(
+                                            placeholder.x + placeholder.width - edge - 1.0,
+                                            placeholder.y + 1.0,
+                                        ),
+                                        Size::new(edge, edge),
+                                    ),
+                                    &pushpin(),
+                                );
+                            }
                         }
                     }
                 }
                 if alpha < 1.0 {
-                    frame.stroke_rectangle(
-                        top_left,
-                        size,
-                        canvas::Stroke::default()
-                            .with_color(dimmed_text)
-                            .with_width(0.5),
-                    );
+                    paint_card_stroke(frame, card, dimmed_text, 0.5);
                 }
                 let (stroke_color, stroke_width) = if is_dragging {
                     (palette.drag_border, 2.5)
@@ -506,13 +561,7 @@ impl canvas::Program<Message> for LayoutCanvas {
                 } else {
                     (palette.card_border, 1.0)
                 };
-                frame.stroke_rectangle(
-                    top_left,
-                    size,
-                    canvas::Stroke::default()
-                        .with_color(stroke_color)
-                        .with_width(stroke_width),
-                );
+                paint_card_stroke(frame, card, stroke_color, stroke_width);
             }
             if let (Some(bar), Some(visual)) = (scrollbar, scrollbar_state) {
                 let (track_color, thumb_color) = crate::theme::scrollbar_colors(theme, visual);
