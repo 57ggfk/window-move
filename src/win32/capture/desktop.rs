@@ -252,3 +252,38 @@ fn desktop_preview_scales_a_legacy_window_in_its_own_dpi_context() {
     assert_eq!(w, x(visible.right) - x(visible.left));
     assert_eq!(h, y(visible.bottom) - y(visible.top));
 }
+
+#[test]
+#[ignore = "requires a private Windows desktop"]
+fn desktop_window_icon_caps_synthetic_sources_and_keeps_transparency() {
+    const WM_SETICON: u32 = 0x0080;
+    let fixture = Fixture::new(0x80000000, 0);
+    for source in [16usize, 32] {
+        let (icon, path) = super::tests::load_icon_fixture(source);
+        unsafe {
+            super::super::ffi::SendMessageW(fixture.0, WM_SETICON, 1, icon as isize);
+            super::super::ffi::SendMessageW(fixture.0, WM_SETICON, 0, icon as isize);
+        }
+        for requested in [16i32, 32, 64, 128] {
+            let rendered = window_icon(fixture.0, requested)
+                .unwrap_or_else(|| panic!("missing {requested}px icon from {source}px source"));
+            let side = requested.min(source as i32) as u32;
+            assert_eq!((rendered.width, rendered.height), (side, side));
+            assert_eq!(rendered.pixels.len(), (side * side * 4) as usize);
+            for (x, y) in [(0, 0), (side - 1, 0), (0, side - 1), (side - 1, side - 1)] {
+                let offset = ((y * side + x) * 4) as usize;
+                assert_eq!(
+                    rendered.pixels[offset + 3],
+                    0,
+                    "{source}->{requested}: corner became opaque"
+                );
+            }
+            let center = (((side / 2) * side + side / 2) * 4) as usize;
+            assert_eq!(rendered.pixels[center + 3], 255);
+        }
+        unsafe {
+            super::super::ffi::DestroyIcon(icon);
+        }
+        let _ = std::fs::remove_file(path);
+    }
+}

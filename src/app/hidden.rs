@@ -444,8 +444,8 @@ impl App {
                 tasks.push(Task::perform(
                     async move {
                         let size = win32::ICON_SIZE;
-                        win32::window_icon(id.hwnd, size).map(|pixels| {
-                            image::Handle::from_rgba(size as u32, size as u32, pixels)
+                        win32::window_icon(id.hwnd, size).map(|icon| {
+                            image::Handle::from_rgba(icon.width, icon.height, icon.pixels)
                         })
                     },
                     move |icon| Message::HiddenIcon(id, icon),

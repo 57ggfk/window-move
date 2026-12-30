@@ -194,7 +194,9 @@ fn pin_metrics(rgba: &[u8], size: Size<u32>, background: [u8; 3]) -> PinMetrics 
 
 #[test]
 fn pushpin_is_compact_and_crisp_at_small_sizes_and_dpi_scales() {
-    assert!(preview::PUSHPIN_EDGE <= 16.0);
+    assert!(preview::list_pin_edge(ThumbnailMode::Small) <= 16.0);
+    assert!(preview::list_pin_edge(ThumbnailMode::Compact) <= 10.0);
+    assert!(preview::layout_pin_edge(Size::new(120., 76.)) <= 16.0);
     for dark in [false, true] {
         let background = if dark { [25, 35, 49] } else { [255, 255, 255] };
         for edge in [16, 20, 24, 32, 40] {
@@ -319,6 +321,851 @@ fn render_pushpin_fixtures() {
                 );
             }
         }
+    }
+}
+
+const MAGENTA: [u8; 4] = [255, 0, 255, 255];
+
+fn transparent_icon(side: u32, border: u32, color: [u8; 4]) -> iced::widget::image::Handle {
+    let mut pixels = vec![0u8; (side * side * 4) as usize];
+    for y in border..side.saturating_sub(border) {
+        for x in border..side.saturating_sub(border) {
+            let offset = ((y * side + x) * 4) as usize;
+            pixels[offset..offset + 4].copy_from_slice(&color);
+        }
+    }
+    iced::widget::image::Handle::from_rgba(side, side, pixels)
+}
+
+fn fixture_icon(side: u32) -> iced::widget::image::Handle {
+    let mut pixels = vec![0u8; (side * side * 4) as usize];
+    let radius = side as f32 * 0.22;
+    for y in 0..side {
+        for x in 0..side {
+            let dx = if (x as f32) < radius {
+                radius - x as f32 - 0.5
+            } else if (x as f32) >= side as f32 - radius {
+                x as f32 - (side as f32 - radius) + 0.5
+            } else {
+                0.0
+            };
+            let dy = if (y as f32) < radius {
+                radius - y as f32 - 0.5
+            } else if (y as f32) >= side as f32 - radius {
+                y as f32 - (side as f32 - radius) + 0.5
+            } else {
+                0.0
+            };
+            if dx * dx + dy * dy > radius * radius {
+                continue;
+            }
+            let t = (x + y) as f32 / (2 * side) as f32;
+            let color = [
+                (245.0 * (1.0 - t) + 40.0 * t) as u8,
+                (150.0 * (1.0 - t) + 120.0 * t) as u8,
+                (40.0 * (1.0 - t) + 235.0 * t) as u8,
+                255,
+            ];
+            let offset = ((y * side + x) * 4) as usize;
+            pixels[offset..offset + 4].copy_from_slice(&color);
+        }
+    }
+    iced::widget::image::Handle::from_rgba(side, side, pixels)
+}
+
+fn pixel_at(rgba: &[u8], size: Size<u32>, x: u32, y: u32) -> [u8; 3] {
+    let offset = ((y * size.width + x) * 4) as usize;
+    [rgba[offset], rgba[offset + 1], rgba[offset + 2]]
+}
+
+fn color_bounds(
+    rgba: &[u8],
+    size: Size<u32>,
+    region: (u32, u32, u32, u32),
+    predicate: impl Fn([u8; 3]) -> bool,
+) -> Option<(u32, u32, u32, u32)> {
+    let (x0, y0, x1, y1) = region;
+    let mut bounds: Option<(u32, u32, u32, u32)> = None;
+    for y in y0.min(size.height)..y1.min(size.height) {
+        for x in x0.min(size.width)..x1.min(size.width) {
+            if !predicate(pixel_at(rgba, size, x, y)) {
+                continue;
+            }
+            bounds = Some(match bounds {
+                Some((left, top, right, bottom)) => {
+                    (left.min(x), top.min(y), right.max(x), bottom.max(y))
+                }
+                None => (x, y, x, y),
+            });
+        }
+    }
+    bounds
+}
+
+fn bounds_size(bounds: (u32, u32, u32, u32)) -> (u32, u32) {
+    (bounds.2 - bounds.0 + 1, bounds.3 - bounds.1 + 1)
+}
+
+fn bounds_center(bounds: (u32, u32, u32, u32)) -> (f32, f32) {
+    (
+        (bounds.0 + bounds.2) as f32 / 2.0,
+        (bounds.1 + bounds.3) as f32 / 2.0,
+    )
+}
+
+fn magenta_bounds(
+    rgba: &[u8],
+    size: Size<u32>,
+    region: (u32, u32, u32, u32),
+) -> Option<(u32, u32, u32, u32)> {
+    color_bounds(rgba, size, region, |pixel| {
+        pixel[0] > 200 && pixel[1] < 80 && pixel[2] > 200
+    })
+}
+
+fn red_bounds(
+    rgba: &[u8],
+    size: Size<u32>,
+    region: (u32, u32, u32, u32),
+) -> Option<(u32, u32, u32, u32)> {
+    color_bounds(rgba, size, region, |pixel| {
+        pixel[0] > 195 && pixel[1] < 85 && pixel[2] < 95
+    })
+}
+
+fn fallback_blue_bounds(
+    rgba: &[u8],
+    size: Size<u32>,
+    region: (u32, u32, u32, u32),
+) -> Option<(u32, u32, u32, u32)> {
+    color_bounds(rgba, size, region, |pixel| {
+        pixel[0] < 150 && pixel[1] > 80 && pixel[2] > 190
+    })
+}
+
+fn luma(pixel: [u8; 3]) -> u32 {
+    u32::from(pixel[0]) * 30 + u32::from(pixel[1]) * 59 + u32::from(pixel[2]) * 11
+}
+
+fn failed_preview(icon: Option<iced::widget::image::Handle>) -> Preview {
+    let empty = iced::widget::image::Handle::from_rgba(1, 1, vec![0; 4]);
+    Preview {
+        source: preview::Source::Normal,
+        list: empty.clone(),
+        layout: empty,
+        captured: false,
+        icon,
+    }
+}
+
+fn icon_preview(icon: Option<iced::widget::image::Handle>) -> Preview {
+    let empty = iced::widget::image::Handle::from_rgba(1, 1, vec![0; 4]);
+    Preview {
+        source: preview::Source::Icon,
+        list: empty.clone(),
+        layout: empty,
+        captured: false,
+        icon,
+    }
+}
+
+fn placeholder_list_app(dark: bool) -> App {
+    let mut app = scenario();
+    app.windows.truncate(1);
+    app.windows[0].title = "Fixture 11".into();
+    app.windows[0].program = "fixture.exe".into();
+    app.windows[0].state = WindowState::Normal;
+    app.windows[0].topmost = false;
+    app.selected = None;
+    app.apply_choices(
+        LanguageMode::English,
+        if dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        },
+    );
+    app.system_dark = dark;
+    app.thumb = ThumbnailMode::Large;
+    app.display_scale = 1.0;
+    app.previews.clear();
+    app
+}
+
+fn list_thumb_rect(mode: ThumbnailMode) -> (u32, u32, u32, u32) {
+    let (width, height) = match mode {
+        ThumbnailMode::Large => (120, 68),
+        ThumbnailMode::Small => (80, 46),
+        ThumbnailMode::Compact => (32, 32),
+    };
+    let body = height.max(54);
+    (16, 80 + 8 + (body - height) / 2, width, height)
+}
+
+fn layout_placeholder_app(dark: bool) -> App {
+    let screen = Screen {
+        monitor: 1,
+        rect: Rect {
+            left: 0,
+            top: 0,
+            right: 1000,
+            bottom: 600,
+        },
+        primary: true,
+        work_rect: None,
+        dpi: 96,
+    };
+    let windows = [
+        (
+            11,
+            Rect {
+                left: 0,
+                top: 0,
+                right: 120,
+                bottom: 76,
+            },
+        ),
+        (
+            22,
+            Rect {
+                left: 150,
+                top: 0,
+                right: 350,
+                bottom: 126,
+            },
+        ),
+        (
+            33,
+            Rect {
+                left: 400,
+                top: 0,
+                right: 720,
+                bottom: 200,
+            },
+        ),
+    ]
+    .into_iter()
+    .map(|(hwnd, rect)| WindowInfo {
+        hwnd,
+        pid: 1,
+        title: format!("Fixture {hwnd}"),
+        program: "fixture.exe".into(),
+        screen: 0,
+        rect,
+        state: WindowState::Normal,
+        topmost: false,
+    })
+    .collect();
+    let mut app = App {
+        screens: vec![screen],
+        windows,
+        ..App::default()
+    };
+    app.apply_choices(
+        LanguageMode::English,
+        if dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        },
+    );
+    app.system_dark = dark;
+    app.view
+        .group
+        .update(toggle_group::Event::Toggle(ViewMode::Layout));
+    app.layout_viewport = Size::new(1040., 640.);
+    app.display_scale = 1.0;
+    app.previews.clear();
+    app
+}
+
+fn render_layout_canvas(app: &App, size: Size, scale: f32, name: &str) -> Vec<u8> {
+    use iced::advanced::renderer::{Headless, Style};
+    use iced_runtime::{user_interface::Cache, UserInterface};
+    let theme = app.palette().iced_theme();
+    let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.));
+    let mut ui = UserInterface::build(
+        iced::widget::canvas(app.layout_canvas())
+            .width(iced::Length::Fill)
+            .height(iced::Length::Fill),
+        size,
+        Cache::default(),
+        &mut renderer,
+    );
+    let mut messages = Vec::new();
+    let _ = ui.update(
+        &[iced::Event::Window(iced::window::Event::RedrawRequested(
+            iced::time::Instant::now(),
+        ))],
+        mouse::Cursor::Unavailable,
+        &mut renderer,
+        &mut clipboard::Null,
+        &mut messages,
+    );
+    ui.draw(
+        &mut renderer,
+        &theme,
+        &Style {
+            text_color: theme.palette().text,
+        },
+        mouse::Cursor::Unavailable,
+    );
+    let pixels = Size::new((size.width * scale) as u32, (size.height * scale) as u32);
+    let rgba = renderer.screenshot(pixels, scale, theme.palette().background);
+    save(name, pixels, &rgba);
+    rgba
+}
+
+#[test]
+fn list_placeholder_icons_are_centered_and_capped_for_rows_and_states() {
+    let icon32 = transparent_icon(32, 2, MAGENTA);
+    let icon16 = transparent_icon(16, 1, MAGENTA);
+    let size = Size::new(900., 420.);
+    let pixels = Size::new(900, 420);
+    for (mode, cap) in [
+        (ThumbnailMode::Large, 32u32),
+        (ThumbnailMode::Small, 24),
+        (ThumbnailMode::Compact, 32),
+    ] {
+        let (tx, ty, tw, th) = list_thumb_rect(mode);
+        let expected = (tx as f32 + tw as f32 / 2.0, ty as f32 + th as f32 / 2.0);
+        let region = (0, 60, 160, 200);
+        for state in ["waiting", "failed32", "failed16", "minimized"] {
+            let mut app = placeholder_list_app(false);
+            app.thumb = mode;
+            match state {
+                "waiting" => {}
+                "failed32" => {
+                    let frame = if mode == ThumbnailMode::Compact {
+                        icon_preview(Some(icon32.clone()))
+                    } else {
+                        failed_preview(Some(icon32.clone()))
+                    };
+                    app.previews.frames.insert(11, frame);
+                }
+                "failed16" => {
+                    let frame = if mode == ThumbnailMode::Compact {
+                        icon_preview(Some(icon16.clone()))
+                    } else {
+                        failed_preview(Some(icon16.clone()))
+                    };
+                    app.previews.frames.insert(11, frame);
+                }
+                "minimized" => {
+                    app.windows[0].state = WindowState::Minimized;
+                    app.previews
+                        .frames
+                        .insert(11, icon_preview(Some(icon32.clone())));
+                }
+                _ => unreachable!(),
+            }
+            let rgba = draw(
+                &app,
+                size,
+                1.,
+                &format!("list-placeholder-{mode:?}-{state}"),
+            );
+            if state == "waiting" {
+                let bounds = fallback_blue_bounds(&rgba, pixels, region)
+                    .unwrap_or_else(|| panic!("{mode:?} {state}: missing vector fallback"));
+                let (width, height) = bounds_size(bounds);
+                assert!(
+                    width <= cap && height <= cap && width + 8 >= cap,
+                    "{mode:?} {state}: fallback {width}x{height} for cap {cap}"
+                );
+                let (cx, cy) = bounds_center(bounds);
+                assert!(
+                    (cx - expected.0).abs() <= 1.5 && (cy - expected.1).abs() <= 1.5,
+                    "{mode:?} {state}: center ({cx}, {cy}) vs {expected:?}"
+                );
+            } else {
+                let bounds = magenta_bounds(&rgba, pixels, region)
+                    .unwrap_or_else(|| panic!("{mode:?} {state}: missing application icon"));
+                let (width, height) = bounds_size(bounds);
+                assert!(
+                    width <= cap && height <= cap,
+                    "{mode:?} {state}: icon {width}x{height} exceeds {cap}"
+                );
+                let visible = match state {
+                    "failed16" => 14,
+                    _ if cap == 24 => 21,
+                    _ => 28,
+                };
+                assert!(
+                    width + 1 >= visible && width <= visible + 1,
+                    "{mode:?} {state}: visible width {width}, expected about {visible}"
+                );
+                let (cx, cy) = bounds_center(bounds);
+                assert!(
+                    (cx - expected.0).abs() <= 1.5 && (cy - expected.1).abs() <= 1.5,
+                    "{mode:?} {state}: center ({cx}, {cy}) vs {expected:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn list_placeholder_themes_and_scale_keep_native_icon_size() {
+    let icon16 = transparent_icon(16, 1, MAGENTA);
+    let size = Size::new(900., 420.);
+    for dark in [false, true] {
+        for mode in [
+            ThumbnailMode::Large,
+            ThumbnailMode::Small,
+            ThumbnailMode::Compact,
+        ] {
+            let scale = if dark { 2.0 } else { 1.0 };
+            let mut app = placeholder_list_app(dark);
+            app.thumb = mode;
+            app.display_scale = scale;
+            app.windows[0].state = WindowState::Minimized;
+            app.previews
+                .frames
+                .insert(11, icon_preview(Some(icon16.clone())));
+            let rgba = draw(
+                &app,
+                size,
+                scale,
+                &format!("list-theme-{mode:?}-{dark}-{scale}"),
+            );
+            let pixels = Size::new((size.width * scale) as u32, (size.height * scale) as u32);
+            let (tx, ty, tw, th) = list_thumb_rect(mode);
+            let region = (
+                (tx as f32 * scale) as u32,
+                (ty as f32 * scale) as u32,
+                ((tx + tw) as f32 * scale) as u32,
+                ((ty + th) as f32 * scale) as u32,
+            );
+            let bounds = magenta_bounds(&rgba, pixels, region)
+                .unwrap_or_else(|| panic!("{mode:?} dark={dark} scale={scale}: missing icon"));
+            let (width, height) = bounds_size(bounds);
+            assert!(
+                width <= 15 && height <= 15,
+                "{mode:?} dark={dark} scale={scale}: 16px source upscaled to {width}x{height}"
+            );
+            let (cx, cy) = bounds_center(bounds);
+            let expected = (
+                (tx as f32 + tw as f32 / 2.0) * scale,
+                (ty as f32 + th as f32 / 2.0) * scale,
+            );
+            assert!(
+                (cx - expected.0).abs() <= 2.0 && (cy - expected.1).abs() <= 2.0,
+                "{mode:?} dark={dark} scale={scale}: center ({cx}, {cy}) vs {expected:?}"
+            );
+            let corner = pixel_at(&rgba, pixels, region.0 + 2, region.1 + 2);
+            let brightness = luma(corner) / 100;
+            if dark {
+                assert!(
+                    brightness < 150,
+                    "{mode:?}: dark placeholder used light surface {corner:?}"
+                );
+                let white = rgba
+                    .chunks_exact(4)
+                    .filter(|pixel| pixel[0] > 240 && pixel[1] > 240 && pixel[2] > 240)
+                    .count();
+                assert!(
+                    white * 100 / ((pixels.width * pixels.height) as usize) < 20,
+                    "{mode:?}: dark theme still paints a white page"
+                );
+            } else {
+                assert!(
+                    brightness > 150,
+                    "{mode:?}: light placeholder surface was dark {corner:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn list_placeholder_pins_stay_in_the_top_right_without_covering_icons() {
+    let icon = transparent_icon(32, 2, MAGENTA);
+    let size = Size::new(900., 420.);
+    let pixels = Size::new(900, 420);
+    for (mode, pin) in [
+        (ThumbnailMode::Large, 18u32),
+        (ThumbnailMode::Small, 16),
+        (ThumbnailMode::Compact, 10),
+    ] {
+        let mut app = placeholder_list_app(false);
+        app.thumb = mode;
+        app.windows[0].topmost = true;
+        let frame = if mode == ThumbnailMode::Compact {
+            icon_preview(Some(icon.clone()))
+        } else {
+            failed_preview(Some(icon.clone()))
+        };
+        app.previews.frames.insert(11, frame);
+        let rgba = draw(&app, size, 1., &format!("list-pin-placeholder-{mode:?}"));
+        let (tx, ty, tw, th) = list_thumb_rect(mode);
+        let region = (tx, ty, tx + tw, ty + th);
+        let red =
+            red_bounds(&rgba, pixels, region).unwrap_or_else(|| panic!("{mode:?}: missing pin"));
+        let (rw, rh) = bounds_size(red);
+        assert!(rw <= pin && rh <= pin, "{mode:?}: pin {rw}x{rh} > {pin}");
+        assert!(
+            red.0 >= tx + tw / 2 && red.1 <= ty + 8,
+            "{mode:?}: pin {red:?} is not top-right"
+        );
+        assert!(
+            red.2 < tx + tw && red.3 < ty + th,
+            "{mode:?}: pin {red:?} escaped the thumbnail"
+        );
+        let magenta = magenta_bounds(&rgba, pixels, region).unwrap();
+        if mode != ThumbnailMode::Compact {
+            let overlap = red.0 <= magenta.2
+                && red.2 >= magenta.0
+                && red.1 <= magenta.3
+                && red.3 >= magenta.1;
+            assert!(!overlap, "{mode:?}: pin {red:?} overlaps icon {magenta:?}");
+        }
+    }
+}
+
+#[test]
+fn layout_placeholder_icons_adapt_to_card_size_and_pins_stay_clear() {
+    let icon = transparent_icon(32, 2, MAGENTA);
+    let size = Size::new(1040., 640.);
+    let pixels = Size::new(1040, 640);
+    for dark in [false, true] {
+        let mut app = layout_placeholder_app(dark);
+        for hwnd in [11, 22, 33] {
+            app.previews
+                .frames
+                .insert(hwnd, failed_preview(Some(icon.clone())));
+        }
+        let rgba = render_layout_canvas(&app, size, 1.0, &format!("layout-placeholder-{dark}"));
+        let geometry = app.layout_geo().0;
+        for win in &app.windows {
+            let card = crate::layout::layout_card_rect(win, &geometry);
+            let region = (
+                card.left as u32,
+                card.top as u32,
+                card.right as u32,
+                card.bottom as u32,
+            );
+            let bounds = magenta_bounds(&rgba, pixels, region)
+                .unwrap_or_else(|| panic!("dark={dark} hwnd={}: missing icon", win.hwnd));
+            let (width, height) = bounds_size(bounds);
+            let (cx, cy) = bounds_center(bounds);
+            match win.hwnd {
+                11 => {
+                    assert!(
+                        (18..=24).contains(&width) && (18..=24).contains(&height),
+                        "dark={dark} small: {width}x{height}"
+                    );
+                    assert!(
+                        (cx - (card.left as f32 + card.width() as f32 / 2.0)).abs() <= 1.5
+                            && (cy - (card.top as f32 + card.height() as f32 / 2.0)).abs() <= 1.5,
+                        "dark={dark} small: center ({cx}, {cy}) card {card:?}"
+                    );
+                }
+                22 => {
+                    assert!(
+                        (15..=20).contains(&width) && (15..=20).contains(&height),
+                        "dark={dark} medium: {width}x{height}"
+                    );
+                    assert!(
+                        (card.left as u32 + 6..=card.left as u32 + 8).contains(&bounds.0)
+                            && (card.top as u32 + 4..=card.top as u32 + 6).contains(&bounds.1),
+                        "dark={dark} medium: icon {bounds:?} card {card:?}"
+                    );
+                    assert!(
+                        cy < card.top as f32 + 30.0,
+                        "dark={dark} medium: icon left the titlebar"
+                    );
+                }
+                33 => {
+                    assert!(
+                        (18..=24).contains(&width) && (18..=24).contains(&height),
+                        "dark={dark} large: {width}x{height}"
+                    );
+                    assert!(
+                        (card.left as u32 + 7..=card.left as u32 + 9).contains(&bounds.0)
+                            && (card.top as u32 + 4..=card.top as u32 + 7).contains(&bounds.1),
+                        "dark={dark} large: icon {bounds:?} card {card:?}"
+                    );
+                    assert!(
+                        cy < card.top as f32 + 32.0,
+                        "dark={dark} large: icon left the titlebar"
+                    );
+                }
+                _ => unreachable!(),
+            }
+        }
+        let small = crate::layout::layout_card_rect(&app.windows[0], &geometry);
+        let corner = pixel_at(&rgba, pixels, small.left as u32 + 8, small.top as u32 + 60);
+        let brightness = luma(corner) / 100;
+        if dark {
+            assert!(brightness < 150, "dark placeholder corner {corner:?}");
+        } else {
+            assert!(brightness > 150, "light placeholder corner {corner:?}");
+        }
+    }
+
+    let mut app = layout_placeholder_app(false);
+    let rgba = render_layout_canvas(&app, size, 1.0, "layout-placeholder-fallback");
+    let geometry = app.layout_geo().0;
+    for win in &app.windows {
+        let card = crate::layout::layout_card_rect(win, &geometry);
+        let region = (
+            card.left as u32,
+            card.top as u32,
+            card.right as u32,
+            card.bottom as u32,
+        );
+        let bounds = fallback_blue_bounds(&rgba, pixels, region)
+            .unwrap_or_else(|| panic!("hwnd={}: missing vector fallback", win.hwnd));
+        let (width, height) = bounds_size(bounds);
+        let (cx, cy) = bounds_center(bounds);
+        match win.hwnd {
+            11 => {
+                assert!(
+                    (16..=24).contains(&width) && (16..=24).contains(&height),
+                    "small fallback {width}x{height}"
+                );
+                assert!(
+                    (cx - (card.left as f32 + card.width() as f32 / 2.0)).abs() <= 1.5
+                        && (cy - (card.top as f32 + card.height() as f32 / 2.0)).abs() <= 1.5,
+                    "small fallback center ({cx}, {cy}) card {card:?}"
+                );
+            }
+            22 | 33 => {
+                let (expected_x, edge) = if win.hwnd == 22 {
+                    (card.left as f32 + 6.0, 20u32)
+                } else {
+                    (card.left as f32 + 7.0, 24u32)
+                };
+                assert!(
+                    width <= edge && height <= edge,
+                    "fallback {win:?}: {width}x{height} > {edge}"
+                );
+                assert!(
+                    (bounds.0 as f32 - expected_x).abs() <= 1.5
+                        && (bounds.1 as f32 - (card.top as f32 + 4.0)).abs() <= 1.5,
+                    "fallback {win:?}: {bounds:?} card {card:?}"
+                );
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    app.previews
+        .frames
+        .insert(22, failed_preview(Some(icon.clone())));
+    app.previews
+        .frames
+        .insert(33, failed_preview(Some(icon.clone())));
+    app.windows[1].topmost = true;
+    app.windows[2].topmost = true;
+    let rgba = render_layout_canvas(&app, size, 1.0, "layout-placeholder-pinned");
+    for (index, pin) in [(1usize, 20u32), (2usize, 24u32)] {
+        let card = crate::layout::layout_card_rect(&app.windows[index], &geometry);
+        let region = (
+            card.left as u32,
+            card.top as u32,
+            card.right as u32,
+            card.bottom as u32,
+        );
+        let red = red_bounds(&rgba, pixels, region)
+            .unwrap_or_else(|| panic!("card {index}: missing pin"));
+        let (rw, rh) = bounds_size(red);
+        assert!(
+            rw <= pin && rh <= pin,
+            "card {index}: pin {rw}x{rh} > {pin}"
+        );
+        assert!(
+            red.0 >= card.left as u32 + card.width() as u32 / 2
+                && red.2 < card.right as u32
+                && red.3 < card.bottom as u32,
+            "card {index}: pin {red:?} not top-right within {card:?}"
+        );
+        let magenta = magenta_bounds(&rgba, pixels, region).unwrap();
+        let overlap =
+            red.0 <= magenta.2 && red.2 >= magenta.0 && red.1 <= magenta.3 && red.3 >= magenta.1;
+        assert!(
+            !overlap,
+            "card {index}: pin {red:?} overlaps icon {magenta:?}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "renders synthetic placeholder icon fixtures with tiny-skia"]
+fn render_placeholder_icon_fixtures() {
+    let icon32 = fixture_icon(32);
+    let icon16 = fixture_icon(16);
+    let regular = Size::new(980., 560.);
+    let narrow = Size::new(480., 360.);
+    for (theme_name, dark) in [("light", false), ("dark", true)] {
+        for (mode_name, mode) in [
+            ("large", ThumbnailMode::Large),
+            ("small", ThumbnailMode::Small),
+            ("compact", ThumbnailMode::Compact),
+        ] {
+            let mut waiting = placeholder_list_app(dark);
+            waiting.thumb = mode;
+            let waiting_rgba = draw(
+                &waiting,
+                regular,
+                1.,
+                &format!("placeholder-list-{mode_name}-{theme_name}-waiting"),
+            );
+            let mut failed = placeholder_list_app(dark);
+            failed.thumb = mode;
+            let frame = if mode == ThumbnailMode::Compact {
+                icon_preview(Some(icon32.clone()))
+            } else {
+                failed_preview(Some(icon32.clone()))
+            };
+            failed.previews.frames.insert(11, frame);
+            let failed_rgba = draw(
+                &failed,
+                regular,
+                1.,
+                &format!("placeholder-list-{mode_name}-{theme_name}-failed"),
+            );
+            assert_ne!(waiting_rgba, failed_rgba);
+            let mut minimized = placeholder_list_app(dark);
+            minimized.thumb = mode;
+            minimized.windows[0].state = WindowState::Minimized;
+            minimized
+                .previews
+                .frames
+                .insert(11, icon_preview(Some(icon32.clone())));
+            draw(
+                &minimized,
+                regular,
+                1.,
+                &format!("placeholder-list-{mode_name}-{theme_name}-minimized"),
+            );
+            let mut pinned = placeholder_list_app(dark);
+            pinned.thumb = mode;
+            pinned.windows[0].topmost = true;
+            let frame = if mode == ThumbnailMode::Compact {
+                icon_preview(Some(icon32.clone()))
+            } else {
+                failed_preview(Some(icon32.clone()))
+            };
+            pinned.previews.frames.insert(11, frame);
+            draw(
+                &pinned,
+                regular,
+                1.,
+                &format!("placeholder-list-{mode_name}-{theme_name}-pinned"),
+            );
+        }
+        for (scale_name, scale) in [("100", 1.0), ("125", 1.25), ("150", 1.5), ("200", 2.0)] {
+            let mut app = placeholder_list_app(dark);
+            app.display_scale = scale;
+            app.previews
+                .frames
+                .insert(11, failed_preview(Some(icon16.clone())));
+            draw(
+                &app,
+                regular,
+                scale,
+                &format!("placeholder-list-{theme_name}-scale-{scale_name}"),
+            );
+        }
+    }
+    for (lang_name, mode) in [
+        ("zhcn", LanguageMode::SimplifiedChinese),
+        ("zhtw", LanguageMode::TraditionalChinese),
+        ("en", LanguageMode::English),
+    ] {
+        for (theme_name, dark) in [("light", false), ("dark", true)] {
+            let mut app = placeholder_list_app(dark);
+            app.apply_choices(
+                mode,
+                if dark {
+                    ThemeMode::Dark
+                } else {
+                    ThemeMode::Light
+                },
+            );
+            app.system_dark = dark;
+            app.windows[0].title = "Quarterly report — 合成占位夹具".into();
+            app.previews
+                .frames
+                .insert(11, failed_preview(Some(icon32.clone())));
+            draw(
+                &app,
+                narrow,
+                1.,
+                &format!("placeholder-narrow-list-{lang_name}-{theme_name}"),
+            );
+        }
+    }
+    for (theme_name, dark) in [("light", false), ("dark", true)] {
+        let waiting = layout_placeholder_app(dark);
+        let waiting_rgba = render_layout_canvas(
+            &waiting,
+            Size::new(1040., 640.),
+            1.,
+            &format!("placeholder-layout-{theme_name}-waiting"),
+        );
+        let mut failed = layout_placeholder_app(dark);
+        for hwnd in [11, 22, 33] {
+            failed
+                .previews
+                .frames
+                .insert(hwnd, failed_preview(Some(icon32.clone())));
+        }
+        let failed_rgba = render_layout_canvas(
+            &failed,
+            Size::new(1040., 640.),
+            1.,
+            &format!("placeholder-layout-{theme_name}-failed"),
+        );
+        assert_ne!(waiting_rgba, failed_rgba);
+        failed.windows[1].topmost = true;
+        failed.windows[2].topmost = true;
+        render_layout_canvas(
+            &failed,
+            Size::new(1040., 640.),
+            1.,
+            &format!("placeholder-layout-{theme_name}-pinned"),
+        );
+        let mut scaled = layout_placeholder_app(dark);
+        scaled.display_scale = 1.5;
+        for hwnd in [11, 22, 33] {
+            scaled
+                .previews
+                .frames
+                .insert(hwnd, failed_preview(Some(icon32.clone())));
+        }
+        render_layout_canvas(
+            &scaled,
+            Size::new(1040., 640.),
+            1.5,
+            &format!("placeholder-layout-{theme_name}-scale-150"),
+        );
+    }
+    for (lang_name, mode) in [
+        ("zhcn", LanguageMode::SimplifiedChinese),
+        ("zhtw", LanguageMode::TraditionalChinese),
+        ("en", LanguageMode::English),
+    ] {
+        let mut app = layout_placeholder_app(false);
+        app.apply_choices(mode, ThemeMode::Light);
+        app.system_dark = false;
+        app.windows[0].title = "Quarterly report — 合成占位夹具".into();
+        app.windows[1].title = "Design review — 合成占位夹具".into();
+        app.windows[2].title = "Fixture 33".into();
+        for hwnd in [11, 22, 33] {
+            app.previews
+                .frames
+                .insert(hwnd, failed_preview(Some(icon32.clone())));
+        }
+        app.layout_viewport = Size::new(230., 250.);
+        draw(
+            &app,
+            narrow,
+            1.,
+            &format!("placeholder-narrow-layout-{lang_name}"),
+        );
     }
 }
 
@@ -542,6 +1389,7 @@ fn partial_redraw_preserves_untouched_pixels() {
                     list: handle.clone(),
                     layout: handle,
                     captured: true,
+                    icon: None,
                 },
             );
         }
@@ -882,6 +1730,7 @@ fn privacy_and_pin_change_the_rendered_thumbnail_in_both_views() {
             list: handle.clone(),
             layout: handle,
             captured: true,
+            icon: None,
         };
         app.previews.frames.insert(11, sample.clone());
         let normal = draw(&app, size, 1., &format!("{mode:?}-normal"));

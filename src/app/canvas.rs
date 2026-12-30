@@ -1,4 +1,7 @@
-use super::preview::{fitted_size, pushpin, Preview, Source, PUSHPIN_EDGE};
+use super::preview::{
+    draw_window_placeholder, fitted_size, layout_icon_placement, layout_pin_edge, pushpin, Picture,
+    Preview, Source,
+};
 use super::{App, Drag, Message};
 use crate::layout::strip::Strip;
 use crate::layout::{
@@ -476,36 +479,76 @@ impl canvas::Program<Message> for LayoutCanvas {
                 let top_left = Point::new(card.left as f32, card.top as f32);
                 let size = Size::new(card.width() as f32, card.height() as f32);
                 frame.fill_rectangle(top_left, size, fill);
-                let handle = self
-                    .source
-                    .image(self.previews.get(&win.hwnd), super::ViewMode::Layout);
                 let available =
                     Size::new((size.width - 2.0).max(0.0), (size.height - 2.0).max(0.0));
-                let fitted = fitted_size(handle, available);
-                let preview_size = Size::new(
-                    (fitted.width - 1.0).max(0.0),
-                    (fitted.height - 1.0).max(0.0),
-                );
-                if available.width >= 1.0
-                    && available.height >= 1.0
-                    && preview_size.width >= 1.0
-                    && preview_size.height >= 1.0
+                match self
+                    .source
+                    .picture(self.previews.get(&win.hwnd), super::ViewMode::Layout)
                 {
-                    let origin = Point::new(
-                        top_left.x + (size.width - fitted.width) / 2.0 + 0.5,
-                        top_left.y + (size.height - fitted.height) / 2.0 + 0.5,
-                    );
-                    let preview = Rectangle::new(origin, preview_size);
-                    frame.draw_image(preview, canvas::Image::new(handle).opacity(alpha));
-                    if win.topmost {
-                        let edge = PUSHPIN_EDGE.min(preview.width).min(preview.height);
-                        frame.draw_svg(
-                            Rectangle::new(
-                                Point::new(preview.x + preview.width - edge, preview.y),
-                                Size::new(edge, edge),
-                            ),
-                            &pushpin(),
+                    Picture::Image(handle) => {
+                        let fitted = fitted_size(handle, available);
+                        let preview_size = Size::new(
+                            (fitted.width - 1.0).max(0.0),
+                            (fitted.height - 1.0).max(0.0),
                         );
+                        if available.width >= 1.0
+                            && available.height >= 1.0
+                            && preview_size.width >= 1.0
+                            && preview_size.height >= 1.0
+                        {
+                            let origin = Point::new(
+                                top_left.x + (size.width - fitted.width) / 2.0 + 0.5,
+                                top_left.y + (size.height - fitted.height) / 2.0 + 0.5,
+                            );
+                            let preview = Rectangle::new(origin, preview_size);
+                            frame.draw_image(preview, canvas::Image::new(handle).opacity(alpha));
+                            if win.topmost {
+                                let edge = layout_pin_edge(size)
+                                    .min(preview.width * 0.5)
+                                    .min(preview.height * 0.5)
+                                    .max(1.0);
+                                frame.draw_svg(
+                                    Rectangle::new(
+                                        Point::new(preview.x + preview.width - edge, preview.y),
+                                        Size::new(edge, edge),
+                                    ),
+                                    &pushpin(),
+                                );
+                            }
+                        }
+                    }
+                    Picture::Placeholder { icon } => {
+                        if available.width >= 1.0 && available.height >= 1.0 {
+                            let placeholder = Rectangle::new(
+                                Point::new(top_left.x + 1.0, top_left.y + 1.0),
+                                available,
+                            );
+                            draw_window_placeholder(
+                                &mut *frame,
+                                placeholder,
+                                self.palette,
+                                icon,
+                                layout_icon_placement(size),
+                                self.scale,
+                                alpha,
+                            );
+                            if win.topmost {
+                                let edge = layout_pin_edge(size)
+                                    .min(placeholder.width * 0.5)
+                                    .min(placeholder.height * 0.5)
+                                    .max(1.0);
+                                frame.draw_svg(
+                                    Rectangle::new(
+                                        Point::new(
+                                            placeholder.x + placeholder.width - edge - 1.0,
+                                            placeholder.y + 1.0,
+                                        ),
+                                        Size::new(edge, edge),
+                                    ),
+                                    &pushpin(),
+                                );
+                            }
+                        }
                     }
                 }
                 if alpha < 1.0 {
