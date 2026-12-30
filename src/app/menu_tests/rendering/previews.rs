@@ -144,6 +144,16 @@ fn desktop_glass_and_compact_use_only_the_requested_source() {
         let work = app.capture_previews();
         finish(&mut app, work);
         counts.push((name, PRINTS.get()));
+        if name == "hidden" {
+            for hwnd in handles {
+                let frame = &app.previews.frames[&hwnd];
+                assert!(!frame.captured);
+                assert!(matches!(
+                    Source::Hidden.picture(Some(frame), ViewMode::List),
+                    Picture::Placeholder { icon: Some(_) }
+                ));
+            }
+        }
         if name == "compact" {
             let mut icons = Vec::new();
             for hwnd in handles {
@@ -282,8 +292,10 @@ fn desktop_glass_cancels_queued_work_and_respects_capture_protection() {
     assert_eq!(PRINTS.get(), 1);
     assert!(!app.previews.frames[&first].captured);
     assert_eq!(
-        Source::Glass.picture(None, ViewMode::List),
-        Picture::Image(&app.previews.frames[&first].list)
+        Source::Glass.picture(Some(&app.previews.frames[&first]), ViewMode::List),
+        Picture::Placeholder {
+            icon: app.previews.frames[&first].icon.as_ref()
+        }
     );
     destroy_fixture(first);
     destroy_fixture(second);
@@ -377,6 +389,8 @@ fn privacy_and_icon_choices_have_three_translations() {
         "privacy_glass",
         "privacy_hidden",
         "privacy_hint",
+        "preview_hidden",
+        "preview_unavailable",
         "privacy_saved",
         "privacy_error",
         "thumb_large",

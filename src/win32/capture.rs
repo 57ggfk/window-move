@@ -155,12 +155,13 @@ impl Surface {
             let scaled = u64::from(n) * u64::from(limit) + u64::from(edge / 2);
             (scaled / u64::from(edge)).max(1) as u32
         };
-        let grid = 16.min(edge.div_ceil(8));
+        // Keep at least 32 source pixels per long-edge cell on small windows.
+        let grid = (edge / 32).clamp(1, 20);
         let mut cells = imageops::thumbnail(&*source, fit(width, grid), fit(height, grid));
         for pixel in cells.pixels_mut() {
             pixel[3] = 255;
         }
-        let blurred = imageops::blur(&cells, 1.45);
+        let blurred = imageops::blur(&cells, 1.20);
         let (w, h) = (fit(width, 256), fit(height, 256));
         let mut glass = imageops::resize(&blurred, w, h, imageops::FilterType::Triangle);
         // The themed card supplies the light or dark tint. Keep a subtle
@@ -186,7 +187,7 @@ impl Drop for Surface {
     }
 }
 
-fn may_capture(win: &WindowInfo, rules: &[IgnoreRule]) -> bool {
+pub(crate) fn may_capture(win: &WindowInfo, rules: &[IgnoreRule]) -> bool {
     use windows::Win32::{Foundation, UI::WindowsAndMessaging::GetWindowDisplayAffinity};
     if !is_managed(win, rules) {
         return false;
@@ -381,6 +382,9 @@ pub fn window_icon(hwnd: HWND, size: i32) -> Option<IconImage> {
         pixels
     }
 }
+
+#[cfg(test)]
+mod glass_tests;
 
 #[cfg(test)]
 mod tests {

@@ -6,7 +6,6 @@ use crate::model::{Rect, WindowInfo, WindowState, LIST_PREVIEW_WIDTH};
 use crate::win32;
 use iced::widget::image;
 use iced::Task;
-use placeholder::private_preview;
 pub(super) use placeholder::pushpin;
 pub(super) use placeholder::{
     draw_window_placeholder, fallback_icon, IconPlacement, PlaceholderCanvas,
@@ -149,27 +148,28 @@ impl Source {
 
     pub(super) fn picture<'a>(self, preview: Option<&'a Preview>, view: ViewMode) -> Picture<'a> {
         let frame = preview.filter(|frame| frame.source == self);
-        match self {
-            Self::Normal => match frame {
-                Some(frame) if frame.captured => Picture::Image(match view {
+        match frame {
+            Some(frame) if frame.captured && matches!(self, Self::Normal | Self::Glass) => {
+                Picture::Image(match view {
                     ViewMode::List => &frame.list,
                     ViewMode::Layout => &frame.layout,
-                }),
-                Some(frame) => Picture::Placeholder {
-                    icon: frame.icon.as_ref(),
-                },
-                None => Picture::Placeholder { icon: None },
-            },
-            Self::Icon => Picture::Placeholder {
+                })
+            }
+            _ => Picture::Placeholder {
                 icon: frame.and_then(|frame| frame.icon.as_ref()),
             },
-            Self::Glass | Self::Hidden => Picture::Image(match frame {
-                Some(frame) => match view {
-                    ViewMode::List => &frame.list,
-                    ViewMode::Layout => &frame.layout,
-                },
-                None => private_preview(),
-            }),
+        }
+    }
+
+    pub(super) fn status(self, preview: Option<&Preview>) -> Option<&'static str> {
+        match self {
+            Self::Hidden => Some("preview_hidden"),
+            Self::Normal | Self::Glass
+                if preview.is_some_and(|p| p.source == self && !p.captured) =>
+            {
+                Some("preview_unavailable")
+            }
+            _ => None,
         }
     }
 
@@ -196,7 +196,7 @@ enum PreviewSource {
 
 impl PreviewSource {
     fn new(win: &WindowInfo, source: Source) -> Self {
-        if source == Source::Icon {
+        if matches!(source, Source::Icon | Source::Hidden) {
             return Self::Icon(win.pid);
         }
         Self::Frame {
@@ -267,12 +267,7 @@ impl Preview {
         active: impl Fn() -> bool,
     ) -> Self {
         let mode = match source {
-            Source::Icon => {
-                let icon = win32::window_icon(win.hwnd, width)
-                    .map(|icon| image::Handle::from_rgba(icon.width, icon.height, icon.pixels));
-                return Self::icon(source, icon);
-            }
-            Source::Hidden => return Self::shared(source, private_preview().clone(), false),
+            Source::Icon | Source::Hidden => return Self::icon_only(win, source, icon_width),
             Source::Glass => PrivacyMode::Glass,
             Source::Normal => PrivacyMode::Normal,
         };
@@ -288,12 +283,11 @@ impl Preview {
             let handle = image::Handle::from_rgba(width, height, pixels);
             return Self::shared(source, handle, true);
         }
-        if source == Source::Glass || !active() {
-            return Self::shared(source, private_preview().clone(), false);
+        if active() && win32::is_managed(win, rules) {
+            Self::icon_only(win, source, icon_width)
+        } else {
+            Self::icon(source, None)
         }
-        let icon = win32::window_icon(win.hwnd, icon_width)
-            .map(|icon| image::Handle::from_rgba(icon.width, icon.height, icon.pixels));
-        Self::icon(source, icon)
     }
 
     fn icon_only(win: &WindowInfo, source: Source, width: i32) -> Self {
@@ -405,7 +399,7 @@ impl App {
         let edge = match source {
             Source::Icon if self.view.mode() == ViewMode::Layout => 22.0,
             Source::Icon => list_icon_placement(self.thumb).edge(),
-            Source::Normal => match self.view.mode() {
+            Source::Normal | Source::Glass | Source::Hidden => match self.view.mode() {
                 ViewMode::List => list_icon_placement(self.thumb).edge(),
                 ViewMode::Layout => geometry.map_or(24.0, |geometry| {
                     let card = crate::layout::layout_card_rect(win, geometry);
@@ -414,7 +408,6 @@ impl App {
                     layout_icon_placement(size).edge()
                 }),
             },
-            Source::Glass | Source::Hidden => 0.0,
         };
         (edge * self.display_scale).round().clamp(16.0, 128.0) as i32
     }
@@ -447,7 +440,7 @@ impl App {
         if self.view.mode() == ViewMode::Layout && self.layout_viewport.width <= 0.0 {
             return Task::none();
         }
-        let geometry = (default_source == Source::Normal && self.view.mode() == ViewMode::Layout)
+        let geometry = (default_source != Source::Icon && self.view.mode() == ViewMode::Layout)
             .then(|| self.layout_geo().0);
         self.previews.generation += 1;
         let generation = self.previews.generation;
@@ -462,11 +455,18 @@ impl App {
                 continue;
             }
             let source = default_source.for_window(win);
-            if source == Source::Hidden {
-                self.previews.remove(hwnd);
-                continue;
-            }
             let window = PreviewSource::new(win, source);
+            // Revoke before cache hits as well as before a replacement is queued.
+            if (source == Source::Glass || target.is_some())
+                && self
+                    .previews
+                    .frames
+                    .get(&hwnd)
+                    .is_some_and(|frame| frame.captured)
+                && !win32::may_capture(win, &self.ignore_rules)
+            {
+                self.previews.remove(hwnd);
+            }
             let rect = win.rect;
             let scale = geometry
                 .as_ref()
@@ -478,21 +478,23 @@ impl App {
                 Source::Normal => preview_width(rect, scale),
                 Source::Glass | Source::Hidden => 0,
             };
-            let failed_normal = source == Source::Normal
+            let failed = matches!(source, Source::Normal | Source::Glass)
                 && self
                     .previews
                     .frames
                     .get(&hwnd)
-                    .is_some_and(|frame| frame.source == Source::Normal && !frame.captured);
-            let kind = if icons_only {
+                    .is_some_and(|frame| frame.source == source && !frame.captured);
+            let kind = if source == Source::Hidden {
+                RequestKind::IconOnly
+            } else if icons_only {
                 if source == Source::Icon {
                     RequestKind::Frame
-                } else if failed_normal {
+                } else if failed {
                     RequestKind::IconOnly
                 } else {
                     continue;
                 }
-            } else if failed_normal && target.is_none() {
+            } else if failed && target.is_none() {
                 RequestKind::IconOnly
             } else {
                 RequestKind::Frame
@@ -517,7 +519,8 @@ impl App {
                                         .is_some_and(|frame| frame.captured))
                         }
                     };
-                    request.window == window
+                    request.source == source
+                        && request.window == window
                         && request.kind == kind
                         && width_covered
                         && icon_covered
@@ -526,12 +529,11 @@ impl App {
                     continue;
                 }
             }
-            if source == Source::Glass
-                || self
-                    .previews
-                    .requests
-                    .get(&hwnd)
-                    .is_some_and(|r| r.window != window)
+            if self
+                .previews
+                .requests
+                .get(&hwnd)
+                .is_some_and(|r| r.source != source || r.window != window)
             {
                 self.previews.remove(hwnd);
             }
@@ -543,7 +545,9 @@ impl App {
                 width,
                 icon_width,
                 kind,
-                upgrade: target.is_none() && self.previews.frames.contains_key(&hwnd),
+                upgrade: source == Source::Normal
+                    && target.is_none()
+                    && self.previews.frames.contains_key(&hwnd),
             };
             // Clearing or replacing the request cancels even jobs that have
             // not started on the worker pool yet.
@@ -555,7 +559,7 @@ impl App {
                 Task::future(async move {
                     let active = || {
                         ticket.strong_count() > 0
-                            && if source == Source::Icon {
+                            && if source == Source::Icon || kind == RequestKind::IconOnly {
                                 win32::is_managed(&win, &rules)
                             } else {
                                 win32::is_current(win.target())
@@ -658,7 +662,7 @@ fn privacy_mode_clears_cache_and_rejects_late_previews() {
     );
     let _ = app.capture_previews();
     assert!(app.previews.frames.is_empty());
-    assert!(app.previews.requests.is_empty());
+    assert_eq!(app.previews.requests[&7].kind, RequestKind::IconOnly);
     assert_eq!(app.previews.source, Source::Hidden);
     app.previews.accept(
         7,
@@ -1102,10 +1106,28 @@ fn picture_selection_separates_waiting_failure_icons_and_private_frames() {
     assert_eq!(Source::Icon.icon(Some(&icon_frame)), Some(&icon));
     assert_eq!(Source::Icon.icon(Some(&captured)), None);
     assert_eq!(Source::Normal.icon(Some(&icon_frame)), None);
-    let glass = Source::Glass.picture(Some(&captured), ViewMode::List);
-    assert!(matches!(glass, Picture::Image(_)));
-    assert_ne!(glass, Picture::Image(&captured.list));
-    let hidden = Source::Hidden.picture(Some(&captured), ViewMode::Layout);
-    assert!(matches!(hidden, Picture::Image(_)));
-    assert_ne!(hidden, Picture::Image(&captured.layout));
+    for source in [Source::Glass, Source::Hidden] {
+        for view in [ViewMode::List, ViewMode::Layout] {
+            assert_eq!(
+                source.picture(Some(&captured), view),
+                Picture::Placeholder { icon: None }
+            );
+            let fallback = Preview {
+                source,
+                ..failed.clone()
+            };
+            assert_eq!(
+                source.picture(Some(&fallback), view),
+                Picture::Placeholder { icon: Some(&icon) }
+            );
+            let frame = Preview {
+                source,
+                ..captured.clone()
+            };
+            assert_eq!(
+                matches!(source.picture(Some(&frame), view), Picture::Image(_)),
+                source == Source::Glass
+            );
+        }
+    }
 }

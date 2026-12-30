@@ -103,23 +103,27 @@ impl App {
             ThumbnailMode::Compact => (32, 32),
         };
         let bounds = Size::new(thumb_size.0 as f32, thumb_size.1 as f32);
-        let picture = self
-            .preview_source()
-            .for_window(win)
-            .picture(self.previews.frames.get(&hwnd), super::ViewMode::List);
+        let source = self.preview_source().for_window(win);
+        let frame = self.previews.frames.get(&hwnd);
+        let picture = source.picture(frame, super::ViewMode::List);
         let (content, fitted): (Element<'a, Message>, Size) = match picture {
             Picture::Image(handle) => {
                 let fitted = fitted_size(handle, bounds);
+                let tint = self.palette().screen_bg;
+                let image = image(handle)
+                    .width(fitted.width)
+                    .height(fitted.height)
+                    .content_fit(iced::ContentFit::Contain);
                 (
-                    container(
-                        image(handle)
-                            .width(fitted.width)
-                            .height(fitted.height)
-                            .content_fit(iced::ContentFit::Contain),
-                    )
-                    .center_x(bounds.width)
-                    .center_y(bounds.height)
-                    .into(),
+                    container(image)
+                        .style(move |_| container::Style {
+                            background: (source == super::preview::Source::Glass)
+                                .then_some(tint.into()),
+                            ..Default::default()
+                        })
+                        .center_x(bounds.width)
+                        .center_y(bounds.height)
+                        .into(),
                     fitted,
                 )
             }
@@ -160,7 +164,11 @@ impl App {
             );
         }
         // Wrap between fields so narrow rows keep a Chinese state together.
-        let metadata = self.window_meta(win);
+        let mut metadata = self.window_meta(win);
+        if let Some(key) = source.status(frame) {
+            metadata.push_str(" · ");
+            metadata.push_str(self.tr(key));
+        }
         let fields = metadata.split_inclusive(" · ").map(|field| {
             text(field.to_owned())
                 .size(11)
