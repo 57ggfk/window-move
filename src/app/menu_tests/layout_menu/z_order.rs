@@ -70,7 +70,7 @@ fn desktop_layout_z_order_watcher_and_release_follow_the_live_chain() {
     let original = app.windows.clone();
     let mut watch = WatchDesktop::new(&app).run();
     let first = next_watch_event(&mut watch);
-    assert!(matches!(first, Message::DesktopScreensChanged(_)));
+    assert!(matches!(first, Message::DesktopBaseline(_)));
     let _ = app.update(first);
 
     let point = pointer(
@@ -130,6 +130,29 @@ fn desktop_layout_z_order_watcher_and_release_follow_the_live_chain() {
     // Replay a late signal after the chain has moved on.
     let _ = app.update(change);
     assert_stack(&app, handles, [0, 1, 2]);
+    for hwnd in handles {
+        destroy_fixture(hwnd);
+    }
+}
+
+#[test]
+#[ignore = "requires a private Windows desktop with disposable fixtures"]
+fn desktop_layout_z_order_catches_members_arriving_before_the_first_poll() {
+    let (mut app, handles) = desktop_list::<3>();
+    let [a, b, c] = handles;
+    app.view
+        .group
+        .update(toggle_group::Event::Toggle(ViewMode::Layout));
+    app.layout_viewport = SIZE;
+    // The UI's enumeration happened before the third fixture was visible.
+    app.windows.retain(|win| win.hwnd != c);
+    app.sync_z_order();
+    position(a, HWND_BOTTOM);
+    position(b, HWND_BOTTOM);
+    let mut watcher = WatchDesktop::new(&app).run();
+    let _ = app.update(next_watch_event(&mut watcher));
+    drop(watcher);
+    assert_stack(&app, handles, [2, 0, 1]);
     for hwnd in handles {
         destroy_fixture(hwnd);
     }

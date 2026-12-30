@@ -187,6 +187,7 @@ enum Message {
     CancelBatch,
     ToggleManagerTopmost,
     WindowId(Option<iced::window::Id>),
+    DesktopBaseline(tracking::DesktopSnapshot),
     DesktopScreensChanged(Vec<crate::model::Screen>),
     DesktopWindowListChanged,
     DesktopChanged {

@@ -327,7 +327,7 @@ fn desktop_hidden_immediate_rehide_delayed_show_and_tray_restore() {
     let mut watcher = WatchDesktop::new(&app).run();
     assert!(matches!(
         next_watch_event(&mut watcher),
-        Message::DesktopScreensChanged(_)
+        Message::DesktopBaseline(_)
     ));
     unsafe { ShowWindow(first, 4) };
     let observed = next_watch_event(&mut watcher);

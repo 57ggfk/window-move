@@ -9,8 +9,8 @@ use std::sync::Arc;
 const DESKTOP_QUEUE: usize = 16;
 type Observation = (WindowTarget, Option<WindowPlacement>);
 
-#[derive(Default)]
-struct DesktopSnapshot {
+#[derive(Clone, Debug, Default)]
+pub(super) struct DesktopSnapshot {
     screens: Vec<Screen>,
     placements: HashMap<WindowTarget, Option<WindowPlacement>>,
     order: Option<Vec<WindowTarget>>,
@@ -104,9 +104,7 @@ impl WatchDesktop {
                 // which clears the status line, even if enumeration failed or was stable.
                 let hidden_changed = win32::tray::hidden_changed();
                 if let Ok(screens) = win32::enumerate_screens() {
-                    if recheck.swap(false, Ordering::Relaxed) {
-                        snapshot.order = None;
-                    }
+                    let reconcile = recheck.swap(false, Ordering::Relaxed);
                     let windows = win32::enumerate_windows_excluding(0, &screens, &rules);
                     let order = win32::window_z_order(&windows);
                     let placements = windows
@@ -115,12 +113,13 @@ impl WatchDesktop {
                         .collect();
                     // Back pressure belongs on this watcher thread. A temporarily
                     // full channel must not permanently stop desktop updates.
-                    let message = match snapshot.observe(screens.clone(), placements, order) {
-                        DesktopChange::None => None,
-                        DesktopChange::ScreensChanged => {
-                            Some(Message::DesktopScreensChanged(screens))
-                        }
+                    let message = match snapshot.observe(screens, placements, order) {
                         DesktopChange::WindowListChanged => Some(Message::DesktopWindowListChanged),
+                        DesktopChange::ScreensChanged => {
+                            Some(Message::DesktopBaseline(snapshot.clone()))
+                        }
+                        _ if reconcile => Some(Message::DesktopBaseline(snapshot.clone())),
+                        DesktopChange::None => None,
                         DesktopChange::Changed {
                             placements,
                             reordered,
@@ -145,6 +144,32 @@ impl WatchDesktop {
 }
 
 impl App {
+    // The first poll can differ from the UI's enumeration even with identical
+    // monitors. Compare the complete baseline once, then consume watcher deltas.
+    pub(super) fn reconcile_desktop(&mut self, snapshot: DesktopSnapshot) -> Task<Message> {
+        if self.screens != snapshot.screens {
+            return self.update(Message::DesktopScreensChanged(snapshot.screens));
+        }
+        if self.windows.len() != snapshot.placements.len() {
+            return self.update(Message::DesktopWindowListChanged);
+        }
+        let mut changed = Vec::new();
+        for win in &self.windows {
+            let Some(&placement) = snapshot.placements.get(&win.target()) else {
+                return self.update(Message::DesktopWindowListChanged);
+            };
+            if placement.is_none_or(|p| {
+                p.rect != win.rect
+                    || p.state != win.state
+                    || p.topmost != win.topmost
+                    || p.screen_index(&self.screens) != win.screen
+            }) {
+                changed.push((win.target(), placement));
+            }
+        }
+        self.desktop_changed(changed, true)
+    }
+
     pub(super) fn sync_z_order(&mut self) {
         // A local action may change the order and be reversed between two polls.
         // Have the next poll reconcile even if its own baseline appears unchanged.
@@ -152,7 +177,7 @@ impl App {
         self.read_z_order();
     }
 
-    pub(super) fn read_z_order(&mut self) {
+    fn read_z_order(&mut self) {
         if self.drag.is_some() {
             self.z_order_deferred = true;
             return;

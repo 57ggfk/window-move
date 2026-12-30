@@ -526,6 +526,7 @@ impl App {
                 }
                 return self.manager_ready(0);
             }
+            Message::DesktopBaseline(snapshot) => return self.reconcile_desktop(snapshot),
             Message::DesktopScreensChanged(screens) => {
                 if self.screens != screens {
                     self.list_drag_end();
@@ -540,7 +541,6 @@ impl App {
                     }
                     return self.capture_previews();
                 }
-                self.read_z_order();
             }
             Message::DesktopWindowListChanged => {
                 let notice = self.take_restore_notice();
