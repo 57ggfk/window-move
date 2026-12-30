@@ -203,7 +203,7 @@ pub fn capture_window(
     }
     let physical = frame::PhysicalPixels::enter();
     let before = frame::Frame::read(hwnd, physical.as_ref())?;
-    let surface = Surface::new(before.outer.width(), before.outer.height())?;
+    let surface = Surface::new(before.paint.width(), before.paint.height())?;
     if !active() {
         return None;
     }

@@ -235,8 +235,12 @@ impl PreviewCache {
         self.requests
             .retain(|hwnd, request| sources.get(hwnd) == Some(&request.window));
         let before = self.frames.len();
-        self.frames
-            .retain(|hwnd, frame| self.requests.contains_key(hwnd) && frame.source == self.source);
+        // Minimized windows use icons even when the rest of the view uses frames.
+        self.frames.retain(|hwnd, frame| {
+            self.requests
+                .get(hwnd)
+                .is_some_and(|request| frame.source == request.source)
+        });
         if self.frames.len() != before {
             self.revision += 1;
         }
@@ -287,8 +291,7 @@ impl App {
         if self.previews.source != default_source {
             // Compact rows and minimized windows share the very same icon request,
             // so a switch to or from Icon can reuse matching frames in place.
-            let reuse = self.previews.source == Source::Icon
-                || default_source == Source::Icon && self.previews.source == Source::Normal;
+            let reuse = self.previews.source == Source::Icon || default_source == Source::Icon;
             if !reuse {
                 self.previews.clear();
             }

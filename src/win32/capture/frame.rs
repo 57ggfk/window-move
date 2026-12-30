@@ -8,6 +8,7 @@ use std::ffi::c_void;
 use std::mem;
 
 type SetThreadDpi = unsafe extern "system" fn(isize) -> isize;
+type WindowDpiContext = unsafe extern "system" fn(HWND) -> isize;
 
 // GetWindowRect is virtualized, but DWM always returns physical pixels.
 // Scope the override to the calling capture thread, including PrintWindow.
@@ -29,6 +30,29 @@ impl PhysicalPixels {
             let set = mem::transmute::<*const c_void, Option<SetThreadDpi>>(address)?;
             let previous = set(PER_MONITOR_AWARE);
             (previous != 0).then(|| Self { set, previous })
+        }
+    }
+
+    // PrintWindow asks the target to paint in its own DPI context. On a
+    // scaled desktop a legacy app paints fewer pixels than its physical frame.
+    fn paint_bounds(&self, hwnd: HWND) -> Option<Rect> {
+        unsafe {
+            let module = GetModuleHandleW(windows::core::w!("user32.dll").as_ptr());
+            if module == 0 {
+                return None;
+            }
+            let address = GetProcAddress(module, c"GetWindowDpiAwarenessContext".as_ptr());
+            let context = mem::transmute::<*const c_void, Option<WindowDpiContext>>(address)?;
+            let previous = (self.set)(context(hwnd));
+            if previous == 0 {
+                return None;
+            }
+            let _restore = Self {
+                set: self.set,
+                previous,
+            };
+            let mut raw: RawRect = mem::zeroed();
+            (GetWindowRect(hwnd, &mut raw) != 0).then(|| raw_to_rect(raw))
         }
     }
 }
@@ -74,8 +98,20 @@ fn source_rect(outer: Rect, visible: Option<Rect>) -> Rect {
 
 #[derive(PartialEq)]
 pub(super) struct Frame {
-    pub outer: Rect,
+    outer: Rect,
+    pub paint: Rect,
     pub source: Rect,
+}
+
+fn paint_source(source: Rect, outer: Rect, paint: Rect) -> Rect {
+    let x = |n: i32| (n as f64 * paint.width() as f64 / outer.width() as f64).round() as i32;
+    let y = |n: i32| (n as f64 * paint.height() as f64 / outer.height() as f64).round() as i32;
+    Rect {
+        left: x(source.left),
+        top: y(source.top),
+        right: x(source.right),
+        bottom: y(source.bottom),
+    }
 }
 
 impl Frame {
@@ -87,11 +123,55 @@ impl Frame {
         }
         let outer = raw_to_rect(rect);
         let visible = physical.and_then(|_| visible_frame(hwnd));
+        let paint = physical
+            .and_then(|ctx| ctx.paint_bounds(hwnd))
+            .unwrap_or(outer);
+        if outer.width() <= 0 || outer.height() <= 0 || paint.width() <= 0 || paint.height() <= 0 {
+            return None;
+        }
+        let source = paint_source(source_rect(outer, visible), outer, paint);
+        if source.width() <= 0 || source.height() <= 0 {
+            return None;
+        }
         Some(Self {
             outer,
-            source: source_rect(outer, visible),
+            paint,
+            source,
         })
     }
+}
+
+#[test]
+fn legacy_print_source_maps_the_visible_edges_to_paint_pixels() {
+    let outer = Rect {
+        left: -840,
+        top: 112,
+        right: 0,
+        bottom: 672,
+    };
+    let paint = Rect {
+        left: -480,
+        top: 64,
+        right: 0,
+        bottom: 384,
+    };
+    let frame = Rect {
+        left: -828,
+        top: 112,
+        right: -12,
+        bottom: 660,
+    };
+    let source = source_rect(outer, Some(frame));
+    assert_eq!(
+        paint_source(source, outer, paint),
+        Rect {
+            left: 7,
+            top: 0,
+            right: 473,
+            bottom: 313
+        }
+    );
+    assert_eq!(paint_source(source, outer, outer), source);
 }
 
 #[test]

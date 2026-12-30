@@ -224,3 +224,31 @@ fn desktop_preview_black_window_is_content() {
     assert_eq!((width, height), (320, 210));
     assert!(bytes.chunks_exact(4).all(|p| p[..3] == [0; 3]));
 }
+
+#[test]
+#[ignore = "requires a private Windows desktop with DWM"]
+fn desktop_preview_scales_a_legacy_window_in_its_own_dpi_context() {
+    // The Rust test binary is DPI unaware. Create the fixture before switching
+    // the capture thread to physical coordinates, as a per-monitor GUI would.
+    let fixture = Fixture::new(0x00cf0000, 0);
+    let hwnd = fixture.0;
+    let logical = window_placement(hwnd).unwrap().rect;
+    let _dpi = frame::PhysicalPixels::enter().unwrap();
+    unsafe { DwmFlush() };
+    let physical = window_placement(hwnd).unwrap().rect;
+    let mut visible: RawRect = unsafe { mem::zeroed() };
+    assert_eq!(
+        unsafe { DwmGetWindowAttribute(hwnd, 9, (&mut visible as *mut RawRect).cast(), 16) },
+        0
+    );
+    let visible = raw_to_rect(visible);
+    let (w, h, _) = capture(target(hwnd), 8192).unwrap();
+    println!("logical={logical:?} physical={physical:?} visible={visible:?} captured={w}x{h}");
+    let project = |offset: i32, native: i32, physical: i32| {
+        (offset as f64 * native as f64 / physical as f64).round() as u32
+    };
+    let x = |edge| project(edge - physical.left, logical.width(), physical.width());
+    let y = |edge| project(edge - physical.top, logical.height(), physical.height());
+    assert_eq!(w, x(visible.right) - x(visible.left));
+    assert_eq!(h, y(visible.bottom) - y(visible.top));
+}

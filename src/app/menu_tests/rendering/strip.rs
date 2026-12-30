@@ -40,7 +40,16 @@ fn desktop_minimized_strip_screenshots() {
         .all(|win| app.previews.frames[&win.hwnd].source == preview::Source::Icon));
     let generation = app.previews.requests[&handles[1]].generation;
     draw(&app, regular, 1., "native-strip");
+    // An unrelated desktop list notification retains the pending icon request.
+    // Its completed image must survive too, or the slot shows the fallback forever.
+    let icon = app.previews.frames[&handles[1]].list.clone();
+    app.previews.retain_windows(&app.windows);
+    let work = app.capture_previews();
+    previews::finish(&mut app, work);
+    assert_eq!(app.previews.frames[&handles[1]].list, icon);
+    assert_eq!(app.previews.requests[&handles[1]].generation, generation);
     let original = crate::settings::load();
+    assert_eq!(win32::PRINTS.get(), 1);
     let mut compact = original.clone();
     compact.thumb = crate::settings::ThumbnailMode::Compact;
     crate::settings::save(&compact).unwrap();
