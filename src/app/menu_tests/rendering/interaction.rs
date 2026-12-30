@@ -312,7 +312,7 @@ fn toolbar_point(app: &App, item: usize, fraction: f32) -> Point {
 
 #[test]
 #[ignore = "requires a private Windows desktop with disposable fixtures"]
-fn desktop_hidden_card_double_click_restores_the_same_window() {
+fn desktop_hidden_double_click_only_toggles_then_explicit_restore_shows_the_window() {
     let _settings = crate::app::menu_tests::IsolatedSettings::new();
     let (mut app, [hwnd]) = desktop_list();
     let target = app
@@ -325,12 +325,184 @@ fn desktop_hidden_card_double_click_restores_the_same_window() {
     app.hide_targets(&[target]).unwrap();
     let _ = app.update(Message::ShowHiddenPanel(true));
     let mut cache = Cache::default();
-    let first = click(&mut app, &mut cache, 780., 226.);
+    let first = click(&mut app, &mut cache, 780., 175.);
     assert_eq!(app.hidden_selected_targets(), [hwnd], "{first:?}");
-    let second = click(&mut app, &mut cache, 780., 226.);
-    assert!(app.hidden.is_empty(), "{second:?}");
+    let second = click(&mut app, &mut cache, 780., 175.);
+    assert_eq!(app.hidden.active_count(), 1, "{second:?}");
+    assert!(app.hidden_selected.is_empty());
+    assert!(win32::window_placement(hwnd).is_none());
+    let disabled = click(&mut app, &mut cache, 780., 130.);
+    assert!(!disabled
+        .iter()
+        .any(|message| matches!(message, Message::HiddenRestoreSelected)));
+    click(&mut app, &mut cache, 710., 175.);
+    assert_eq!(app.hidden_selected_targets(), [hwnd]);
+    let restored = click(&mut app, &mut cache, 780., 130.);
+    assert!(app.hidden.is_empty(), "{restored:?}");
     assert_eq!(win32::window_placement(hwnd), Some(before));
     destroy_fixture(hwnd);
+}
+
+fn hidden_scenario(count: usize) -> App {
+    let mut app = scenario();
+    app.query = "Fixture".into();
+    app.hidden_panel = true;
+    for hwnd in 1..=count {
+        app.hidden
+            .insert(crate::hidden::HiddenWindow::from_capture(
+                hwnd,
+                42,
+                format!("Secret title {hwnd}"),
+                "fixture.exe".into(),
+                0,
+                1,
+                Rect::default(),
+                crate::hidden::HiddenPlacement::default(),
+                WindowState::Normal,
+                false,
+            ))
+            .unwrap();
+    }
+    app
+}
+
+#[test]
+fn hidden_panel_empty_single_and_full_keyboard_navigation() {
+    use iced::keyboard::{key::Named, Key, Modifiers};
+    let press = |name| key(Key::Named(name), Modifiers::empty());
+    for count in [0, 1, 64] {
+        let mut app = hidden_scenario(count);
+        let mut cache = Cache::default();
+        let point = Point::new(0., 0.);
+        let _ = app.update(Message::HiddenRestoreSelected);
+        assert!(app.status.is_empty());
+        let tree = app.accessibility_tree();
+        let selected = tree.find("hidden:restore-selected").unwrap();
+        let all = tree.find("hidden:restore-all").unwrap();
+        assert!(!tree.nodes[selected].enabled);
+        assert_eq!(tree.nodes[all].enabled, count > 0);
+        if count > 0 {
+            send(
+                &mut app,
+                &mut cache,
+                point,
+                &[press(Named::Tab), press(Named::Space)],
+            );
+            assert_eq!(app.hidden_selected_targets(), [1]);
+            let tree = app.accessibility_tree();
+            assert!(tree.nodes[selected].enabled);
+            let row = &tree.nodes[tree.find("hidden:row:1").unwrap()];
+            assert!(row.focused && row.selected);
+            assert!(tree.nodes[tree.find("hidden:list").unwrap()]
+                .name
+                .contains('1'));
+            if count == 64 {
+                send(
+                    &mut app,
+                    &mut cache,
+                    point,
+                    &[press(Named::End), press(Named::Enter)],
+                );
+                assert_eq!(app.hidden_selected_targets(), [1, 64]);
+            }
+            send(&mut app, &mut cache, point, &[press(Named::Tab)]);
+            assert!(app.accessibility_tree().nodes[selected].focused);
+            send(&mut app, &mut cache, point, &[press(Named::Tab)]);
+            assert!(app.accessibility_tree().nodes[all].focused);
+        } else {
+            assert!(tree
+                .nodes
+                .iter()
+                .any(|node| node.name == app.tr("hidden_empty")));
+        }
+        send(&mut app, &mut cache, point, &[press(Named::Tab)]);
+        let tree = app.accessibility_tree();
+        assert!(tree.nodes[tree.find("hidden:back").unwrap()].focused);
+        send(
+            &mut app,
+            &mut cache,
+            point,
+            &[key(Key::Named(Named::Tab), Modifiers::SHIFT)],
+        );
+        assert!(
+            app.accessibility_tree().nodes[if count == 0 {
+                tree.find("hidden:back").unwrap()
+            } else {
+                all
+            }]
+            .focused
+        );
+        send(&mut app, &mut cache, point, &[press(Named::Escape)]);
+        assert!(!app.hidden_panel);
+        assert_eq!(app.query, "Fixture");
+        assert_eq!(app.selected, Some(11));
+    }
+}
+
+#[test]
+fn hidden_keyboard_reveals_the_last_and_first_rows_on_a_narrow_window() {
+    use iced::advanced::widget::operation::Outcome;
+    use iced::futures::executor::block_on_stream;
+    use iced::keyboard::key::Named;
+    use iced_runtime::{task, Action};
+
+    let mut app = hidden_scenario(64);
+    let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.));
+    let mut cache = Cache::default();
+    for (key, hwnd) in [(Named::End, 64), (Named::Home, 1)] {
+        let task = app.update(Message::HiddenKey(key, false));
+        let mut ui = UserInterface::build(app.view(), Size::new(480., 320.), cache, &mut renderer);
+        let mut before = shortcuts::Reveal::hidden_row(hwnd);
+        ui.operate(&renderer, &mut before);
+        assert!(!before.is_visible());
+        let mut stream = block_on_stream(task::into_stream(task).unwrap());
+        let Some(Action::Widget(mut reveal)) = stream.next() else {
+            panic!("missing keyboard reveal");
+        };
+        ui.operate(&renderer, reveal.as_mut());
+        let Outcome::Chain(mut scroll) = reveal.finish() else {
+            panic!("row {hwnd} not found");
+        };
+        ui.operate(&renderer, scroll.as_mut());
+        let mut after = shortcuts::Reveal::hidden_row(hwnd);
+        ui.operate(&renderer, &mut after);
+        assert!(after.is_visible(), "row {hwnd}");
+        cache = ui.into_cache();
+    }
+}
+
+#[test]
+fn hidden_panel_masks_titles_in_rendering_and_accessibility() {
+    use crate::app::a11y::A11yRole;
+    let mut app = hidden_scenario(1);
+    let tree = app.accessibility_tree();
+    assert_eq!(
+        tree.nodes[tree.find("hidden:list").unwrap()].role,
+        A11yRole::List
+    );
+    let row = &tree.nodes[tree.find("hidden:row:1").unwrap()];
+    assert_eq!(row.role, A11yRole::CheckBox);
+    assert_eq!(row.name, "Secret title 1");
+    let size = Size::new(480., 320.);
+    for (lang, mode, scale) in [
+        (Language::ZhCn, PrivacyMode::Hidden, 1.),
+        (Language::ZhTw, PrivacyMode::Glass, 1.5),
+        (Language::En, PrivacyMode::Hidden, 2.),
+    ] {
+        app.language = lang;
+        app.privacy_mode = mode;
+        let tree = app.accessibility_tree();
+        let row = &tree.nodes[tree.find("hidden:row:1").unwrap()];
+        assert_eq!(row.name, "••••");
+        assert!(!tree.nodes.iter().any(|node| node.name.contains("Secret")));
+        let first = draw(&app, size, scale, "hidden-masked");
+        let mut entry = app.hidden.remove(1).unwrap();
+        entry.title.push_str(" — Different document");
+        app.hidden.insert(entry).unwrap();
+        assert!(first == draw(&app, size, scale, "hidden-renamed"));
+        app.privacy_mode = PrivacyMode::Normal;
+        assert!(first != draw(&app, size, scale, "hidden-unmasked"));
+    }
 }
 
 #[test]

@@ -45,7 +45,7 @@ use iced::Size;
 use iced_cube::{context_menu, toggle_group};
 use menu::{MenuItem, WindowMenu};
 use preview::{Preview, PreviewCache};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use system_theme::SystemThemeMessage;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,13 +151,10 @@ enum Message {
     ReconcileHidden,
     ShowHiddenPanel(bool),
     HiddenPress(crate::hidden::HiddenId),
-    HiddenDoubleClick(crate::hidden::HiddenId),
-    HiddenRestore(crate::hidden::HiddenId, bool),
+    HiddenKey(iced::keyboard::key::Named, bool),
+    HiddenIcon(crate::hidden::HiddenId, Option<iced::widget::image::Handle>),
     HiddenRestoreSelected,
     HiddenRestoreAll,
-    HiddenRestoreToScreen(crate::hidden::HiddenId, usize),
-    HiddenRestoreSelectedToScreen(usize),
-    HiddenRestoreAllToScreen(usize),
     UndoHidden,
     ViewChanged(toggle_group::Event<ViewMode>),
     Direction(LayoutDirection),
@@ -252,8 +249,11 @@ struct App {
     offscreen_panel: bool,
     hidden_panel: bool,
     hidden: crate::hidden::HiddenStore,
-    hidden_selected: BTreeSet<usize>,
+    hidden_selected: BTreeSet<crate::hidden::HiddenId>,
+    hidden_focus: hidden::Focus,
+    hidden_icons: BTreeMap<crate::hidden::HiddenId, Option<iced::widget::image::Handle>>,
     last_hidden: Vec<crate::hidden::HiddenId>,
+    hidden_restore_notice: Option<String>,
     hidden_error: Option<hidden::LedgerError>,
     exiting: bool,
 }
@@ -417,6 +417,7 @@ pub(crate) fn run(
                 iced::window::latest().map(Message::WindowId),
                 app.capture_previews(),
             ]);
+            let task = app.with_hidden_icons(task);
             (app, task)
         },
         |app: &mut App, message: Message| {
@@ -424,7 +425,7 @@ pub(crate) fn run(
             if !app.hidden() {
                 crate::win32::a11y::publish(app.accessibility_tree());
             }
-            task
+            app.with_hidden_icons(task)
         },
         App::view,
     )

@@ -17,16 +17,17 @@ use windows::Win32::UI::Accessibility::{
     ISelectionItemProvider, ISelectionItemProvider_Impl, NavigateDirection,
     NavigateDirection_FirstChild, NavigateDirection_LastChild, NavigateDirection_NextSibling,
     NavigateDirection_Parent, NavigateDirection_PreviousSibling, ProviderOptions,
-    ProviderOptions_ServerSideProvider, StructureChangeType_ChildrenInvalidated,
-    UIA_AutomationIdPropertyId, UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId,
+    ProviderOptions_ServerSideProvider, StructureChangeType_ChildrenInvalidated, ToggleState_Off,
+    ToggleState_On, UIA_AutomationIdPropertyId, UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId,
     UIA_ComboBoxControlTypeId, UIA_ControlTypePropertyId, UIA_EditControlTypeId,
     UIA_ExpandCollapseExpandCollapseStatePropertyId, UIA_ExpandCollapsePatternId,
     UIA_GroupControlTypeId, UIA_HasKeyboardFocusPropertyId, UIA_IsContentElementPropertyId,
     UIA_IsControlElementPropertyId, UIA_IsEnabledPropertyId,
     UIA_IsExpandCollapsePatternAvailablePropertyId, UIA_IsKeyboardFocusablePropertyId,
-    UIA_IsSelectionItemPatternAvailablePropertyId, UIA_ListItemControlTypeId,
-    UIA_MenuControlTypeId, UIA_NamePropertyId, UIA_PaneControlTypeId, UIA_RadioButtonControlTypeId,
-    UIA_SelectionItemPatternId, UIA_TabControlTypeId, UiaRect, UiaRootObjectId,
+    UIA_IsSelectionItemPatternAvailablePropertyId, UIA_ListControlTypeId,
+    UIA_ListItemControlTypeId, UIA_MenuControlTypeId, UIA_NamePropertyId, UIA_PaneControlTypeId,
+    UIA_RadioButtonControlTypeId, UIA_SelectionItemPatternId, UIA_TabControlTypeId,
+    UIA_ToggleToggleStatePropertyId, UiaRect, UiaRootObjectId,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::WM_GETOBJECT;
@@ -108,6 +109,7 @@ fn control_type(role: A11yRole) -> i32 {
         A11yRole::Edit => UIA_EditControlTypeId.0,
         A11yRole::ComboBox => UIA_ComboBoxControlTypeId.0,
         A11yRole::Group => UIA_GroupControlTypeId.0,
+        A11yRole::List => UIA_ListControlTypeId.0,
         A11yRole::ListItem => UIA_ListItemControlTypeId.0,
         A11yRole::Button => UIA_ButtonControlTypeId.0,
         A11yRole::CheckBox => UIA_CheckBoxControlTypeId.0,
@@ -186,6 +188,13 @@ impl IRawElementProviderSimple_Impl for ProviderNode_Impl {
             UIA_IsKeyboardFocusablePropertyId => node.focusable.into(),
             UIA_IsControlElementPropertyId => true.into(),
             UIA_IsContentElementPropertyId => true.into(),
+            UIA_ToggleToggleStatePropertyId if node.role == A11yRole::CheckBox => {
+                if node.selected {
+                    ToggleState_On.0.into()
+                } else {
+                    ToggleState_Off.0.into()
+                }
+            }
             UIA_ExpandCollapseExpandCollapseStatePropertyId => match node.expanded {
                 Some(true) => ExpandCollapseState_Expanded.0.into(),
                 Some(false) => ExpandCollapseState_Collapsed.0.into(),
