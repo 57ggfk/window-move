@@ -1,9 +1,9 @@
 use super::commands::{Command, ACTIONS};
+use super::hidden::Focus;
 use super::{shortcuts, App, Message, ThumbnailMode, ViewMode};
 use crate::layout::LayoutDirection;
 use crate::settings::{LanguageMode, PrivacyMode};
 use crate::templates::{ArrangeMode, ArrangeSkipReason, LayoutTemplate};
-use crate::win32;
 use iced::widget::{column, container, row, scrollable, text, Column};
 use iced::{Alignment, Element, Length};
 use iced_cube::primitives::{
@@ -797,169 +797,124 @@ impl App {
             .into()
     }
 
-    fn hidden_panel_view(&self) -> Element<'_, Message> {
-        let entries = self.hidden_entries();
-        let header = row![
-            text(format!("{} ({})", self.tr("hidden_title"), entries.len()))
-                .size(15)
-                .width(Length::Fill),
-            button(self.tr("back"))
-                .size(Size::Sm)
-                .variant(Variant::Outline)
-                .on_press(Message::ShowHiddenPanel(false))
-        ]
-        .align_y(Alignment::Center);
-        let mut content = column![].spacing(6);
-        if entries.is_empty() {
-            content = content.push(text(self.tr("hidden_empty")).size(12));
+    fn hidden_button(
+        &self,
+        focus: Focus,
+        key: &str,
+        action: Option<Message>,
+    ) -> Element<'_, Message> {
+        let fill = if focus == Focus::Back {
+            Length::Shrink
         } else {
-            if self.privacy_mode != crate::settings::PrivacyMode::Normal {
-                content = content.push(text(self.tr("hidden_privacy")).size(11));
-            }
-            let restore_all = button(self.tr("hidden_restore_all"))
-                .size(Size::Sm)
-                .on_press(Message::HiddenRestoreAll)
-                .width(Length::Fill);
-            content = content.push(restore_all);
-            let mut all_screen_buttons = Vec::new();
-            for index in 0..self.screens.len() {
-                all_screen_buttons.push(
-                    button(format!(
-                        "{} {}",
-                        self.tr("hidden_restore_screen"),
-                        index + 1
-                    ))
-                    .size(Size::Sm)
-                    .variant(Variant::Outline)
-                    .on_press(Message::HiddenRestoreAllToScreen(index))
-                    .into(),
-                );
-            }
-            if !all_screen_buttons.is_empty() {
-                content = content.push(text(self.tr("hidden_restore_all")).size(11));
-                content = content.push(row(all_screen_buttons).spacing(2).wrap());
-            }
-            // Keep the cards stable between the first and second press of a double-click.
-            for entry in &entries {
-                let icon = win32::window_icon(entry.hwnd, win32::ICON_SIZE).map(|pixels| {
-                    iced::widget::image(iced::widget::image::Handle::from_rgba(
-                        win32::ICON_SIZE as u32,
-                        win32::ICON_SIZE as u32,
-                        pixels,
-                    ))
-                    .width(24)
-                    .height(24)
-                });
-                let mut row_content = row![]
-                    .spacing(6)
-                    .align_y(Alignment::Center)
-                    .width(Length::Fill);
-                if let Some(icon) = icon {
-                    row_content = row_content.push(icon);
-                }
-                row_content = row_content.push(
-                    column![
-                        text(truncate_title(&self.hidden_title(entry), 20)).size(12),
-                        text(
-                            self.tr("hidden_original_screen")
-                                .replace("{screen}", &(entry.screen_index + 1).to_string())
-                        )
-                        .size(10),
-                    ]
-                    .spacing(2)
-                    .width(Length::Fill),
-                );
-                let selected = self.hidden_is_selected(entry.hwnd);
-                let palette = self.palette();
-                let card = container(row_content).padding(8).width(Length::Fill).style(
-                    move |theme: &iced::Theme| {
-                        let mut style = container::rounded_box(theme);
-                        if selected {
-                            style.background = Some(palette.selected_bg.into());
-                            style.border = iced::Border {
-                                color: palette.selected_border,
-                                width: 2.0,
-                                radius: 4.0.into(),
-                            };
-                        }
-                        style
-                    },
-                );
-                let card = iced::widget::mouse_area(card)
-                    .interaction(iced::mouse::Interaction::Pointer)
-                    .on_press(Message::HiddenPress(entry.id()))
-                    .on_double_click(Message::HiddenDoubleClick(entry.id()));
-                content = content.push(card);
-                content = content.push(
-                    row![
-                        button(self.tr("hidden_restore"))
-                            .size(Size::Sm)
-                            .variant(Variant::Outline)
-                            .on_press(Message::HiddenRestore(entry.id(), false)),
-                        button(self.tr("hidden_restore_active"))
-                            .size(Size::Sm)
-                            .variant(Variant::Outline)
-                            .on_press(Message::HiddenRestore(entry.id(), true)),
-                    ]
-                    .spacing(2)
-                    .wrap(),
-                );
-                let mut screens_row = Vec::new();
-                for index in 0..self.screens.len() {
-                    screens_row.push(
-                        button(format!("{}", index + 1))
-                            .size(Size::Sm)
-                            .variant(Variant::Outline)
-                            .on_press(Message::HiddenRestoreToScreen(entry.id(), index))
-                            .into(),
-                    );
-                }
-                if !screens_row.is_empty() {
-                    content = content.push(row(screens_row).spacing(2).wrap());
-                }
-            }
-            let selected = self.hidden_selected_count();
-            if selected > 0 {
-                content = content.push(
-                    button(format!(
-                        "{} ({selected})",
-                        self.tr("hidden_restore_selected")
-                    ))
-                    .size(Size::Sm)
-                    .on_press(Message::HiddenRestoreSelected)
-                    .width(Length::Fill),
-                );
-                let mut screen_buttons = Vec::new();
-                for index in 0..self.screens.len() {
-                    screen_buttons.push(
-                        button(format!(
-                            "{} {}",
-                            self.tr("hidden_restore_screen"),
-                            index + 1
-                        ))
-                        .size(Size::Sm)
-                        .variant(Variant::Outline)
-                        .on_press(Message::HiddenRestoreSelectedToScreen(index))
-                        .into(),
-                    );
-                }
-                if !screen_buttons.is_empty() {
-                    content = content.push(text(self.tr("hidden_restore_selected")).size(11));
-                    content = content.push(row(screen_buttons).spacing(2).wrap());
-                }
-            }
+            Length::Fill
+        };
+        let variant = if focus == Focus::Selected {
+            Variant::Primary
+        } else {
+            Variant::Outline
+        };
+        let button = button(self.tr(key))
+            .size(Size::Sm)
+            .variant(variant)
+            .on_press_maybe(action)
+            .width(fill);
+        let focused = self.hidden_focus == focus;
+        let color = self.palette().selected_border;
+        container(button)
+            .padding(2)
+            .width(fill)
+            .style(move |_| container::Style {
+                border: iced::Border {
+                    color,
+                    width: if focused { 2. } else { 0. },
+                    radius: 6.0.into(),
+                },
+                ..Default::default()
+            })
+            .into()
+    }
+
+    fn hidden_panel_view(&self) -> Element<'_, Message> {
+        let count = self.hidden.active_count();
+        let header = row![
+            text(self.tr("hidden_title")).size(15).width(Length::Fill),
+            text(self.hidden_selection_label()).size(12),
+            self.hidden_button(Focus::Back, "back", Some(Message::ShowHiddenPanel(false)))
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        let actions = row![
+            self.hidden_button(
+                Focus::Selected,
+                "hidden_restore_selected",
+                (!self.hidden_selected.is_empty()).then_some(Message::HiddenRestoreSelected)
+            ),
+            self.hidden_button(
+                Focus::All,
+                "hidden_restore_all",
+                (count > 0).then_some(Message::HiddenRestoreAll)
+            ),
+        ]
+        .spacing(4);
+        let mut rows = column![].spacing(3).width(Length::Fill);
+        if count == 0 {
+            rows = rows.push(container(text(self.tr("hidden_empty")).size(13)).padding(8));
         }
-        let list = scrollable(
-            content
-                .padding(iced::Padding::ZERO.right(14))
-                .width(Length::Fill),
-        )
-        .id("hidden-panel-scroll")
-        .height(Length::Fill);
-        let panel = container(column![header, list].spacing(6))
+        for entry in self.hidden.active() {
+            let id = entry.id();
+            let selected = self.hidden_selected.contains(&id);
+            let focused = self.hidden_focus == Focus::Row(id);
+            let icon = self
+                .hidden_icons
+                .get(&id)
+                .and_then(Option::as_ref)
+                .unwrap_or_else(|| super::preview::Source::Icon.image(None, ViewMode::List));
+            let content = row![
+                iced::widget::checkbox(selected)
+                    .size(17)
+                    .on_toggle(move |_| Message::HiddenPress(id)),
+                iced::widget::image(icon.clone()).width(22).height(22),
+                text(self.hidden_title(entry))
+                    .width(Length::Fill)
+                    .size(13)
+                    .wrapping(text::Wrapping::None),
+            ]
+            .align_y(Alignment::Center)
+            .spacing(9);
+            let palette = self.palette();
+            let card = container(content)
+                .id(shortcuts::hidden_row_id(entry.hwnd))
+                .padding(8)
+                .width(Length::Fill)
+                .clip(true)
+                .style(move |theme: &iced::Theme| {
+                    let mut style = container::rounded_box(theme);
+                    if selected {
+                        style.background = Some(palette.selected_bg.into());
+                    }
+                    if focused {
+                        style.border = iced::Border {
+                            color: palette.selected_border,
+                            width: 2.,
+                            radius: 5.0.into(),
+                        };
+                    }
+                    style
+                });
+            rows = rows.push(
+                iced::widget::mouse_area(card)
+                    .interaction(iced::mouse::Interaction::Pointer)
+                    .on_press(Message::HiddenPress(id)),
+            );
+        }
+        let list = scrollable(rows.padding(iced::Padding::ZERO.right(14)))
+            .id(shortcuts::HIDDEN_LIST)
+            .height(Length::Shrink);
+        let panel = container(column![header, actions, list].spacing(6))
             .id("hidden-panel")
             .padding(10)
-            .width(360)
+            .width(Length::Fill)
+            .max_width(380)
             .max_height(560)
             .style(container::bordered_box);
         container(panel)

@@ -258,6 +258,25 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
             self.menu_invalidated |= active;
             shell.publish(Message::Composing(active));
         }
+        if self.app.hidden_panel && matches!(event, Event::Keyboard(_) | Event::InputMethod(_)) {
+            use keyboard::key::Named;
+            if let Event::Keyboard(keyboard::Event::KeyPressed {
+                key: keyboard::Key::Named(key),
+                modifiers,
+                repeat,
+                ..
+            }) = event
+            {
+                let repeats = matches!(key, Named::ArrowUp | Named::ArrowDown | Named::Tab);
+                let plain = modifiers.is_empty()
+                    || (*key == Named::Tab && *modifiers == keyboard::Modifiers::SHIFT);
+                if plain && (!*repeat || repeats) && !self.blurred && !self.composing {
+                    shell.publish(Message::HiddenKey(*key, modifiers.shift()));
+                }
+            }
+            shell.capture_event();
+            return;
+        }
         if self.menu_open()
             && self.app.view.mode() == ViewMode::Layout
             && matches!(
