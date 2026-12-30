@@ -224,6 +224,7 @@ impl App {
         let valid = win32::is_managed(win, &self.ignore_rules);
         let success =
             valid && win32::apply_window_action(target.hwnd, WindowAction::Activate).is_ok();
+        self.sync_foreground();
         let current =
             win32::window_placement(target.hwnd).filter(|_| valid && win32::is_current(target));
         let (task, label) = if let Some(placement) = current {
@@ -251,6 +252,7 @@ impl App {
 
     fn perform_action(&mut self, hwnd: usize, action: WindowAction) -> Task<Message> {
         let result = win32::apply_window_action(hwnd, action);
+        self.sync_foreground();
         let placement = win32::window_placement(hwnd);
         self.status = match result {
             Ok(()) => self.tr("action_success").into(),

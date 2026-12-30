@@ -194,6 +194,7 @@ enum Message {
         placements: Vec<(WindowTarget, Option<WindowPlacement>)>,
         reordered: bool,
     },
+    ForegroundChanged(Option<WindowTarget>),
     PreviewReady(usize, u64, Preview),
     CheckPreviews(std::time::Instant),
 }
@@ -206,6 +207,7 @@ struct App {
     windows: Vec<WindowInfo>,
     z_order: Vec<WindowTarget>,
     z_order_deferred: bool,
+    foreground: Option<WindowTarget>,
     recheck_order: std::sync::Arc<std::sync::atomic::AtomicBool>,
     view: ViewSelector,
     menu: WindowMenu,
