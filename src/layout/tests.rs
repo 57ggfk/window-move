@@ -343,3 +343,103 @@ fn scrolling_clamps_before_projecting_to_negative_screen_coordinates() {
     assert_eq!(scroll, limit);
     assert_eq!(bottom.screen_point(0, 20.0, 20.0), (-500, 0));
 }
+
+#[test]
+fn scrollbar_geometry_clamps_thumb_to_track_at_first_middle_and_last() {
+    assert!(layout_scrollbar(800., 600., 0, 0).is_none());
+    assert!(layout_scrollbar(0., 600., 0, 100).is_none());
+    let first = layout_scrollbar(800., 600., -50, 600).unwrap();
+    let middle = layout_scrollbar(800., 600., 300, 600).unwrap();
+    let last = layout_scrollbar(800., 600., 999, 600).unwrap();
+    assert_eq!(
+        first.track,
+        Rectangle::new(Point::new(790.0, 0.0), Size::new(10.0, 600.0))
+    );
+    assert_eq!(first.thumb.width, SCROLLBAR_WIDTH);
+    assert_eq!(first.thumb.height, 300.0);
+    assert_eq!(first.thumb.y, 0.0);
+    assert_eq!(middle.thumb.y, 150.0);
+    assert_eq!(last.thumb.y, 300.0);
+    for bar in [first, middle, last] {
+        assert!(bar.thumb.y >= bar.track.y);
+        assert!(bar.thumb.y + bar.thumb.height <= bar.track.y + bar.track.height);
+        assert_eq!(bar.max_scroll, 600);
+    }
+}
+
+#[test]
+fn scrollbar_minimum_thumb_stays_inside_short_tracks() {
+    let tall = layout_scrollbar(800., 600., 0, 60_000).unwrap();
+    assert_eq!(tall.thumb.height, SCROLLBAR_MIN_THUMB);
+    let mid = layout_scrollbar(800., 600., 30_000, 60_000).unwrap();
+    assert_eq!(mid.thumb.y, (600.0 - SCROLLBAR_MIN_THUMB) * 0.5);
+    assert!(mid.thumb.y + mid.thumb.height <= mid.track.height);
+
+    let short = layout_scrollbar(40., 20., 0, 100).unwrap();
+    assert_eq!(short.thumb.height, 20.0);
+    assert_eq!(short.thumb.y, 0.0);
+    assert_eq!(short.scroll_offset(5.0, 0.5, 7), 7);
+    assert_eq!(short.scroll_offset(5.0, 0.5, 999), 100);
+}
+
+#[test]
+fn scrollbar_grab_and_offsets_cover_positions_and_out_of_canvas_drag() {
+    let bar = layout_scrollbar(800., 600., 0, 6000).unwrap();
+    let thumb_quarter = Point::new(bar.thumb.x + 2.0, bar.thumb.y + bar.thumb.height * 0.25);
+    assert!((bar.grab_at(thumb_quarter) - 0.25).abs() < 1e-6);
+    let empty = Point::new(bar.thumb.x + 2.0, bar.track.y + bar.track.height - 1.0);
+    assert_eq!(bar.grab_at(empty), 0.5);
+    assert!(bar.hit(Point::new(790.0, 300.0)));
+    assert!(!bar.hit(Point::new(789.9, 300.0)));
+    assert!(!bar.hit(Point::new(800.0, 300.0)));
+
+    let top = bar.thumb.height * 0.5;
+    let middle = bar.track.height * 0.5;
+    let bottom = bar.track.height - bar.thumb.height * 0.5;
+    assert_eq!(bar.scroll_offset(top, 0.5, 0), 0);
+    assert_eq!(bar.scroll_offset(middle, 0.5, 0), 3000);
+    assert_eq!(bar.scroll_offset(bottom, 0.5, 0), 6000);
+    assert_eq!(bar.scroll_offset(-200.0, 0.5, 0), 0);
+    assert_eq!(bar.scroll_offset(bar.track.height + 2000.0, 0.5, 0), 6000);
+    let quarter_pointer = bar.thumb.height * 0.25 + (bar.track.height - bar.thumb.height) * 0.5;
+    assert_eq!(bar.scroll_offset(quarter_pointer, 0.25, 0), 3000);
+}
+
+#[test]
+fn scrollbar_disappears_when_collapsed_strips_remove_overflow() {
+    let screens = [
+        screen(0, 0, 800, 500, true),
+        screen(800, 0, 1600, 500, false),
+    ];
+    let minimized: Vec<_> = (0..2)
+        .map(|hwnd| {
+            let mut item = win(hwnd, "Editor", hwnd, 10, 10, 100, 100);
+            item.state = WindowState::Minimized;
+            item
+        })
+        .collect();
+    let (_, _, max_before) = scrolled_layout(
+        &screens,
+        &minimized,
+        LayoutDirection::Portrait,
+        0,
+        236.,
+        280.,
+    );
+    assert!(max_before > 0);
+    let bar = layout_scrollbar(236., 280., 0, max_before).unwrap();
+    assert!(bar.thumb.height >= SCROLLBAR_MIN_THUMB.min(bar.track.height));
+    assert!(bar.thumb.y + bar.thumb.height <= bar.track.height);
+
+    let (_, clamped, max_after) = scrolled_layout(
+        &screens,
+        &[],
+        LayoutDirection::Portrait,
+        max_before,
+        236.,
+        280.,
+    );
+    assert_eq!(max_after, 0);
+    assert_eq!(clamped, 0);
+    assert!(layout_scrollbar(236., 280., clamped, max_after).is_none());
+}

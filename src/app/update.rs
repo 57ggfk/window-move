@@ -52,6 +52,7 @@ impl App {
                 | Message::ListRangeSelect(..)
                 | Message::ListDropTarget(_)
                 | Message::LayoutScroll(_)
+                | Message::LayoutScrollTo(_)
                 | Message::StripScroll(..)
                 | Message::LayoutResized(_)
                 | Message::Tool(_)
@@ -417,15 +418,9 @@ impl App {
             Message::StripScroll(screen, step) => self.scroll_strip(screen, step),
             Message::StripPress(target, point) => self.press_strip(target, point),
             Message::LayoutScroll(delta) => {
-                let scroll = self
-                    .layout_scroll
-                    .saturating_add(delta)
-                    .clamp(0, self.layout_max_scroll());
-                if scroll != self.layout_scroll {
-                    self.layout_scroll = scroll;
-                    self.menu.cancel();
-                }
+                self.scroll_layout_to(self.layout_scroll.saturating_add(delta));
             }
+            Message::LayoutScrollTo(offset) => self.scroll_layout_to(offset),
             Message::LayoutResized(size) => {
                 self.list_drag_end();
                 self.menu.cancel();
