@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub(crate) mod strip;
-use crate::model::{Rect, Screen, WindowInfo, WindowState};
+use crate::model::{Rect, Screen, WindowInfo, WindowState, WindowTarget};
 use crate::search::window_matches_query;
 use iced::{Point, Rectangle, Size};
 
@@ -183,19 +183,37 @@ pub fn canvas_to_screen_with_origin(
     Some((index, vx, vy))
 }
 
+/// Keep surviving targets in their last valid order. New identities follow
+/// in enumeration order until a complete desktop sample arrives.
+pub fn layout_front_to_back<'a>(
+    windows: &'a [WindowInfo],
+    z_order: &[WindowTarget],
+) -> Vec<&'a WindowInfo> {
+    let mut remaining: std::collections::HashMap<_, _> =
+        windows.iter().map(|win| (win.target(), win)).collect();
+    let mut ordered = Vec::with_capacity(windows.len());
+    for target in z_order {
+        if let Some(win) = remaining.remove(target) {
+            ordered.push(win);
+        }
+    }
+    if !remaining.is_empty() {
+        ordered.extend(
+            windows
+                .iter()
+                .filter_map(|win| remaining.remove(&win.target())),
+        );
+    }
+    ordered
+}
+
 pub fn layout_draw_order<'a>(
     windows: &'a [WindowInfo],
-    query: &str,
-    selected: Option<usize>,
+    z_order: &[WindowTarget],
 ) -> Vec<&'a WindowInfo> {
-    let mut ordered: Vec<_> = windows
-        .iter()
-        .filter(|win| win.state != WindowState::Minimized)
-        .collect();
-    ordered.sort_by_key(|w| window_matches_query(w, query));
-    if let Some(selected) = selected {
-        ordered.sort_by_key(|window| window.hwnd == selected);
-    }
+    let mut ordered = layout_front_to_back(windows, z_order);
+    ordered.retain(|win| win.state != WindowState::Minimized);
+    ordered.reverse();
     ordered
 }
 

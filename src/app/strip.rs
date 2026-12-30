@@ -50,6 +50,7 @@ impl App {
         let destination = screens[drop.screen].target();
         match win32::move_minimized(before, &screens, destination, drop.point) {
             Ok(after) => {
+                self.sync_z_order();
                 self.last_move = Some(super::UndoBatch::single(before));
                 self.status = self
                     .tr("moved_to")

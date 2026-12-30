@@ -2,7 +2,6 @@ use super::*;
 use crate::app::canvas::LayoutCanvasState;
 use crate::layout::{layout_scrollbar, LayoutScrollbar};
 use iced::event::Status;
-use iced::widget::canvas;
 use iced::window::RedrawRequest;
 use iced::Rectangle;
 
@@ -20,17 +19,16 @@ fn canvas_action(
 ) -> Option<CanvasAction> {
     let program = app.layout_canvas();
     let bounds = Rectangle::new(Point::ORIGIN, app.layout_viewport);
-    <crate::app::canvas::LayoutCanvas as canvas::Program<Message>>::update(
-        &program, state, &event, bounds, cursor,
-    )
-    .map(|action| {
-        let (message, redraw, status) = action.into_inner();
-        CanvasAction {
-            messages: message.into_iter().collect(),
-            redraw,
-            captured: status == Status::Captured,
-        }
-    })
+    program
+        .handle_event(state, &event, bounds, cursor)
+        .map(|action| {
+            let (message, redraw, status) = action.into_inner();
+            CanvasAction {
+                messages: message.into_iter().collect(),
+                redraw,
+                captured: status == Status::Captured,
+            }
+        })
 }
 
 fn canvas_messages(

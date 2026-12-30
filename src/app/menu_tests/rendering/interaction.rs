@@ -216,7 +216,7 @@ fn straddling_window_has_one_list_row_and_one_hittable_card_at_mixed_dpi() {
             groups.iter().map(|(_, items)| items.len()).sum::<usize>(),
             1
         );
-        let order = layout_draw_order(&app.windows, "", app.selected);
+        let order = layout_draw_order(&app.windows, &app.z_order);
         assert_eq!(order.len(), 1);
         let geometry = app.layout_geo().0;
         let card = layout_card_rect(order[0], &geometry);
