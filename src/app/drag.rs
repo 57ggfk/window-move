@@ -1,6 +1,7 @@
 use super::{App, Message};
 use crate::i18n::errors;
 use crate::layout::canvas_to_screen_with_origin;
+use crate::model::ScreenTarget;
 use crate::model::{Rect, WindowPlacement, WindowState, WindowTarget};
 use crate::win32;
 use iced::{Size, Task};
@@ -23,6 +24,9 @@ pub(super) struct Drag {
     pressed: Instant,
     pub(super) moved: bool,
     pub(super) list: bool,
+    pub(super) minimized: bool,
+    pub(super) list_hover: Option<usize>,
+    pub(super) list_target: Option<ScreenTarget>,
     // Last virtual-screen position applied to the real window.
     pub(super) target: Option<(i32, i32)>,
     window: WindowTarget,
@@ -58,10 +62,25 @@ impl Drag {
 impl App {
     pub(super) fn card_released(&mut self, position: iced::Point) -> Task<Message> {
         let previous = self.last_click.take();
-        let Some(drag) = self.drag.as_ref() else {
+        let Some(drag) = self.drag.clone() else {
             return Task::none();
         };
-        if self.control_pressed || self.composing || drag.should_move(position.x, position.y) {
+        if self.control_pressed || self.composing {
+            return self.drag_end();
+        }
+        let moved = drag.should_move(position.x, position.y);
+        if !moved && drag.list && self.is_batch_selection() {
+            let hwnd = drag.window.hwnd;
+            if self.multi_select.selected.is_selected(hwnd) {
+                self.select_window(hwnd, false);
+            }
+        }
+        if moved {
+            if drag.minimized {
+                let target = drag.window;
+                self.drag = None;
+                return self.drop_minimized(target, position);
+            }
             return self.drag_end();
         }
         let click = CardClick {
@@ -102,9 +121,17 @@ impl App {
             return;
         };
         self.menu.cancel();
-        self.select_window(hwnd, self.control_pressed);
         if self.control_pressed {
+            self.select_window(hwnd, true);
             return;
+        }
+        if self.is_batch_selection() && self.multi_select.selected.is_selected(hwnd) {
+            self.template_menu.cancel();
+            self.multi_select.preview = None;
+            self.selected = Some(hwnd);
+            self.status.clear();
+        } else {
+            self.select_window(hwnd, false);
         }
         self.drag = Some(Drag {
             hwnd,
@@ -114,6 +141,9 @@ impl App {
             pressed: Instant::now(),
             moved: false,
             list: true,
+            minimized: false,
+            list_hover: None,
+            list_target: None,
             target: None,
             window,
             before: None,
@@ -122,22 +152,81 @@ impl App {
     }
 
     pub(super) fn list_drag_move(&mut self, x: f32, y: f32) {
+        if !self.drag.as_ref().is_some_and(|drag| drag.list) {
+            return;
+        }
+        let moved = self.drag.as_ref().unwrap().should_move(x, y);
+        self.drag.as_mut().unwrap().moved = moved;
+        if !moved {
+            return;
+        }
+        if self.screens.len() > 1 && self.list_drag_panel.is_none() {
+            let area = self.list_area();
+            let screens = self.screens.clone();
+            self.list_drag_panel = Some(super::list_drag::layout(area, &screens));
+        }
+        let Some(panel) = self
+            .list_drag_panel
+            .as_ref()
+            .filter(|panel| !panel.cards.is_empty())
+        else {
+            return;
+        };
+        let hover = super::list_drag::hit_screen(panel, iced::Point::new(x, y));
+        let target = hover
+            .and_then(|index| self.screens.get(index))
+            .map(super::list_drag::target_from_screen);
         if let Some(drag) = self.drag.as_mut().filter(|drag| drag.list) {
-            drag.moved = drag.should_move(x, y);
+            drag.list_hover = hover;
+            drag.list_target = target;
         }
     }
 
     pub(super) fn list_drag_end(&mut self) {
-        if self.drag.as_ref().is_some_and(|drag| drag.list) {
+        if self.list_drag_panel.is_some() || self.drag.as_ref().is_some_and(|drag| drag.list) {
             self.drag = None;
         }
+        self.list_drag_panel = None;
     }
 
     pub(super) fn list_drop_target(&mut self, screen: crate::model::ScreenTarget) -> Task<Message> {
-        let Some(drag) = self.drag.as_ref().filter(|drag| drag.list && drag.moved) else {
+        let Some(drag) = self
+            .drag
+            .as_ref()
+            .filter(|drag| drag.list && drag.moved)
+            .cloned()
+        else {
             return Task::none();
         };
+        let valid = drag.list_target.is_some_and(|target| {
+            target == screen
+                && self
+                    .screens
+                    .iter()
+                    .any(|s| super::list_drag::target_from_screen(s) == screen)
+        });
+        let legacy = drag.list_target.is_none()
+            && self.screens.len() <= 1
+            && self
+                .screens
+                .iter()
+                .any(|s| super::list_drag::target_from_screen(s) == screen);
+        self.drag = None;
+        self.list_drag_panel = None;
+        if !valid && !legacy {
+            return Task::none();
+        }
         let target = drag.window;
+        if self.is_batch_selection() {
+            if let Some(index) = self
+                .screens
+                .iter()
+                .position(|s| super::list_drag::target_from_screen(s) == screen)
+            {
+                self.preview_batch_move(index);
+            }
+            return Task::none();
+        }
         self.drag = None;
         self.run_command(target, super::commands::Command::MoveToScreen(screen))
     }
@@ -147,9 +236,13 @@ impl App {
             return;
         };
         let (window, screen, state, rect) = (win.target(), win.screen, win.state, win.rect);
+        if screen >= self.screens.len() {
+            return;
+        }
         self.status.clear();
-        self.select_window(hwnd, self.control_pressed);
-        if self.control_pressed {
+        let extended = self.control_pressed || self.shift_pressed;
+        self.select_window(hwnd, extended);
+        if extended {
             return;
         }
         self.layout_viewport = viewport;
@@ -164,6 +257,9 @@ impl App {
             pressed: Instant::now(),
             moved: false,
             list: false,
+            minimized: state == WindowState::Minimized,
+            list_hover: None,
+            list_target: None,
             target: None,
             window,
             before: None,
@@ -209,6 +305,9 @@ impl App {
             return Task::none();
         }
         drag.moved = true;
+        if drag.minimized {
+            return Task::none();
+        }
         let drag = drag.clone();
         let hwnd = drag.hwnd;
         self.layout_viewport = viewport;

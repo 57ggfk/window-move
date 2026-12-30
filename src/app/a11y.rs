@@ -207,6 +207,17 @@ impl App {
             crate::i18n::tr(language, "offscreen"),
             A11yRole::Button,
         );
+        let hidden = tree.push(
+            Some(toolbar),
+            "window-move:toolbar:hidden",
+            crate::i18n::tr(language, "hidden_title"),
+            A11yRole::Button,
+        );
+        tree.nodes[hidden].name = format!(
+            "{} ({})",
+            crate::i18n::tr(language, "hidden_title"),
+            self.hidden.len()
+        );
         let templates = tree.push(
             Some(toolbar),
             "window-move:toolbar:layout-templates",
@@ -427,6 +438,8 @@ mod tests {
     #[test]
     fn layout_view_reuses_logical_window_items() {
         let mut app = app();
+        app.windows[1].state = WindowState::Minimized;
+        app.select_window(202, false);
         app.view
             .group
             .update(iced_cube::toggle_group::Event::Toggle(ViewMode::Layout));
@@ -440,6 +453,8 @@ mod tests {
             2
         );
         assert_eq!(tree.find("window-move:window:202"), Some(9));
+        assert!(tree.nodes[9].selected);
+        assert!(tree.nodes[9].name.contains("最小化"));
     }
 
     #[test]

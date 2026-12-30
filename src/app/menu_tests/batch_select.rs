@@ -45,6 +45,25 @@ fn plain_click_selects_one_and_ctrl_click_toggles_the_set() {
 }
 
 #[test]
+fn right_click_keeps_a_selected_batch_and_offers_hide_selected() {
+    let mut app = three();
+    app.select_window(11, false);
+    app.select_window(22, true);
+    let _ = super::press_row(&mut app, 0, iced::mouse::Button::Right);
+    assert!(app.menu.state.is_open());
+    assert_eq!(app.selected_handles(), [11, 22]);
+    let menu = app.menu.state.menu();
+    assert!(menu.item(MenuItem::HideSelected).is_some());
+    assert!(menu.item(MenuItem::Hide).is_none());
+
+    super::press_row(&mut app, 2, iced::mouse::Button::Right);
+    assert_eq!(app.selected_handles(), [33]);
+    let menu = app.menu.state.menu();
+    assert!(menu.item(MenuItem::Hide).is_some());
+    assert!(menu.item(MenuItem::HideSelected).is_none());
+}
+
+#[test]
 fn losing_focus_clears_ctrl_so_the_next_click_is_a_single_selection() {
     let mut app = three();
     let _ = app.update(Message::ControlPressed(true));

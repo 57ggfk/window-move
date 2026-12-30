@@ -22,6 +22,12 @@ impl Rect {
     pub fn height(&self) -> i32 {
         self.bottom - self.top
     }
+
+    pub fn valid_restore_bounds(&self) -> bool {
+        (self.left, self.top) != (-32000, -32000)
+            && self.right.saturating_sub(self.left) > 1
+            && self.bottom.saturating_sub(self.top) > 1
+    }
     pub fn contains(&self, x: i32, y: i32) -> bool {
         x >= self.left && x < self.right && y >= self.top && y < self.bottom
     }
@@ -191,6 +197,24 @@ impl WindowPlacement {
         screens
             .iter()
             .position(|screen| screen.monitor == self.monitor)
+            .or_else(|| {
+                if !self.rect.valid_restore_bounds() {
+                    return None;
+                }
+                screens
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, screen)| self.rect.intersects(&screen.rect))
+                    .max_by_key(|(_, screen)| {
+                        let width = screen.rect.right.min(self.rect.right)
+                            - screen.rect.left.max(self.rect.left);
+                        let height = screen.rect.bottom.min(self.rect.bottom)
+                            - screen.rect.top.max(self.rect.top);
+                        i64::from(width) * i64::from(height)
+                    })
+                    .map(|(i, _)| i)
+            })
+            .or_else(|| screens.iter().position(|screen| screen.primary))
             .unwrap_or(0)
     }
 }

@@ -111,3 +111,83 @@ fn desktop_batch_template_and_restore_apply_to_every_selected_window() {
         destroy_fixture(hwnd);
     }
 }
+
+#[test]
+#[ignore = "requires a private Windows desktop with disposable fixtures"]
+fn desktop_shift_range_and_dragging_a_selected_row_keep_the_batch() {
+    let (mut app, handles) = desktop_list::<4>();
+    let rows: Vec<usize> = app
+        .window_groups()
+        .into_iter()
+        .flat_map(|(_, windows)| windows)
+        .map(|window| window.hwnd)
+        .collect();
+    assert_eq!(rows.len(), handles.len());
+    let before: Vec<_> = handles
+        .iter()
+        .map(|hwnd| win32::window_placement(*hwnd).unwrap())
+        .collect();
+
+    let _ = app.update(Message::ListRangeSelect(rows[0], false, false));
+    let _ = app.update(Message::ListRangeSelect(rows[2], true, false));
+    let mut expected: Vec<usize> = rows[..=2].to_vec();
+    expected.sort_unstable();
+    assert_eq!(app.selected_handles(), expected);
+    let _ = app.update(Message::ListRangeSelect(rows[1], true, false));
+    let mut shrunk = rows[..=1].to_vec();
+    shrunk.sort_unstable();
+    assert_eq!(app.selected_handles(), shrunk);
+    let _ = app.update(Message::ListRangeSelect(rows[2], true, false));
+    assert_eq!(app.selected_handles(), expected);
+
+    let _ = app.update(Message::ListDragStart(rows[1], 100., 100.));
+    assert_eq!(app.selected_handles(), expected);
+    let _ = app.update(Message::ListDragMove(140., 100.));
+    let destination = if app.screens.len() > 1 { 1 } else { 0 };
+    let target = if let Some(panel) = app.list_drag_panel.clone() {
+        let card = panel
+            .cards
+            .iter()
+            .find(|card| card.screen == destination)
+            .expect("destination screen card");
+        let point = card.rect.center();
+        let _ = app.update(Message::ListDragMove(point.x, point.y));
+        app.drag.as_ref().unwrap().list_target.unwrap()
+    } else {
+        app.screens[destination].target()
+    };
+    let _ = app.update(Message::ListDropTarget(target));
+    let preview = app.batch_preview().expect("batch preview after drag");
+    assert_eq!(preview.windows.len(), 3);
+    let previewed: Vec<usize> = preview
+        .windows
+        .iter()
+        .map(|window| window.target.hwnd)
+        .collect();
+    assert_eq!(previewed, expected);
+    let _ = app.update(Message::ConfirmBatch);
+    for hwnd in rows.iter().take(3) {
+        let moved = win32::window_placement(*hwnd).unwrap();
+        assert_eq!(moved.monitor, app.screens[destination].monitor);
+    }
+    let untouched = handles
+        .iter()
+        .position(|hwnd| *hwnd == rows[3])
+        .expect("fourth fixture");
+    assert_eq!(
+        win32::window_placement(rows[3]).unwrap(),
+        before[untouched],
+        "the fourth fixture stays where it was"
+    );
+    let _ = app.update(Message::UndoMove);
+    for (hwnd, placement) in handles.iter().zip(&before) {
+        assert_eq!(
+            win32::window_placement(*hwnd).unwrap(),
+            *placement,
+            "undo {hwnd}"
+        );
+    }
+    for hwnd in handles {
+        destroy_fixture(hwnd);
+    }
+}

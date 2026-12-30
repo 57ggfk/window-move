@@ -40,12 +40,12 @@ impl App {
             || self.manager_hwnd == 0
             || !crate::win32::tray::ensure_icon()
         {
-            return iced::exit();
+            return self.request_exit();
         }
         // Re-check visibility after hiding: a tray failure must never leave the
         // manager invisible with no way to recall it.
         if !crate::win32::set_manager_visible(self.manager_hwnd, false) {
-            return iced::exit();
+            return self.request_exit();
         }
         self.suspend_manager();
         self.tray_unavailable = false;
@@ -53,7 +53,7 @@ impl App {
             self.tray_unavailable = true;
             let _ = crate::win32::set_manager_visible(self.manager_hwnd, true);
             self.manager_state = ManagerState::Visible;
-            return iced::exit();
+            return self.request_exit();
         }
         if !self.tray_hint_shown {
             self.tray_hint_shown = true;

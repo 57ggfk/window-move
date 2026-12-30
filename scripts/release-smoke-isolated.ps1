@@ -29,12 +29,8 @@ try {
   Write-Host '=== 3. layout GUI launch + exit ==='
   Invoke-SmokeManager -Exe $exe -Layout
 
-  if ([SmokeWindow]::FindWindowW('Shell_TrayWnd', $null) -ne [IntPtr]::Zero) {
-    Write-Host '=== 4. default close + tray Open + tray Exit ==='
-    Invoke-SmokeManager -Exe $exe -CloseToTray
-  } else {
-    Write-Host 'SKIP: this desktop has no system tray'
-  }
+  Write-Host '=== 4. default close + tray lifecycle or safe exit fallback ==='
+  Invoke-SmokeManager -Exe $exe -CloseToTray
 
   Write-Host '=== SMOKE ISOLATED OK ==='
 } finally {

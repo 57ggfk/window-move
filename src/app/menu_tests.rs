@@ -8,9 +8,12 @@ use iced::mouse::{Button, Event::ButtonPressed};
 use iced::Point;
 use iced_cube::dropdown_menu;
 
+mod arrange;
 mod batch;
 mod batch_desktop;
 mod batch_select;
+mod hidden;
+mod ignore;
 mod layout_menu;
 mod movement;
 mod rendering;
@@ -550,6 +553,57 @@ fn destroy_fixture(hwnd: usize) {
     assert_ne!(unsafe { DestroyWindow(hwnd) }, 0);
 }
 
+// Isolated desktop tests write real settings. Give each test its own
+// LOCALAPPDATA directory under target so parallel runs cannot share files.
+pub(super) struct IsolatedSettings {
+    root: std::path::PathBuf,
+    previous: Option<std::ffi::OsString>,
+    file: std::path::PathBuf,
+}
+
+impl IsolatedSettings {
+    pub(super) fn new() -> Self {
+        let root = std::env::current_dir()
+            .unwrap()
+            .join("target")
+            .join(format!(
+                "desktop-test-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+        std::fs::create_dir_all(&root).unwrap();
+        let previous = std::env::var_os("LOCALAPPDATA");
+        std::env::set_var("LOCALAPPDATA", &root);
+        assert_eq!(
+            crate::settings::path(),
+            root.join("Window Move").join("settings.txt")
+        );
+        assert!(!crate::settings::path().exists());
+        let file = crate::settings::path();
+        Self {
+            root,
+            previous,
+            file,
+        }
+    }
+}
+
+impl Drop for IsolatedSettings {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.file);
+        let _ = std::fs::remove_file(self.file.with_extension("txt.tmp"));
+        let _ = std::fs::remove_dir(self.file.parent().unwrap());
+        let _ = std::fs::remove_dir(&self.root);
+        match &self.previous {
+            Some(value) => std::env::set_var("LOCALAPPDATA", value),
+            None => std::env::remove_var("LOCALAPPDATA"),
+        }
+    }
+}
+
 #[test]
 #[ignore = "requires a private Windows desktop with disposable fixtures"]
 fn desktop_template_moves_the_selected_window_and_undoes_it() {
@@ -604,6 +658,25 @@ fn desktop_list<const N: usize>() -> (App, [usize; N]) {
         ..App::default()
     };
     app.apply_choices(LanguageMode::SimplifiedChinese, ThemeMode::System);
+    let expected = crate::settings::load().ignore_rules.join(";");
+    assert_eq!(
+        app.ignore_rules,
+        parse_rules(&expected),
+        "desktop fixture must run with an isolated LOCALAPPDATA"
+    );
+    let owned: Vec<_> = win32::enumerate_windows(0, &app.screens)
+        .into_iter()
+        .filter(|win| win.pid == std::process::id())
+        .map(|win| win.hwnd)
+        .collect();
+    assert!(
+        owned.is_empty(),
+        "leaked fixture windows before test: {owned:?}"
+    );
+    let before = win32::enumerate_windows(0, &app.screens)
+        .into_iter()
+        .filter(|win| win.pid == std::process::id())
+        .count();
     let handles = std::array::from_fn(|index| {
         let class: Vec<_> = "STATIC\0".encode_utf16().collect();
         let title: Vec<_> = format!("MenuFixture{index}\0").encode_utf16().collect();
@@ -632,6 +705,15 @@ fn desktop_list<const N: usize>() -> (App, [usize; N]) {
         app.windows.push(win);
         hwnd
     });
+    let after = win32::enumerate_windows(0, &app.screens)
+        .into_iter()
+        .filter(|win| win.pid == std::process::id())
+        .count();
+    assert_eq!(
+        after - handles.len(),
+        before,
+        "leaked fixture window before test"
+    );
     (app, handles)
 }
 

@@ -4,6 +4,16 @@ use std::ffi::c_void;
 pub(super) type HMONITOR = *mut c_void;
 pub(super) type HDC = *mut c_void;
 
+#[link(name = "dwmapi")]
+extern "system" {
+    pub(super) fn DwmGetWindowAttribute(
+        hwnd: HWND,
+        attribute: u32,
+        value: *mut c_void,
+        size: u32,
+    ) -> i32;
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct RawRect {
@@ -75,6 +85,7 @@ extern "system" {
     pub(super) fn GetWindowTextW(hwnd: HWND, text: *mut u16, max: i32) -> i32;
     pub(super) fn GetWindowRect(hwnd: HWND, rect: *mut RawRect) -> i32;
     pub(super) fn MonitorFromWindow(hwnd: HWND, flags: u32) -> HMONITOR;
+    pub(super) fn MonitorFromRect(rect: *const RawRect, flags: u32) -> HMONITOR;
     pub(super) fn GetWindowThreadProcessId(hwnd: HWND, pid: *mut u32) -> u32;
     pub(super) fn IsIconic(hwnd: HWND) -> i32;
     pub(super) fn IsZoomed(hwnd: HWND) -> i32;

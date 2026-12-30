@@ -3,6 +3,20 @@ using System;
 using System.Runtime.InteropServices;
 using System.Text;
 public static class SmokeWindow {
+  [StructLayout(LayoutKind.Sequential)]
+  struct NotifyIconIdentifier {
+    public uint cbSize;
+    public IntPtr hWnd;
+    public uint uID;
+    public Guid guidItem;
+  }
+  [StructLayout(LayoutKind.Sequential)]
+  struct NativeRect {
+    public int Left;
+    public int Top;
+    public int Right;
+    public int Bottom;
+  }
   delegate bool EnumCallback(IntPtr hwnd, IntPtr data);
   [DllImport("user32.dll")]
   static extern bool EnumWindows(EnumCallback callback, IntPtr data);
@@ -18,6 +32,18 @@ public static class SmokeWindow {
   public static extern bool PostMessageW(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
   [DllImport("user32.dll", SetLastError = true)]
   public static extern int GetWindowLongW(IntPtr hwnd, int index);
+  [DllImport("shell32.dll")]
+  static extern int Shell_NotifyIconGetRect(ref NotifyIconIdentifier identifier, out NativeRect rect);
+
+  public static bool HasTrayIcon(IntPtr hwnd, uint id) {
+    var identifier = new NotifyIconIdentifier {
+      cbSize = (uint)Marshal.SizeOf(typeof(NotifyIconIdentifier)),
+      hWnd = hwnd,
+      uID = id
+    };
+    NativeRect rect;
+    return Shell_NotifyIconGetRect(ref identifier, out rect) == 0;
+  }
 
   // An IME overlay can be the first visible unowned window of the same process.
   public static IntPtr Find(int pid, string title) {
@@ -77,7 +103,33 @@ function Wait-SmokeManagerExit([Diagnostics.Process]$Process, [int]$TimeoutMs) {
   if ($Process.ExitCode -ne 0) { throw "Manager returned exit code $($Process.ExitCode)" }
 }
 
-function Test-SmokeTrayClose([Diagnostics.Process]$Process, [IntPtr]$Handle) {
+function Test-SmokeTrayIcon([Diagnostics.Process]$Process) {
+  if ([SmokeWindow]::FindWindowW('Shell_TrayWnd', $null) -eq [IntPtr]::Zero) {
+    return $false
+  }
+  $tray = [SmokeWindow]::FindWindowW('WindowMoveTray', $null)
+  $owner = 0
+  if ($tray -eq [IntPtr]::Zero -or
+      ![SmokeWindow]::GetWindowThreadProcessId($tray, [ref]$owner) -or
+      $owner -ne $Process.Id) {
+    return $false
+  }
+  $deadline = [datetime]::UtcNow.AddSeconds(2)
+  do {
+    if ([SmokeWindow]::HasTrayIcon($tray, 1)) { return $true }
+    Start-Sleep -Milliseconds 50
+  } while ([datetime]::UtcNow -lt $deadline)
+  return $false
+}
+
+function Test-SmokeTrayClose([Diagnostics.Process]$Process, [IntPtr]$Handle, [int]$TimeoutMs) {
+  if (!(Test-SmokeTrayIcon $Process)) {
+    Write-Host 'INFO: tray icon unavailable; verifying default close exits normally'
+    Close-SmokeWindow $Process $Handle $managerTitle
+    Wait-SmokeManagerExit $Process $TimeoutMs
+    return
+  }
+
   $tray = [SmokeWindow]::FindWindowW('WindowMoveTray', $null)
   $owner = 0
   foreach ($command in 1, 3) { # Tray menu Open, then Exit
@@ -89,7 +141,12 @@ function Test-SmokeTrayClose([Diagnostics.Process]$Process, [IntPtr]$Handle) {
     while ([SmokeWindow]::IsWindowVisible($Handle) -and [datetime]::UtcNow -lt $deadline) {
       Start-Sleep -Milliseconds 50
     }
-    if ([SmokeWindow]::IsWindowVisible($Handle) -or $Process.WaitForExit(200)) {
+    if ($Process.WaitForExit(200)) {
+      $Process.Refresh()
+      $code = if ($Process.HasExited) { $Process.ExitCode } else { 'unknown' }
+      throw "Tray icon was available but WM_CLOSE exited (code $code)"
+    }
+    if ([SmokeWindow]::IsWindowVisible($Handle)) {
       throw 'Expected WM_CLOSE to hide the manager and keep it running'
     }
     if (![SmokeWindow]::GetWindowThreadProcessId($tray, [ref]$owner) -or $owner -ne $Process.Id) {
@@ -132,7 +189,7 @@ function Invoke-SmokeManager {
     $handle = Wait-SmokeWindowFor $manager $managerTitle $WaitSeconds
     if ($Check) { & $Check $manager $handle }
     if ($CloseToTray) {
-      Test-SmokeTrayClose $manager $handle
+      Test-SmokeTrayClose $manager $handle $TimeoutMs
     } else {
       Close-SmokeWindow $manager $handle $managerTitle
     }

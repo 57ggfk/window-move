@@ -1,7 +1,7 @@
-use super::ffi::{GetWindowPlacement, NativePlacement, SetWindowPlacement};
+use super::ffi::{GetWindowPlacement, NativePlacement, RawRect, SetWindowPlacement};
 use super::{is_current, window_placement};
 use crate::i18n::errors;
-use crate::model::{Screen, ScreenTarget, WindowPlacement, WindowState, WindowTarget};
+use crate::model::{Rect, Screen, ScreenTarget, WindowPlacement, WindowState, WindowTarget};
 use std::io;
 use std::mem;
 
@@ -87,4 +87,97 @@ pub(crate) fn restore_position(
         return Err(io::Error::other(errors::RESTORE_FAILED));
     }
     Ok(current.placement)
+}
+
+fn drop_rect(rect: Rect, screen: &Screen, point: Option<(i32, i32)>, workspace: bool) -> RawRect {
+    let work = screen.work_rect.unwrap_or(screen.rect);
+    let (w, h) = (rect.width(), rect.height());
+    let (x, y) = point.unwrap_or((work.left + work.width() / 2, work.top + work.height() / 2));
+    let mut left = (x - w / 2).clamp(work.left, (work.right - w).max(work.left));
+    let mut top = (y - h / 2).clamp(work.top, (work.bottom - h).max(work.top));
+    if workspace {
+        left -= work.left - screen.rect.left;
+        top -= work.top - screen.rect.top;
+    }
+    RawRect {
+        left,
+        top,
+        right: left + w,
+        bottom: top + h,
+    }
+}
+
+/// Commit the drop through WINDOWPLACEMENT so crossing a monitor boundary
+/// while the pointer is down never restores or activates the source.
+pub(crate) fn move_minimized(
+    before: WindowPosition,
+    screens: &[Screen],
+    destination: ScreenTarget,
+    point: Option<(i32, i32)>,
+) -> io::Result<WindowPlacement> {
+    let index = destination
+        .index_in(screens)
+        .ok_or_else(|| io::Error::other("Display changed"))?;
+    let rect = before.placement.rect;
+    if before.placement.state != WindowState::Minimized
+        || !rect.valid_restore_bounds()
+        || before.screen.index_in(screens).is_none()
+        || !is_current(before.target)
+    {
+        return Err(io::Error::other("Invalid restore position"));
+    }
+    let mut next = before;
+    next.screen = destination;
+    next.native.normal_position = drop_rect(
+        rect,
+        &screens[index],
+        point,
+        super::windows::uses_workspace(before.target.hwnd),
+    );
+    if point.is_some() {
+        const WPF_RESTORETOMAXIMIZED: u32 = 2;
+        next.native.flags &= !WPF_RESTORETOMAXIMIZED;
+        next.placement.state = WindowState::Normal;
+    }
+    restore_position(next, screens).or_else(|error| {
+        if is_current(before.target)
+            && window_placement(before.target.hwnd).is_some_and(|now| before.changed(now))
+        {
+            restore_position(before, &super::enumerate_screens()?)?;
+        }
+        Err(error)
+    })
+}
+
+#[test]
+fn minimized_drop_uses_target_workspace_and_clamps_to_taskbar() {
+    let screen = Screen {
+        monitor: 5,
+        dpi: 144,
+        primary: false,
+        rect: Rect {
+            left: -1600,
+            top: -200,
+            right: 0,
+            bottom: 700,
+        },
+        work_rect: Some(Rect {
+            left: -1540,
+            top: -160,
+            right: 0,
+            bottom: 700,
+        }),
+    };
+    let rect = Rect {
+        right: 400,
+        bottom: 240,
+        ..Default::default()
+    };
+    let point = Some((-1590, -185));
+    let regular = drop_rect(rect, &screen, point, true);
+    assert_eq!((regular.left, regular.top), (-1600, -200));
+    let tool = drop_rect(rect, &screen, point, false);
+    assert_eq!((tool.left, tool.top), (-1540, -160));
+    let centered = drop_rect(rect, &screen, None, true);
+    assert_eq!((centered.left, centered.top), (-1030, 110));
 }

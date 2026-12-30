@@ -24,3 +24,11 @@ Win32 执行放在 `src/win32/batch.rs`：`execute_batch` 先枚举屏幕并对�
 5. `src/app/view.rs`、`src/app/list.rs`、`src/app/canvas.rs`：批量侧栏、预览面板、两种视图的多选高亮。
 6. `src/i18n.rs`：三十个新词条的三语文案。
 7. `src/app/menu_tests/batch_select.rs`、`src/app/menu_tests/batch_desktop.rs`：交互回归与真机 ignored 测试。
+
+## Shift 连续扩选
+
+- `src/batch/range.rs` 新增纯 `RangeSelection`：保存实际选择集合、锚点、端点、追加选择基线（`base`）与 `additive` 标志。非追加区间直接替换为 `rows[anchor..=endpoint]`；追加区间始终计算为 `base ∪ rows[anchor..=endpoint]`，因此反向移动端点会收缩区间，同时保留追加前的选择。可见行顺序由 `window_groups` 展平，天然跨屏并遵循当前搜索过滤。
+- `src/app/multi_select.rs` 的 `select_with_modifiers`、`extend_selection` 复用该纯状态：`Shift+点击` 连续扩缩，`Ctrl+Shift+点击` 追加，`Shift+Up/Down` 以当前端点移动并返回 `Reveal` 滚动任务；锚点/端点失效或被过滤时，优先回退到当前可见选中行，否则按方向选择可见首/尾行作为新锚点，不保留已消失句柄。查询变化只清理不可见锚点/端点，不丢弃既有选择。
+- `src/app/input.rs` 在 `InputLayer` 内维护同一事件批次的修饰键状态，确保 `ModifiersChanged` 与鼠标按下同批到达时仍按 Shift/Ctrl 路由；`Message::ListRangeSelect` 与现有 `ListPress` 分离，不启动拖动。
+- `src/app/drag.rs` 在列表拖动已选行时保留批量选择；未移动的普通点击在释放时恢复单选。`src/app/tracking.rs` 在窗口消失时走 `refresh_multi_select`，同步清理范围状态。
+- 验证：`src/app/range_select_tests.rs` 覆盖扩缩、反向、追加、筛选顺序、跨屏、锚点失效、滚动、同批修饰键与拖拽保留；`src/app/menu_tests/batch_desktop.rs` 用隔离桌面夹具验证真实批量移屏与撤销；`src/app/menu_tests/rendering/range_select.rs` 输出三语/深浅色/窄窗前后截图矩阵。

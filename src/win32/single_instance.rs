@@ -219,6 +219,7 @@ pub struct Bindings {
     hwnd: usize,
     pub toggle: Option<HotKey>,
     pub move_foreground: Option<HotKey>,
+    pub hide_foreground: Option<HotKey>,
 }
 
 impl Bindings {
@@ -235,18 +236,21 @@ impl Bindings {
         &mut self,
         toggle: Option<HotKey>,
         move_foreground: Option<HotKey>,
+        hide_foreground: Option<HotKey>,
         save: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<()> {
         if self.hwnd == 0 || unsafe { IsWindow(self.hwnd) } == 0 {
             return Err(io::Error::other(errors::HOTKEY_WINDOW));
         }
-        if toggle.is_some() && toggle == move_foreground {
-            return Err(io::Error::from_raw_os_error(
-                ERROR_HOTKEY_ALREADY_EXISTS as i32,
-            ));
+        let new = [toggle, move_foreground, hide_foreground];
+        for (index, key) in new.iter().enumerate() {
+            if key.is_some() && new[..index].contains(key) {
+                return Err(io::Error::from_raw_os_error(
+                    ERROR_HOTKEY_ALREADY_EXISTS as i32,
+                ));
+            }
         }
-        let old = [self.toggle, self.move_foreground];
-        let new = [toggle, move_foreground];
+        let old = [self.toggle, self.move_foreground, self.hide_foreground];
         let mut staged = Vec::new();
         let result = new
             .into_iter()
@@ -283,13 +287,17 @@ impl Bindings {
         }
         self.toggle = toggle;
         self.move_foreground = move_foreground;
+        self.hide_foreground = hide_foreground;
         Ok(())
     }
 }
 
 impl Drop for Bindings {
     fn drop(&mut self) {
-        for key in [self.toggle, self.move_foreground].into_iter().flatten() {
+        for key in [self.toggle, self.move_foreground, self.hide_foreground]
+            .into_iter()
+            .flatten()
+        {
             unsafe { UnregisterHotKey(self.hwnd, key.registration_id()) };
         }
     }
@@ -435,12 +443,12 @@ mod tests {
         let mut bindings = Bindings::new(primary.hwnd());
         let old_key = u32::from(old.key);
         bindings
-            .replace(Some(old), Some(occupied), || Ok(()))
+            .replace(Some(old), Some(occupied), None, || Ok(()))
             .unwrap();
         let probe = || unsafe { RegisterHotKey(0, 55, old.flags(), old_key) };
         assert_eq!(probe(), 0, "missing initial registration");
         assert!(bindings
-            .replace(Some(occupied), Some(occupied), || Ok(()))
+            .replace(Some(occupied), Some(occupied), None, || Ok(()))
             .is_err());
         assert_eq!(probe(), 0, "lost old binding on conflict");
         let new = HotKey::parse("ctrl+alt+j").unwrap();
@@ -449,23 +457,25 @@ mod tests {
             0
         );
         assert!(bindings
-            .replace(Some(new), Some(occupied), || Ok(()))
+            .replace(Some(new), Some(occupied), None, || Ok(()))
             .is_err());
         assert_eq!(probe(), 0, "lost old binding on external conflict");
         unsafe { UnregisterHotKey(0, 56) };
         assert!(bindings
-            .replace(Some(new), Some(occupied), || Err(io::Error::other("save")))
+            .replace(Some(new), Some(occupied), None, || Err(io::Error::other(
+                "save"
+            )))
             .is_err());
         assert_eq!(probe(), 0, "lost old binding after save failed");
         bindings
-            .replace(Some(new), Some(occupied), || Ok(()))
+            .replace(Some(new), Some(occupied), None, || Ok(()))
             .unwrap();
         assert_ne!(probe(), 0, "old binding was not released");
         unsafe { UnregisterHotKey(0, 55) };
         bindings
-            .replace(Some(occupied), Some(new), || Ok(()))
+            .replace(Some(occupied), Some(new), None, || Ok(()))
             .unwrap();
-        bindings.replace(None, None, || Ok(())).unwrap();
+        bindings.replace(None, None, None, || Ok(())).unwrap();
         assert_ne!(
             unsafe { RegisterHotKey(0, 56, new.flags(), u32::from(new.key)) },
             0

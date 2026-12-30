@@ -15,7 +15,9 @@ Windows 10/11 屏幕布局管理器：把任意窗口快速移动到任意屏幕
 - 右侧操作面板固定占位：移动到屏幕、居中、激活到前台、最大化/最小化/还原、置顶/取消置顶、关闭
 - 本工具置顶开关（默认置顶），视图切换使用二元开关
 - 缩略图：`PrintWindow(PW_RENDERFULLCONTENT)` 真实抓图，失败窗口回退占位
-- 已列出的窗口移动、缩放、最大化或还原后，列表和布局会自动更新该窗口的缩略图。最小化后显示占位图。仅窗口内容改变时，可点击“刷新”重新抓图。
+- 所选窗口隐藏：右键/Ctrl 或 Shift 多选批量隐藏，工具栏计数浮层、托盘子菜单与可配置前台隐藏快捷键；账本记录原屏、位置、大小与状态，正常退出自动恢复，崩溃后提供恢复入口并拒绝复用句柄
+- 忽略管理与范围明确的快速排列：右键「更多操作」忽略窗口或应用，设置中心逐条管理并兼容旧排除规则；排列当前屏幕或已选窗口前先预览参与名单、目标屏幕与跳过原因，确认后整组撤销
+- 已列出的窗口移动、缩放、最大化或还原后，列表和布局会自动更新该窗口的缩略图。最小化窗口以应用图标列在所属屏幕下方，可拖到其他屏幕的栏内保持最小化，或拖到画布还原。仅窗口内容改变时，可点击“刷新”重新抓图。
 - CLI：`list` / `move` / `--move-to-screen` / `--window-action`
 
 ## 快速开始
@@ -75,10 +77,10 @@ pwsh -NoProfile -File ./scripts/smoke-full.ps1
 | --- | --- |
 | CLI | [cli.rs](src/cli.rs) 解析命令并调用共享窗口操作，不启动 GUI |
 | 共享数据与计算 | [model.rs](src/model.rs) 定义窗口和屏幕；[layout.rs](src/layout.rs) 负责坐标映射、滚动、绘制次序和命中；[search.rs](src/search.rs) 实现检索。均不调用 Win32 或依赖 iced |
-| 应用状态 | [app/mod.rs](src/app/mod.rs) 定义状态、消息和启动订阅；[update.rs](src/app/update.rs) 分发消息；[commands.rs](src/app/commands.rs) 为侧栏、菜单和快捷键统一核实目标并执行命令 |
+| 应用状态 | [app/mod.rs](src/app/mod.rs) 定义状态、消息和启动订阅；[update.rs](src/app/update.rs) 分发消息；[commands.rs](src/app/commands.rs) 为侧栏、菜单和快捷键统一核实目标并执行命令；[hidden.rs](src/app/hidden.rs) 管理隐藏/恢复流程 |
 | 视图与交互 | [view.rs](src/app/view.rs) 组合工具栏与侧栏；[list.rs](src/app/list.rs) 和 [canvas.rs](src/app/canvas.rs) 绘制列表和布局；[drag.rs](src/app/drag.rs) 处理拖动；[menu.rs](src/app/menu.rs)、[input.rs](src/app/input.rs) 和 [shortcuts.rs](src/app/shortcuts.rs) 分管菜单、事件路由和快捷键 |
 | 窗口变化与预览 | [tracking.rs](src/app/tracking.rs) 观察并同步已有窗口；[preview.rs](src/app/preview.rs) 异步请求缩略图、缓存并拒绝过期结果。绘制代码不抓图 |
-| Windows 平台层 | [win32.rs](src/win32.rs) 向 CLI 与 GUI 提供统一接口；[win32/](src/win32/) 内部分离原生绑定、屏幕和窗口枚举、窗口操作、管理器图标与 GDI 抓图 |
+| Windows 平台层 | [win32.rs](src/win32.rs) 向 CLI 与 GUI 提供统一接口；[win32/](src/win32/) 内部分离原生绑定、屏幕和窗口枚举、窗口操作、管理器图标、GDI 抓图与 [隐藏/恢复原语](src/win32/hidden.rs)；[hidden.rs](src/hidden.rs) 保存可审计账本 |
 
 ## 说明
 

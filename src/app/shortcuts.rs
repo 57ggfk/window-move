@@ -22,6 +22,8 @@ pub(super) enum Shortcut {
     Find,
     Previous,
     Next,
+    ExtendPrevious,
+    ExtendNext,
     Activate,
     Escape,
     MoveToCursor,
@@ -51,6 +53,16 @@ pub(super) fn shortcut(
         {
             Some(Shortcut::MoveToCursor)
         }
+        (Key::Named(Named::ArrowUp), m)
+            if m == Modifiers::SHIFT || m == Modifiers::CTRL | Modifiers::SHIFT =>
+        {
+            Some(Shortcut::ExtendPrevious)
+        }
+        (Key::Named(Named::ArrowDown), m)
+            if m == Modifiers::SHIFT || m == Modifiers::CTRL | Modifiers::SHIFT =>
+        {
+            Some(Shortcut::ExtendNext)
+        }
         (_, m) if !m.is_empty() => None,
         (Key::Named(Named::ArrowUp), _) => Some(Shortcut::Previous),
         (Key::Named(Named::ArrowDown), _) => Some(Shortcut::Next),
@@ -72,6 +84,9 @@ pub(super) fn composition(event: &Event) -> Option<bool> {
 
 impl App {
     pub(super) fn handle_shortcut(&mut self, key: Shortcut, focused: bool) -> Task<Message> {
+        if key == Shortcut::Escape && self.drag.as_ref().is_some_and(|drag| drag.minimized) {
+            return self.drag_end();
+        }
         if !focused
             || self.blurred
             || self.composing
@@ -81,6 +96,7 @@ impl App {
             || (self.is_batch_selection()
                 && matches!(key, Shortcut::Activate | Shortcut::MoveToCursor))
             || (self.multi_select.preview.is_some() && key != Shortcut::Escape)
+            || (self.arrange_preview.is_some() && key != Shortcut::Escape)
         {
             return Task::none();
         }
@@ -98,15 +114,23 @@ impl App {
             }
             Shortcut::Find => iced::widget::operation::focus(SEARCH),
             Shortcut::Escape => {
+                if self.arrange_preview.is_some() {
+                    self.cancel_arrange();
+                    return Task::none();
+                }
                 if self.multi_select.preview.is_some() {
                     self.cancel_batch();
                     return Task::none();
                 }
-                self.query.clear();
-                Task::none()
+                self.update(Message::Query(String::new()))
             }
             Shortcut::Next | Shortcut::Previous if self.view.mode() == ViewMode::List => {
                 self.navigate(key == Shortcut::Next)
+            }
+            Shortcut::ExtendNext | Shortcut::ExtendPrevious
+                if self.view.mode() == ViewMode::List =>
+            {
+                self.extend_selection(key == Shortcut::ExtendNext, self.control_pressed)
             }
             Shortcut::Activate => {
                 let Some(target) = self.visible_target() else {
@@ -176,6 +200,10 @@ impl Reveal {
             viewport: None,
             offset: None,
         }
+    }
+
+    pub(super) fn into_task<T: Send + 'static>(self) -> Task<T> {
+        widget::operate(self)
     }
 
     pub(super) fn sidebar_focus() -> Self {

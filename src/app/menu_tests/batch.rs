@@ -47,6 +47,22 @@ fn shortcut_ctrl_and_click_in_one_batch_extend_then_reduce_the_selection() {
 }
 
 #[test]
+fn shortcut_shift_and_click_extends_the_selection_like_ctrl() {
+    let mut app = sample();
+    app.select_window(22, false);
+    let mut view = View::default();
+    let click = [
+        Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::SHIFT)),
+        Event::Mouse(ButtonPressed(Button::Left)),
+        Event::Mouse(mouse::Event::ButtonReleased(Button::Left)),
+        Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::empty())),
+    ];
+    let messages = view.send(&mut app, &click);
+    assert_eq!(app.selected_handles(), [11, 22], "{messages:?}");
+    assert!(!app.control_pressed);
+}
+
+#[test]
 fn shortcut_template_escape_does_not_clear_the_query() {
     let mut app = sample();
     app.query = "Fixture".into();

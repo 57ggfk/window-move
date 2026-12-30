@@ -282,7 +282,7 @@ fn shortcut_settings_editor_keeps_focus_and_blocks_window_shortcuts() {
         &Limits::new(Size::ZERO, Size::new(1080., 760.)),
     );
     let layout = Layout::new(&root);
-    for id in ["toggle-binding", "foreground-binding", "exclusion-rules"] {
+    for id in ["toggle-binding", "foreground-binding", "ignore-rules"] {
         view.as_widget_mut().operate(
             &mut tree,
             layout,
@@ -325,11 +325,7 @@ fn shortcut_settings_editor_keeps_focus_and_blocks_window_shortcuts() {
         assert!(
             matches!(
                 messages.as_slice(),
-                [
-                    Message::SaveHotKey
-                        | Message::SaveForegroundHotKey
-                        | Message::SaveExclusionRules
-                ]
+                [Message::SaveHotKey | Message::SaveForegroundHotKey | Message::SaveIgnoreRules]
             ),
             "{id} {messages:?}"
         );

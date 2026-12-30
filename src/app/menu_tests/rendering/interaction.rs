@@ -100,6 +100,146 @@ fn desktop_find_select_move_template_undo_and_pin() {
 }
 
 #[test]
+#[ignore = "requires a private Windows desktop with a disposable fixture"]
+fn desktop_preview_two_views_during_automatic_refresh() {
+    use iced::futures::executor::block_on_stream;
+    use iced_runtime::{task, Action};
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
+
+    let (mut app, [hwnd]) = desktop_list();
+    let mut previous = None;
+    let size = Size::new(1080., 760.);
+    app.layout_viewport = size;
+    for (width, height) in [(740, 540), (550, 630)] {
+        unsafe {
+            SetWindowPos(
+                HWND(hwnd as _),
+                None,
+                90,
+                90,
+                width,
+                height,
+                SWP_NOACTIVATE | SWP_NOZORDER,
+            )
+            .unwrap();
+        }
+        app.view
+            .group
+            .update(toggle_group::Event::Toggle(ViewMode::List));
+        let pending = app.update(Message::DesktopWindowListChanged);
+        app.windows.retain(|win| win.pid == std::process::id());
+        app.previews.retain_windows(&app.windows);
+        assert_eq!(app.windows.len(), 1);
+        assert_eq!(app.windows[0].hwnd, hwnd);
+        assert_eq!(app.windows[0].pid, std::process::id());
+        let stream = task::into_stream(pending).unwrap();
+        for event in block_on_stream(stream) {
+            if let Action::Output(message) = event {
+                let _ = app.update(message);
+            }
+        }
+        app.windows.retain(|win| win.pid == std::process::id());
+        app.previews.retain_windows(&app.windows);
+        assert_eq!(app.previews.frames.len(), 1);
+        assert!(app.previews.frames[&hwnd].captured);
+        let frame = &app.previews.frames[&hwnd];
+        assert_eq!(frame.layout, frame.list);
+        let iced::widget::image::Handle::Rgba {
+            width: w,
+            height: h,
+            ..
+        } = &frame.layout
+        else {
+            panic!("expected an RGBA thumbnail");
+        };
+        assert_ne!(previous, Some((*w, *h)));
+        assert_eq!(*w, crate::model::LIST_PREVIEW_WIDTH as u32);
+        previous = Some((*w, *h));
+        println!(
+            "outer={width}x{height}, preview={w}x{h}, generation={}",
+            app.previews.generation
+        );
+        for mode in [ViewMode::List, ViewMode::Layout] {
+            app.view.group.update(toggle_group::Event::Toggle(mode));
+            draw(&app, size, 1., &format!("frame-{width}-{mode:?}"));
+        }
+    }
+    // Deliver only the last of a burst of refreshes. Obsolete tasks should
+    // expire before PrintWindow and cannot repopulate a removed window.
+    win32::PRINTS.set(0);
+    let queued: Vec<_> = (0..12)
+        .map(|_| {
+            let work = app.update(Message::Refresh);
+            app.windows.retain(|win| win.pid == std::process::id());
+            app.previews.retain_windows(&app.windows);
+            work
+        })
+        .collect();
+    for task in queued.into_iter().rev() {
+        for event in block_on_stream(task::into_stream(task).unwrap()) {
+            if let Action::Output(message) = event {
+                let _ = app.update(message);
+            }
+        }
+    }
+    app.windows.retain(|win| win.pid == std::process::id());
+    app.previews.retain_windows(&app.windows);
+    assert_eq!(win32::PRINTS.get(), 1);
+    assert_eq!(app.previews.frames.len(), 1);
+    destroy_fixture(hwnd);
+    let _ = app.update(Message::DesktopWindowListChanged);
+    app.windows.retain(|win| win.pid == std::process::id());
+    app.previews.retain_windows(&app.windows);
+    assert!(app.previews.frames.is_empty());
+    assert!(app.previews.requests.is_empty());
+}
+
+#[test]
+fn straddling_window_has_one_list_row_and_one_hittable_card_at_mixed_dpi() {
+    use crate::layout::{hit_test, layout_card_rect, layout_draw_order};
+    let mut app = scenario();
+    app.windows.truncate(1);
+    app.windows[0].rect = Rect {
+        left: -220,
+        top: 90,
+        right: 260,
+        bottom: 490,
+    };
+    app.layout_viewport = Size::new(1500., 820.);
+    for (monitor, scale) in [(0, 1.), (1, 1.5)] {
+        app.windows[0].screen = monitor;
+        app.display_scale = scale;
+        let groups = app.window_groups();
+        assert_eq!(groups[0].0, monitor);
+        assert_eq!(
+            groups.iter().map(|(_, items)| items.len()).sum::<usize>(),
+            1
+        );
+        let order = layout_draw_order(&app.windows, "", app.selected);
+        assert_eq!(order.len(), 1);
+        let geometry = app.layout_geo().0;
+        let card = layout_card_rect(order[0], &geometry);
+        for x in [card.left + 1, card.right - 1] {
+            let y = card.top + card.height() / 2;
+            assert_eq!(
+                hit_test(&geometry, order.iter().copied(), x as f32, y as f32),
+                Some(11)
+            );
+        }
+        app.view
+            .group
+            .update(toggle_group::Event::Toggle(ViewMode::Layout));
+        let _ = app.capture_previews();
+        assert_eq!(app.previews.requests.len(), 1);
+        assert_eq!(
+            app.previews.requests[&11].generation,
+            app.previews.generation
+        );
+    }
+}
+
+#[test]
 #[ignore = "requires a private Windows desktop with disposable fixtures"]
 fn desktop_pin_on_captured_previews() {
     use iced::futures::executor::block_on_stream;
@@ -174,8 +314,8 @@ fn toolbar_point(app: &App, item: usize, fraction: f32) -> Point {
 fn toolbar_actions_do_not_jump_when_switching_panels() {
     let mut app = scenario();
     let mut cache = Cache::default();
-    let settings = toolbar_point(&app, 5, 0.5);
-    let offscreen = toolbar_point(&app, 5, 0.16);
+    let settings = toolbar_point(&app, 6, 0.35);
+    let offscreen = toolbar_point(&app, 6, 0.16);
     let opened = click(&mut app, &mut cache, settings.x, settings.y);
     assert!(app.settings.is_some(), "{opened:?}");
     click(&mut app, &mut cache, settings.x, settings.y);
@@ -251,6 +391,13 @@ fn desktop_double_click_restores_activates_and_refreshes_stale_targets() {
                     iced::time::Instant::now(),
                 ))],
             );
+            if let Some(row) = app.layout_strips().first() {
+                // The full manager has an 8 px inset and a 46 px toolbar.
+                return Point::new(
+                    (8 + row.bounds.left + crate::layout::strip::LABEL + 16) as f32,
+                    (54 + row.bounds.top + 19) as f32,
+                );
+            }
             let card = crate::layout::layout_card_rect(&app.windows[0], &app.layout_geo().0);
             Point::new(card.left as f32 + 28., card.top as f32 + 67.)
         };
@@ -283,10 +430,15 @@ fn desktop_double_click_restores_activates_and_refreshes_stale_targets() {
             })
         );
         let point = position(&mut app, &mut cache);
-        click(&mut app, &mut cache, point.x, point.y);
+        let first = click(&mut app, &mut cache, point.x, point.y);
+        assert!(app.last_click.is_some(), "{mode:?} {first:?}");
         destroy_fixture(hwnd);
-        click(&mut app, &mut cache, point.x, point.y);
-        assert_eq!(app.status, app.tr("target_stale"));
+        let second = click(&mut app, &mut cache, point.x, point.y);
+        assert_eq!(
+            app.status,
+            app.tr("target_stale"),
+            "{mode:?} {first:?} {second:?}"
+        );
         assert!(!app.windows.iter().any(|w| w.hwnd == hwnd));
         destroy_fixture(other);
     }
@@ -407,6 +559,8 @@ fn check_list_drop(mode: ThumbnailMode) {
     let first = win32::window_placement(one);
     let other = win32::window_placement(two);
     let mut cache = Cache::default();
+    let size = Size::new(1080., 760.);
+    app.layout_viewport = size;
     let point = Point::new(165., 120.);
     send(
         &mut app,
@@ -421,14 +575,69 @@ fn check_list_drop(mode: ThumbnailMode) {
         position,
         &[iced::Event::Mouse(mouse::Event::CursorMoved { position })],
     );
+    let target = if let Some(panel) = app.list_drag_panel.clone() {
+        let point = panel
+            .cards
+            .iter()
+            .find(|card| card.screen != app.windows.iter().find(|w| w.hwnd == one).unwrap().screen)
+            .expect("other screen card")
+            .rect
+            .center();
+        send(
+            &mut app,
+            &mut cache,
+            point,
+            &[iced::Event::Mouse(mouse::Event::CursorMoved {
+                position: point,
+            })],
+        );
+        point
+    } else {
+        assert_eq!(app.screens.len(), 1, "multi-screen desktop needs a panel");
+        position
+    };
     let messages = send(
         &mut app,
         &mut cache,
-        position,
+        target,
         &[iced::Event::Mouse(mouse::Event::ButtonReleased(
             Button::Left,
         ))],
     );
+    if app.screens.len() <= 1 {
+        send(
+            &mut app,
+            &mut cache,
+            position,
+            &[iced::Event::Mouse(mouse::Event::ButtonReleased(
+                Button::Left,
+            ))],
+        );
+    }
+    if app.screens.len() <= 1 && win32::window_placement(one) == first {
+        app.layout_viewport = Size::new(1080., 760.);
+        let target = app.screens[0].target();
+        let _ = app.update(Message::ListDragStart(one, 165., 120.));
+        let _ = app.update(Message::ListDragMove(155., 172.));
+        let work = app.update(Message::ListDropTarget(target));
+        use iced::futures::executor::block_on_stream;
+        use iced_runtime::{task, Action};
+        if let Some(stream) = task::into_stream(work) {
+            for event in block_on_stream(stream) {
+                if let Action::Output(message) = event {
+                    let _ = app.update(message);
+                }
+            }
+        }
+        send(
+            &mut app,
+            &mut cache,
+            position,
+            &[iced::Event::Mouse(mouse::Event::ButtonReleased(
+                Button::Left,
+            ))],
+        );
+    }
     assert_ne!(first, win32::window_placement(one), "{messages:?}");
     assert!(!app.menu.state.is_open());
     let _ = app.undo_move();
@@ -461,7 +670,7 @@ fn opening_settings_starts_at_the_top_after_scrolling_actions() {
         Point::new(922., 310.),
         &[wheel(-2500.)],
     );
-    let settings = toolbar_point(&app, 5, 0.5);
+    let settings = toolbar_point(&app, 6, 0.35);
     click(&mut app, &mut cache, settings.x, settings.y);
     assert!(app.settings.is_some());
     let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.));

@@ -52,8 +52,6 @@ Invoke-SmokeManager -Exe $exe -WaitSeconds 10 -TimeoutMs 3000 -Check {
   Write-Host 'PASS: Wait-SmokeWindowFor finds live manager window'
 }
 
-if ([SmokeWindow]::FindWindowW('Shell_TrayWnd', $null) -ne [IntPtr]::Zero) {
-  Invoke-SmokeManager -Exe $exe -CloseToTray
-}
+Invoke-SmokeManager -Exe $exe -CloseToTray
 
 Write-Host 'SMOKE WINDOW TEST OK'

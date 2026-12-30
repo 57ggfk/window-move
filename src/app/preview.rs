@@ -1,7 +1,7 @@
 mod placeholder;
 
 use super::{App, Message, PrivacyMode, ThumbnailMode, ViewMode};
-use crate::exclusion::{is_excluded, ExclusionRule};
+use crate::ignore::{is_ignored, IgnoreRule};
 use crate::model::{Rect, WindowInfo, WindowState, LIST_PREVIEW_WIDTH};
 use crate::win32;
 use iced::widget::image;
@@ -71,6 +71,14 @@ pub(super) enum Source {
 }
 
 impl Source {
+    pub(super) fn for_window(self, win: &WindowInfo) -> Self {
+        if win.state == WindowState::Minimized {
+            Self::Icon
+        } else {
+            self
+        }
+    }
+
     pub(super) fn image(self, preview: Option<&Preview>, view: ViewMode) -> &image::Handle {
         if let Some(frame) = preview.filter(|frame| frame.source == self) {
             return match view {
@@ -86,9 +94,37 @@ impl Source {
     }
 }
 
+// The same thumbnail tier may cover a different window or aspect ratio
+// after a list refresh. Pure translations on one screen can reuse pixels.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PreviewSource {
+    Icon(u32),
+    Frame {
+        pid: u32,
+        size: (i32, i32),
+        state: WindowState,
+        screen: usize,
+    },
+}
+
+impl PreviewSource {
+    fn new(win: &WindowInfo, source: Source) -> Self {
+        if source == Source::Icon {
+            return Self::Icon(win.pid);
+        }
+        Self::Frame {
+            pid: win.pid,
+            size: (win.rect.width(), win.rect.height()),
+            state: win.state,
+            screen: win.screen,
+        }
+    }
+}
+
 pub(super) struct PreviewRequest {
+    pub(super) source: Source,
     pub(super) generation: u64,
-    pid: u32,
+    window: PreviewSource,
     active: Arc<()>,
     width: i32,
     upgrade: bool,
@@ -114,7 +150,7 @@ impl Preview {
 
     fn capture(
         win: &WindowInfo,
-        rules: &[ExclusionRule],
+        rules: &[IgnoreRule],
         source: Source,
         width: i32,
         active: impl Fn() -> bool,
@@ -130,20 +166,17 @@ impl Preview {
             Source::Glass => PrivacyMode::Glass,
             Source::Normal => PrivacyMode::Normal,
         };
-        let minimized = win.state == WindowState::Minimized;
-        if !minimized {
-            if let Some((width, height, mut pixels)) =
-                win32::capture_window(win, rules, mode, width, &active)
-            {
-                for pixel in pixels.chunks_exact_mut(4) {
-                    pixel.swap(0, 2);
-                    if source == Source::Normal {
-                        pixel[3] = 255;
-                    }
+        if let Some((width, height, mut pixels)) =
+            win32::capture_window(win, rules, mode, width, &active)
+        {
+            for pixel in pixels.chunks_exact_mut(4) {
+                pixel.swap(0, 2);
+                if source == Source::Normal {
+                    pixel[3] = 255;
                 }
-                let handle = image::Handle::from_rgba(width, height, pixels);
-                return Self::shared(source, handle, true);
             }
+            let handle = image::Handle::from_rgba(width, height, pixels);
+            return Self::shared(source, handle, true);
         }
         if source == Source::Glass || !active() {
             return Self::shared(source, private_preview().clone(), false);
@@ -151,9 +184,7 @@ impl Preview {
         let rect = win.rect;
         let icon = win32::window_icon(win.hwnd, win32::ICON_SIZE);
         let list = notepad_placeholder(240, 136, icon.as_deref());
-        let layout = if minimized {
-            list.clone()
-        } else {
+        let layout = {
             let ratio = rect.width().max(1) as f32 / rect.height().max(1) as f32;
             let width = (160.0 * ratio).round().clamp(128.0, 560.0) as usize;
             let height = (width as f32 / ratio).round().clamp(96.0, 384.0) as usize;
@@ -185,31 +216,40 @@ impl PreviewCache {
     }
 
     pub(super) fn remove(&mut self, hwnd: usize) {
-        self.frames.remove(&hwnd);
+        if self.frames.remove(&hwnd).is_some() {
+            self.revision += 1;
+        }
         self.requests.remove(&hwnd);
-        self.revision += 1;
     }
 
     pub(super) fn retain_windows(&mut self, windows: &[WindowInfo]) {
-        let pids: HashMap<_, _> = windows.iter().map(|win| (win.hwnd, win.pid)).collect();
+        let sources: HashMap<_, _> = windows
+            .iter()
+            .map(|win| {
+                (
+                    win.hwnd,
+                    PreviewSource::new(win, self.source.for_window(win)),
+                )
+            })
+            .collect();
         self.requests
-            .retain(|hwnd, request| pids.get(hwnd) == Some(&request.pid));
+            .retain(|hwnd, request| sources.get(hwnd) == Some(&request.window));
         let before = self.frames.len();
         self.frames
-            .retain(|hwnd, _| self.requests.contains_key(hwnd));
+            .retain(|hwnd, frame| self.requests.contains_key(hwnd) && frame.source == self.source);
         if self.frames.len() != before {
             self.revision += 1;
         }
     }
 
     pub(super) fn accept(&mut self, hwnd: usize, generation: u64, preview: Preview) {
-        if self.source == Source::Hidden || self.source != preview.source {
-            return;
-        }
         let Some(request) = self.requests.get(&hwnd) else {
             return;
         };
-        if request.generation != generation {
+        if request.generation != generation || request.source != preview.source {
+            return;
+        }
+        if preview.captured && request.source != self.source {
             return;
         }
         if !preview.captured
@@ -243,18 +283,32 @@ impl App {
         if self.hidden() {
             return Task::none();
         }
-        let source = self.preview_source();
-        if self.previews.source != source {
-            self.previews.clear();
-            self.previews.source = source;
+        let default_source = self.preview_source();
+        if self.previews.source != default_source {
+            // Compact rows and minimized windows share the very same icon request,
+            // so a switch to or from Icon can reuse matching frames in place.
+            let reuse = self.previews.source == Source::Icon
+                || default_source == Source::Icon && self.previews.source == Source::Normal;
+            if !reuse {
+                self.previews.clear();
+            }
+            self.previews.source = default_source;
+            self.previews.retain_windows(&self.windows);
         }
-        if source == Source::Hidden {
-            return Task::none();
+        if self.previews.source == Source::Icon
+            && self
+                .previews
+                .frames
+                .values()
+                .any(|frame| frame.source != Source::Icon)
+        {
+            self.previews.clear();
+            self.previews.source = Source::Icon;
         }
         if self.view.mode() == ViewMode::Layout && self.layout_viewport.width <= 0.0 {
             return Task::none();
         }
-        let geometry = (source == Source::Normal && self.view.mode() == ViewMode::Layout)
+        let geometry = (default_source == Source::Normal && self.view.mode() == ViewMode::Layout)
             .then(|| self.layout_geo().0);
         self.previews.generation += 1;
         let generation = self.previews.generation;
@@ -264,12 +318,17 @@ impl App {
             if target.is_some_and(|target| target != hwnd) {
                 continue;
             }
-            if is_excluded(win, &self.exclude_rules) {
+            if is_ignored(win, &self.ignore_rules) {
                 self.previews.remove(hwnd);
                 continue;
             }
+            let source = default_source.for_window(win);
+            if source == Source::Hidden {
+                self.previews.remove(hwnd);
+                continue;
+            }
+            let window = PreviewSource::new(win, source);
             let rect = win.rect;
-            let minimized = win.state == WindowState::Minimized;
             let scale = geometry
                 .as_ref()
                 .and_then(|geo| geo.scales.get(win.screen))
@@ -278,7 +337,7 @@ impl App {
                 Source::Icon => (win32::ICON_SIZE as f32 * self.display_scale)
                     .round()
                     .clamp(32., 128.) as i32,
-                Source::Normal if !minimized => preview_width(rect, scale),
+                Source::Normal => preview_width(rect, scale),
                 _ => 0,
             };
             if (target.is_none() || source == Source::Icon)
@@ -286,7 +345,7 @@ impl App {
                     .previews
                     .requests
                     .get(&hwnd)
-                    .is_some_and(|request| request.pid == win.pid && request.width >= width)
+                    .is_some_and(|request| request.window == window && request.width >= width)
             {
                 continue;
             }
@@ -295,13 +354,14 @@ impl App {
                     .previews
                     .requests
                     .get(&hwnd)
-                    .is_some_and(|r| r.pid != win.pid)
+                    .is_some_and(|r| r.window != window)
             {
                 self.previews.remove(hwnd);
             }
             let request = PreviewRequest {
+                source,
                 generation,
-                pid: win.pid,
+                window,
                 active: Arc::new(()),
                 width,
                 upgrade: target.is_none() && self.previews.frames.contains_key(&hwnd),
@@ -311,10 +371,17 @@ impl App {
             let ticket = Arc::downgrade(&request.active);
             self.previews.requests.insert(hwnd, request);
             let win = win.clone();
-            let rules = self.exclude_rules.clone();
+            let rules = self.ignore_rules.clone();
             tasks.push(
                 Task::future(async move {
-                    let active = || ticket.strong_count() > 0 && win32::is_current(win.target());
+                    let active = || {
+                        ticket.strong_count() > 0
+                            && if source == Source::Icon {
+                                win32::is_managed(&win, &rules)
+                            } else {
+                                win32::is_current(win.target())
+                            }
+                    };
                     if !active() {
                         return None;
                     }
@@ -342,7 +409,13 @@ fn failed_upgrade_and_late_result_cannot_replace_a_valid_frame() {
     cache.requests.insert(
         42,
         PreviewRequest {
-            pid: 1,
+            source: Source::Normal,
+            window: PreviewSource::Frame {
+                pid: 1,
+                size: (640, 480),
+                state: WindowState::Normal,
+                screen: 0,
+            },
             active: Arc::new(()),
             generation: 3,
             width: 640,

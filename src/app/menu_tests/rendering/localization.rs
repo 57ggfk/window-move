@@ -134,6 +134,7 @@ fn narrow_settings_offer_direct_theme_and_language_selection() {
 #[test]
 #[ignore = "requires a private desktop and a fresh LOCALAPPDATA under target"]
 fn choice_persistence_and_menu_invalidation() {
+    let _settings = crate::app::menu_tests::IsolatedSettings::new();
     use crate::settings::{self, Settings};
     assert!(settings::path().starts_with(std::env::current_dir().unwrap().join("target")));
     assert!(!settings::path().exists());
@@ -277,6 +278,13 @@ fn choice_persistence_and_menu_invalidation() {
     assert!(app.status.contains("Windows"));
     assert!(!app.status.contains("{error}"));
     assert_eq!(settings::load(), defaults);
+    let tmp = settings::path().with_extension("txt.tmp");
+    if tmp.is_dir() {
+        let _ = std::fs::remove_dir_all(&tmp);
+    } else {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    let _ = std::fs::remove_file(settings::path());
 }
 
 #[test]
