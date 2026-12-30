@@ -545,7 +545,7 @@ fn changed_owner_and_missing_handle_fail_visibly() {
     assert_eq!(app.selected, None);
 }
 
-fn destroy_fixture(hwnd: usize) {
+pub(super) fn destroy_fixture(hwnd: usize) {
     #[link(name = "user32")]
     extern "system" {
         fn DestroyWindow(hwnd: usize) -> i32;
@@ -636,7 +636,7 @@ fn desktop_template_moves_the_selected_window_and_undoes_it() {
     destroy_fixture(first);
 }
 
-fn desktop_list<const N: usize>() -> (App, [usize; N]) {
+pub(super) fn desktop_list<const N: usize>() -> (App, [usize; N]) {
     #[link(name = "user32")]
     extern "system" {
         fn CreateWindowExW(

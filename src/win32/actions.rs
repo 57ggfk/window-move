@@ -78,15 +78,26 @@ pub fn move_window_with(
     hwnd: HWND,
     position: &dyn Fn(Rect) -> (i32, i32),
 ) -> std::io::Result<WindowPlacement> {
+    move_window_traced(hwnd, &|rect| Ok(position(rect)), &Default::default())
+}
+
+pub(crate) fn move_window_traced(
+    hwnd: HWND,
+    position: &dyn Fn(Rect) -> std::io::Result<(i32, i32)>,
+    trace: &crate::drag_trace::Trace,
+) -> std::io::Result<WindowPlacement> {
     let rect = restore_and_get_rect(hwnd)?;
-    let (x, y) = position(rect);
+    let (x, y) = position(rect)?;
     let (width, height) = (rect.width(), rect.height());
-    unsafe {
+    trace.measure("SetWindowPos", || unsafe {
         if SetWindowPos(hwnd, 0, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE) == 0 {
             return Err(std::io::Error::last_os_error());
         }
-    }
-    window_placement(hwnd).ok_or_else(|| std::io::Error::other(errors::READ_MOVED))
+        Ok(())
+    })?;
+    trace
+        .measure("readback", || window_placement(hwnd))
+        .ok_or_else(|| std::io::Error::other(errors::READ_MOVED))
 }
 
 /// Move a window to the center of a physical screen.

@@ -151,6 +151,8 @@ impl App {
             scale: self.display_scale,
             viewport: self.layout_viewport,
             drag: self.drag.clone(),
+            trace: self.drag_trace.clone(),
+            drag_frame: self.drag_frame(),
             menu_generation: self.menu.generation,
         }
     }
@@ -176,6 +178,8 @@ pub(super) struct LayoutCanvas {
     scale: f32,
     viewport: Size,
     drag: Option<Drag>,
+    trace: crate::drag_trace::Trace,
+    drag_frame: Option<std::time::Instant>,
     menu_generation: u64,
 }
 
@@ -265,6 +269,7 @@ impl Widget<Message, iced::Theme, iced::Renderer> for LayoutCanvas {
                 renderer.with_translation(translation, |renderer| renderer.draw_geometry(geometry));
             });
         }
+        self.trace.drawn();
     }
 }
 
@@ -287,6 +292,14 @@ impl LayoutCanvas {
             return Some(canvas::Action::publish(Message::LayoutResized(
                 bounds.size(),
             )));
+        }
+        if matches!(
+            event,
+            iced::Event::Window(iced::window::Event::RedrawRequested(_))
+        ) {
+            if let Some(input) = self.drag_frame {
+                return Some(canvas::Action::publish(Message::DragFrame(input)));
+            }
         }
         let (_, _, max_scroll) = scrolled_layout(
             &self.screens,
@@ -382,7 +395,7 @@ impl LayoutCanvas {
                     )
                 })
             }
-            iced::Event::Mouse(iced::mouse::Event::CursorMoved { .. }) => {
+            iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
                 if let Some(drag) = state.scroll_drag {
                     bar.and_then(|bar| {
                         cursor.position().map(local).map(|pos| {
@@ -391,15 +404,16 @@ impl LayoutCanvas {
                         })
                     })
                 } else if self.drag.is_some() || state.pressed {
-                    cursor.position().map(local).map(|pos| {
+                    // iced can pass the final cursor for every event in a batch.
+                    // The intermediate positions still determine the drag threshold and gaps.
+                    Some(
                         canvas::Action::publish(Message::DragMove(
-                            pos.x,
-                            pos.y,
-                            bounds.width,
-                            bounds.height,
+                            local(*position),
+                            bounds.size(),
+                            std::time::Instant::now(),
                         ))
-                        .and_capture()
-                    })
+                        .and_capture(),
+                    )
                 } else {
                     None
                 }
@@ -409,6 +423,7 @@ impl LayoutCanvas {
                     state.pressed = false;
                     Some(canvas::Action::request_redraw().and_capture())
                 } else if std::mem::take(&mut state.pressed) || self.drag.is_some() {
+                    self.trace.release();
                     let end = cursor
                         .position()
                         .map(local)
@@ -489,6 +504,7 @@ impl LayoutCanvas {
         if cache.version.as_ref() == Some(&version) {
             return cache.frames.iter().map(Cached::load).collect();
         }
+        let _timer = self.trace.timer("canvas_rebuild");
         cache.frames.clear();
         let group = Group::unique();
         let mut push_layer = |draw: &dyn Fn(&mut canvas::Frame)| {

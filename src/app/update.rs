@@ -7,6 +7,13 @@ use iced::{Size, Task};
 impl App {
     pub(super) fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.update_message(message);
+        if self.drag.is_none()
+            && !self
+                .drag_trace
+                .awaiting_preview(|hwnd| self.previews.requests.get(&hwnd).map(|r| r.generation))
+        {
+            self.drag_trace = Default::default();
+        }
         // Releases, cancellations and failed moves can all end a gesture.
         if self.z_order_deferred && self.drag.is_none() && !self.hidden() {
             self.sync_z_order();
@@ -21,6 +28,7 @@ impl App {
             && !matches!(
                 message,
                 Message::Tray(_)
+                    | Message::DragMoved(_)
                     | Message::HiddenIcon(..)
                     | Message::GlobalHotKey(_)
                     | Message::SystemThemeChanged(_)
@@ -561,6 +569,7 @@ impl App {
             }
             Message::ForegroundChanged(foreground) => self.foreground = foreground,
             Message::PreviewReady(hwnd, generation, preview) => {
+                self.drag_trace.ready(hwnd, generation);
                 return self.preview_ready(hwnd, generation, preview);
             }
             Message::CheckPreviews(now) => return self.check_previews(now),
@@ -581,10 +590,17 @@ impl App {
                 }
                 self.drag_start(hwnd, cx, cy, Size::new(vw, vh));
             }
-            Message::DragMove(cx, cy, vw, vh) => {
-                return self.drag_move_live(cx, cy, Size::new(vw, vh));
+            Message::DragMove(point, viewport, input) => {
+                let trace = self.drag_trace.clone();
+                trace.measure("move_update", || self.queue_drag(point, viewport, input));
             }
-            Message::DragEnd => return self.drag_end(),
+            Message::DragFrame(input) => {
+                if self.drag_frame() == Some(input) {
+                    return self.submit_drag();
+                }
+            }
+            Message::DragMoved(reply) => return self.drag_moved(&reply),
+            Message::DragEnd => return self.release_drag(),
             Message::CardReleased(position) => return self.card_released(position),
         }
         Task::none()

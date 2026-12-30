@@ -5,7 +5,34 @@ use crate::model::ScreenTarget;
 use crate::model::{Rect, WindowPlacement, WindowState, WindowTarget};
 use crate::win32;
 use iced::{Size, Task};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
+
+#[derive(Clone, Copy)]
+struct Sample {
+    pointer: (i32, i32),
+    input: Instant,
+}
+
+#[derive(Debug)]
+enum Phase {
+    Queued,
+    Moving,
+    Cancelled,
+}
+
+#[derive(Debug)]
+pub(super) struct Flight {
+    pub(super) window: WindowTarget,
+    phase: Mutex<Phase>,
+}
+
+#[derive(Debug)]
+pub(super) struct MoveResult {
+    ticket: Arc<Flight>,
+    input: Instant,
+    result: std::io::Result<(win32::WindowPosition, WindowPlacement)>,
+}
 
 pub(super) struct CardClick {
     window: WindowTarget,
@@ -32,9 +59,58 @@ pub(super) struct Drag {
     window: WindowTarget,
     before: Option<win32::WindowPosition>,
     after: Option<WindowPlacement>,
+    pending: Option<Sample>,
+    submitted: Option<(i32, i32)>,
+    released: bool,
 }
 
 impl Drag {
+    fn move_to(&self, sample: Sample, rect: Rect) -> (i32, i32) {
+        let (gx, gy) = self.grab_in(rect);
+        (sample.pointer.0 - gx, sample.pointer.1 - gy)
+    }
+
+    fn apply(
+        &self,
+        sample: Sample,
+        ticket: &Flight,
+        trace: &crate::drag_trace::Trace,
+    ) -> std::io::Result<(win32::WindowPosition, WindowPlacement)> {
+        let check = || {
+            if matches!(*ticket.phase.lock().unwrap(), Phase::Cancelled)
+                || !win32::is_current(self.window)
+            {
+                return Err(std::io::Error::other(errors::STALE));
+            }
+            Ok(())
+        };
+        check()?;
+        let before = match self.before {
+            Some(before) => before,
+            None => trace.measure("snapshot", || {
+                win32::capture_position(self.window, &win32::enumerate_screens()?)
+            })?,
+        };
+        // Never hold the ticket lock across a foreign window procedure.
+        {
+            let mut phase = ticket.phase.lock().unwrap();
+            if matches!(*phase, Phase::Cancelled) {
+                return Err(std::io::Error::other(errors::STALE));
+            }
+            *phase = Phase::Moving;
+        }
+        check()?;
+        let placement = win32::move_window_traced(
+            self.hwnd,
+            &|rect| {
+                check()?;
+                Ok(self.move_to(sample, rect))
+            },
+            trace,
+        )?;
+        Ok((before, placement))
+    }
+
     fn should_move(&self, x: f32, y: f32) -> bool {
         self.moved || (x - self.start.0).abs() + (y - self.start.1).abs() >= 4.0
     }
@@ -65,6 +141,9 @@ impl App {
         let Some(drag) = self.drag.clone() else {
             return Task::none();
         };
+        if drag.released {
+            return Task::none();
+        }
         if self.control_pressed || self.composing {
             return self.drag_end();
         }
@@ -81,7 +160,11 @@ impl App {
                 self.drag = None;
                 return self.drop_minimized(target, position);
             }
-            return self.drag_end();
+            if drag.list {
+                return self.drag_end();
+            }
+            self.queue_drag(position, self.layout_viewport, Instant::now());
+            return self.release_drag();
         }
         let click = CardClick {
             window: drag.window,
@@ -142,6 +225,9 @@ impl App {
             pressed: Instant::now(),
             moved: false,
             list: true,
+            pending: None,
+            submitted: None,
+            released: false,
             minimized: false,
             list_hover: None,
             list_target: None,
@@ -213,6 +299,9 @@ impl App {
     }
 
     pub(super) fn drag_start(&mut self, hwnd: usize, cx: f32, cy: f32, viewport: Size) {
+        if self.drag.is_some() {
+            return;
+        }
         let Some(win) = self.windows.iter().find(|w| w.hwnd == hwnd) else {
             return;
         };
@@ -227,6 +316,7 @@ impl App {
             return;
         }
         self.layout_viewport = viewport;
+        self.drag_trace = crate::drag_trace::Trace::from_env();
         let (geo, _) = self.layout_geo();
         let (px, py) = geo.screen_point(screen, cx, cy);
         self.drag = Some(Drag {
@@ -238,6 +328,9 @@ impl App {
             pressed: Instant::now(),
             moved: false,
             list: false,
+            pending: None,
+            submitted: None,
+            released: false,
             minimized: state == WindowState::Minimized,
             list_hover: None,
             list_target: None,
@@ -248,30 +341,151 @@ impl App {
         });
     }
 
-    pub(super) fn drag_move_live(&mut self, x: f32, y: f32, viewport: Size) -> Task<Message> {
-        let Some(drag) = self.drag.as_ref() else {
-            return Task::none();
+    pub(super) fn queue_drag(&mut self, point: iced::Point, viewport: Size, input: Instant) {
+        let Some(drag) = self.drag.as_mut() else {
+            return;
         };
-        let window = drag.window;
-        let mut snapshot = drag.before;
-        let task = self.drag_move(x, y, viewport, |hwnd, position| {
-            if !win32::is_current(window) {
-                return Err(std::io::Error::other(errors::STALE));
-            }
-            if snapshot.is_none() {
-                snapshot = Some(win32::capture_position(
-                    window,
-                    &win32::enumerate_screens()?,
-                )?);
-            }
-            win32::move_window_with(hwnd, position)
-        });
-        if let Some(drag) = self.drag.as_mut() {
-            drag.before = snapshot;
+        if drag.released || drag.list || !drag.should_move(point.x, point.y) {
+            return;
         }
-        task
+        // Latch the threshold even if this sample is in a monitor gap.
+        drag.moved = true;
+        if drag.minimized {
+            return;
+        }
+        self.layout_viewport = viewport;
+        let (geo, _) = self.layout_geo();
+        if let Some((_, x, y)) = canvas_to_screen_with_origin(&geo, point.x, point.y) {
+            let drag = self.drag.as_mut().unwrap();
+            let pointer = (x, y);
+            // Returning to the in-flight point also retracts a queued detour.
+            drag.pending = (drag.submitted != Some(pointer)).then_some(Sample { pointer, input });
+        }
     }
 
+    pub(super) fn drag_frame(&self) -> Option<Instant> {
+        if self.drag_flight.is_some() {
+            return None;
+        }
+        self.drag.as_ref()?.pending.map(|sample| sample.input)
+    }
+
+    pub(super) fn release_drag(&mut self) -> Task<Message> {
+        let Some(drag) = self.drag.as_mut() else {
+            return Task::none();
+        };
+        if drag.list || drag.minimized {
+            return self.drag_end();
+        }
+        drag.released = true;
+        self.drag_trace.release();
+        self.submit_drag()
+    }
+
+    pub(super) fn submit_drag(&mut self) -> Task<Message> {
+        if self.drag_flight.is_some() {
+            return Task::none();
+        }
+        let Some(drag) = self.drag.as_mut() else {
+            return Task::none();
+        };
+        let Some(sample) = drag.pending.take() else {
+            return if drag.released {
+                self.drag_end()
+            } else {
+                Task::none()
+            };
+        };
+        let window = drag.window;
+        if !self.windows.iter().any(|win| win.target() == window) {
+            self.drag = None;
+            return Task::none();
+        }
+        if !win32::is_current(window) {
+            return self.drag_failed(window, &std::io::Error::other(errors::STALE));
+        }
+        drag.submitted = Some(sample.pointer);
+        let drag = drag.clone();
+        let trace = self.drag_trace.clone();
+        let ticket = Arc::new(Flight {
+            window,
+            phase: Mutex::new(Phase::Queued),
+        });
+        self.drag_flight = Some(ticket.clone());
+        Task::future(async move {
+            let result = drag.apply(sample, &ticket, &trace);
+            Message::DragMoved(Arc::new(MoveResult {
+                ticket,
+                input: sample.input,
+                result,
+            }))
+        })
+    }
+
+    pub(super) fn drag_moved(&mut self, reply: &MoveResult) -> Task<Message> {
+        if !self
+            .drag_flight
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, &reply.ticket))
+        {
+            return Task::none();
+        }
+        self.drag_flight = None;
+        if matches!(*reply.ticket.phase.lock().unwrap(), Phase::Cancelled) {
+            // A newer gesture may already have released while this call drained.
+            return if self.drag.as_ref().is_some_and(|d| d.released) {
+                self.submit_drag()
+            } else {
+                Task::none()
+            };
+        }
+        let window = reply.ticket.window;
+        let Some(drag) = self.drag.as_mut().filter(|drag| drag.window == window) else {
+            return Task::none();
+        };
+        if !self.windows.iter().any(|win| win.target() == window) {
+            self.drag = None;
+            return Task::none();
+        }
+        if !win32::is_current(window) {
+            return self.drag_failed(window, &std::io::Error::other(errors::STALE));
+        }
+        match &reply.result {
+            Ok((before, placement)) => {
+                drag.before = Some(*before);
+                self.apply_drag_placement(reply.input, *placement)
+            }
+            Err(error) => self.drag_failed(window, error),
+        }
+    }
+
+    fn apply_drag_placement(
+        &mut self,
+        input: Instant,
+        placement: WindowPlacement,
+    ) -> Task<Message> {
+        let drag = self.drag.as_mut().unwrap();
+        drag.target = Some((placement.rect.left, placement.rect.top));
+        drag.after = Some(placement);
+        let (hwnd, released) = (drag.hwnd, drag.released);
+        self.drag_trace.applied(input);
+        let sync = self.sync_window(hwnd, Some(placement));
+        if released {
+            Task::batch([sync, self.submit_drag()])
+        } else {
+            sync
+        }
+    }
+
+    fn drag_failed(&mut self, window: WindowTarget, error: &std::io::Error) -> Task<Message> {
+        let placement = win32::window_placement(window.hwnd).filter(|_| win32::is_current(window));
+        let _ = self.sync_window(window.hwnd, placement);
+        self.drag = None;
+        self.status = self.failure("move_failed", error);
+        self.request_previews(Some(window.hwnd))
+    }
+
+    #[cfg(test)]
     pub(super) fn drag_move(
         &mut self,
         x: f32,
@@ -279,58 +493,57 @@ impl App {
         viewport: Size,
         move_to: impl FnOnce(usize, &dyn Fn(Rect) -> (i32, i32)) -> std::io::Result<WindowPlacement>,
     ) -> Task<Message> {
+        self.queue_drag(iced::Point::new(x, y), viewport, Instant::now());
         let Some(drag) = self.drag.as_mut() else {
             return Task::none();
         };
-        if !drag.should_move(x, y) {
-            return Task::none();
-        }
-        drag.moved = true;
-        if drag.minimized {
-            return Task::none();
-        }
-        let drag = drag.clone();
-        let hwnd = drag.hwnd;
-        self.layout_viewport = viewport;
-        let (geo, _) = self.layout_geo();
-        // The cursor can be on screen while a maximized window's frame extends past it.
-        let Some((_, px, py)) = canvas_to_screen_with_origin(&geo, x, y) else {
+        let Some(sample) = drag.pending.take() else {
             return Task::none();
         };
-        match move_to(hwnd, &|rect| {
-            let (gx, gy) = drag.grab_in(rect);
-            (px - gx, py - gy)
-        }) {
-            Ok(placement) => {
-                if let Some(drag) = self.drag.as_mut() {
-                    drag.target = Some((placement.rect.left, placement.rect.top));
-                    drag.after = Some(placement);
-                }
-                self.sync_window(hwnd, Some(placement))
-            }
-            Err(error) => {
-                let placement = win32::window_placement(hwnd);
-                let placement = placement.filter(|_| win32::is_current(drag.window));
-                let _ = self.sync_window(hwnd, placement);
-                self.drag = None;
-                self.status = self.failure("move_failed", &error);
-                self.request_previews(Some(hwnd))
-            }
+        drag.submitted = Some(sample.pointer);
+        let window = drag.window;
+        match move_to(drag.hwnd, &|rect| drag.move_to(sample, rect)) {
+            Ok(placement) => self.apply_drag_placement(sample.input, placement),
+            Err(error) => self.drag_failed(window, &error),
         }
     }
 
     pub(super) fn drag_end(&mut self) -> Task<Message> {
+        // Losing focus drops unsent motion. Once restore/position has started,
+        // its real placement still owns the gesture's undo and final preview.
+        if !self.hidden() {
+            if let (Some(drag), Some(ticket)) = (&mut self.drag, &self.drag_flight) {
+                let mut phase = ticket.phase.lock().unwrap();
+                if matches!(*phase, Phase::Moving) {
+                    drag.pending = None;
+                    drag.released = true;
+                    return Task::none();
+                }
+                *phase = Phase::Cancelled;
+            }
+        }
         match self.finish_drag() {
-            Some(hwnd) => self.request_previews(Some(hwnd)),
+            Some(hwnd) => {
+                let work = self.request_previews(Some(hwnd));
+                self.drag_trace.wait_for(hwnd, self.previews.generation);
+                work
+            }
             None => Task::none(),
         }
+    }
+
+    pub(super) fn cancel_drag(&mut self) -> Option<Drag> {
+        if let Some(ticket) = &self.drag_flight {
+            *ticket.phase.lock().unwrap() = Phase::Cancelled;
+        }
+        self.drag.take()
     }
 
     // A full refresh owns the next request. Dropping a scheduled task would
     // leave a ticket that falsely satisfies subsequent cache lookups.
     pub(super) fn finish_drag(&mut self) -> Option<usize> {
         self.list_drag_panel = None;
-        if let Some(drag) = self.drag.take() {
+        if let Some(drag) = self.cancel_drag() {
             if let (Some(before), Some(after)) = (drag.before, drag.after) {
                 if before.changed(after) {
                     self.last_move = Some(super::UndoBatch::single(before));

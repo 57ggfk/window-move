@@ -279,12 +279,17 @@ impl App {
     ) -> Task<Message> {
         let mut tasks = Vec::new();
         for (target, placement) in placements {
-            if self
+            if !self.windows.iter().any(|win| win.target() == target) {
+                continue;
+            }
+            if let Some(drag) = self
                 .drag
                 .as_ref()
-                .is_some_and(|drag| drag.hwnd == target.hwnd && !drag.minimized)
-                || !self.windows.iter().any(|win| win.target() == target)
+                .filter(|drag| drag.hwnd == target.hwnd && !drag.minimized)
             {
+                if !drag.list && placement.is_none() && !win32::is_current(target) {
+                    tasks.push(self.sync_window(target.hwnd, None));
+                }
                 continue;
             }
             // The watcher can have sampled before a synchronous move, undo or HWND reuse.
@@ -390,7 +395,7 @@ impl App {
                 .as_ref()
                 .is_some_and(|drag| drag.hwnd == hwnd || drag.minimized)
             {
-                self.drag = None;
+                self.cancel_drag();
             }
             let lost_target = self.menu.state.is_open_on(&self.windows[index].target());
             self.menu.cancel();

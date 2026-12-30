@@ -5,6 +5,38 @@ use crate::model::{Rect, WindowAction, WindowState};
 use crate::win32::{self, apply_window_action, enumerate_screens, enumerate_windows, move_window};
 use iced::{Point, Rectangle};
 
+mod latency;
+
+impl App {
+    // Poll tasks on the owner thread in tests whose disposable HWND has no message pump.
+    pub(super) fn drag_move_live(&mut self, x: f32, y: f32, size: Size) -> iced::Task<Message> {
+        use iced::futures::executor::block_on_stream;
+        let _ = self.update(pointer(x, y, size.width, size.height));
+        let Some(input) = self.drag_frame() else {
+            return iced::Task::none();
+        };
+        let task = self.update(Message::DragFrame(input));
+        let Some(stream) = iced_runtime::task::into_stream(task) else {
+            return iced::Task::none();
+        };
+        let mut follow_up = vec![];
+        for action in block_on_stream(stream) {
+            if let iced_runtime::Action::Output(message) = action {
+                follow_up.push(self.update(message));
+            }
+        }
+        iced::Task::batch(follow_up)
+    }
+}
+
+fn pointer(x: f32, y: f32, width: f32, height: f32) -> Message {
+    Message::DragMove(
+        Point::new(x, y),
+        Size::new(width, height),
+        std::time::Instant::now(),
+    )
+}
+
 #[test]
 fn shared_direction_toggles_both_views() {
     super::view_tests::with_temp_preferences(|| {
@@ -323,6 +355,85 @@ fn click_and_jitter_never_request_a_move() {
 }
 
 #[test]
+fn layout_drag_keeps_the_latest_legal_point_until_paint_or_release() {
+    let mut app = layout();
+    press(&mut app);
+    for x in [139., 135., 147., 147., -30.] {
+        assert_eq!(app.update(pointer(x, 115., 540., 300.)).units(), 0);
+        assert!(app.drag.as_ref().is_some_and(|d| d.moved));
+        assert!(app.previews.requests.is_empty());
+    }
+    let canvas = app.layout_canvas();
+    let frame = canvas
+        .handle_event(
+            &mut LayoutCanvasState::default(),
+            &iced::Event::Window(iced::window::Event::RedrawRequested(
+                iced::time::Instant::now(),
+            )),
+            Rectangle::with_size(app.layout_viewport),
+            iced::mouse::Cursor::Unavailable,
+        )
+        .unwrap()
+        .into_inner()
+        .0
+        .unwrap();
+    let _ = app.update(Message::Blur);
+    assert!(app.drag.is_none());
+    assert_eq!(app.update(frame).units(), 0);
+    assert_eq!(app.windows[0].rect.left, -800);
+    assert!(app.previews.requests.is_empty());
+}
+
+#[test]
+fn one_iced_batch_preserves_the_threshold_even_with_a_shared_final_cursor() {
+    use iced::mouse::{Button, Cursor, Event};
+    let mut app = layout();
+    let canvas = app.layout_canvas();
+    let mut state = LayoutCanvasState::default();
+    let bounds = Rectangle::with_size(app.layout_viewport);
+    let start = Point::new(135., 115.);
+    for event in [
+        Event::ButtonPressed(Button::Left),
+        Event::CursorMoved {
+            position: Point::new(139., 115.),
+        },
+        Event::CursorMoved { position: start },
+    ] {
+        let action = canvas
+            .handle_event(
+                &mut state,
+                &iced::Event::Mouse(event),
+                bounds,
+                Cursor::Available(start),
+            )
+            .unwrap();
+        let _ = app.update(action.into_inner().0.unwrap());
+    }
+    assert!(app.drag.as_ref().unwrap().moved);
+    assert!(app.drag_frame().is_some());
+    assert!(app.previews.requests.is_empty());
+    let target = app.windows[0].target();
+    let _ = app.update(Message::DesktopChanged {
+        placements: vec![(target, None)],
+        reordered: false,
+    });
+    assert!(app.drag.is_none() && app.drag_frame().is_none());
+    assert!(app.windows.is_empty());
+}
+
+#[test]
+fn layout_drag_release_at_threshold_commits_even_without_a_move_event() {
+    let mut app = layout();
+    press(&mut app);
+    let _ = app.update(Message::CardReleased(Point::new(139., 115.)));
+    assert!(
+        app.status.starts_with("移动失败"),
+        "the invalid HWND must be checked on release"
+    );
+    assert!(app.drag.is_none() && app.last_click.is_none());
+}
+
+#[test]
 fn drag_at_four_keeps_grab_through_scroll_and_return_to_origin() {
     let mut app = layout();
     press(&mut app);
@@ -421,6 +532,62 @@ fn maximized_grab_tracks_the_restored_window_until_release() {
 }
 
 #[test]
+fn queued_drag_across_mixed_dpi_keeps_last_real_point_through_monitor_gap() {
+    let mut app = layout();
+    app.screens.push(Screen {
+        monitor: 2,
+        primary: false,
+        rect: Rect {
+            left: 300,
+            top: 0,
+            right: 1900,
+            bottom: 900,
+        },
+        work_rect: None,
+        dpi: 144,
+    });
+    app.layout_viewport = Size::new(1080., 660.);
+    app.layout_scroll = 0;
+    let geo = app.layout_geo().0;
+    let card = layout_card_rect(&app.windows[0], &geo);
+    let start = Point::new((card.left + 8) as f32, (card.top + 12) as f32);
+    app.drag_start(0, start.x, start.y, app.layout_viewport);
+    let grab = app.drag.as_ref().unwrap().grab;
+    let destination = geo.screen_rects[1];
+    let x = (destination.left + 124) as f32;
+    let y = (destination.top + 75) as f32;
+    let real = geo.screen_point(1, x, y);
+    let gap = (destination.left - 1) as f32;
+    assert!(crate::layout::canvas_to_screen_with_origin(&geo, gap, y).is_none());
+    for point in [start.x + 10., x, gap] {
+        let _ = app.update(pointer(point, y, 1080., 660.));
+    }
+    let restored = app.windows[0].rect;
+    let _ = app.drag_move(gap, y, app.layout_viewport, |_, position| {
+        let (left, top) = position(restored);
+        assert_eq!((left, top), (real.0 - grab.0, real.1 - grab.1));
+        // The destination returned a DPI-adjusted position and size.
+        Ok(WindowPlacement {
+            rect: Rect {
+                left: left + 2,
+                top,
+                right: left + 302,
+                bottom: top + 300,
+            },
+            monitor: 2,
+            state: WindowState::Normal,
+            topmost: false,
+        })
+    });
+    assert_eq!(app.windows[0].screen, 1);
+    assert_eq!(app.windows[0].rect.width(), 300);
+    assert_eq!(app.windows[0].rect.left, real.0 - grab.0 + 2);
+    assert!(app.drag_frame().is_none() && app.previews.requests.is_empty());
+    let _ = app.update(pointer(x, y, 1080., 660.));
+    assert!(app.drag_frame().is_none());
+}
+
+#[test]
 fn horizontal_drag_maps_from_the_upper_screen_even_when_listed_second() {
     let mut app = layout();
     app.screens.insert(
@@ -458,7 +625,7 @@ fn stale_target_cancels_drag_and_release_preserves_failure() {
     };
     press(&mut app);
     app.drag.as_mut().unwrap().target = Some((-790, -100));
-    let _ = app.update(Message::DragMove(138.0, 116.0, 540.0, 300.0));
+    let _ = app.drag_move_live(138.0, 116.0, app.layout_viewport);
     assert!(app.status.starts_with("移动失败"));
     assert!(app.windows.is_empty());
     let failure = app.status.clone();
@@ -725,7 +892,7 @@ fn desktop_drag_fixture() {
         let y = (card.top + 10) as f32;
         let _ = app.update(Message::DragStart(hwnd, x, y, width, height));
         for dx in [1.0, 2.0, 3.0] {
-            let _ = app.update(Message::DragMove(x + dx, y, width, height));
+            let _ = app.update(pointer(x + dx, y, width, height));
         }
         let _ = app.update(Message::DragEnd);
         let after = win32::window_placement(hwnd).unwrap();
@@ -733,7 +900,7 @@ fn desktop_drag_fixture() {
         assert_eq!(after, before);
         assert_eq!(app.windows[0].rect, before.rect);
         let _ = app.update(Message::DragStart(hwnd, x, y, width, height));
-        let _ = app.update(Message::DragMove(x + 4.0, y, width, height));
+        let _ = app.drag_move_live(x + 4.0, y, app.layout_viewport);
         let moved = win32::window_placement(hwnd).unwrap();
         println!("drag: {moved:?}");
         assert_ne!(moved.rect, before.rect);
@@ -792,14 +959,14 @@ fn desktop_drag_fixture() {
                         + before.rect.height() as f32 * fraction);
             let _ = app.update(Message::DragStart(hwnd, x, y, width, height));
             for dx in [1.0, 2.0, 3.0] {
-                let _ = app.update(Message::DragMove(x - dx, y, width, height));
+                let _ = app.update(pointer(x - dx, y, width, height));
                 assert_eq!(win32::window_placement(hwnd), Some(before));
                 assert_eq!(app.windows[0].rect, before.rect);
             }
             let mut last = before;
             let mut first_offset = None;
             for (dx, dy) in [(-4.0, 0.0), (-10.0, -6.0), (0.0, 0.0)] {
-                let _ = app.update(Message::DragMove(x + dx, y + dy, width, height));
+                let _ = app.drag_move_live(x + dx, y + dy, app.layout_viewport);
                 let moved = win32::window_placement(hwnd).unwrap();
                 let pointer = geo.screen_point(index, x + dx, y + dy);
                 let offset = (pointer.0 - moved.rect.left, pointer.1 - moved.rect.top);
@@ -826,6 +993,189 @@ fn desktop_drag_fixture() {
         }
     }
     assert_ne!(unsafe { DestroyWindow(hwnd) }, 0);
+}
+
+fn task_output(task: iced::Task<Message>) -> Message {
+    use iced::futures::executor::block_on_stream;
+    let mut stream = block_on_stream(iced_runtime::task::into_stream(task).unwrap());
+    let Some(iced_runtime::Action::Output(message)) = stream.next() else {
+        panic!("expected one task reply")
+    };
+    assert!(stream.next().is_none());
+    message
+}
+
+#[test]
+#[ignore = "requires a private Windows desktop with disposable fixtures"]
+fn desktop_drag_release_barrier_and_stale_callbacks() {
+    use iced::mouse::{Button, Cursor, Event};
+    let (mut app, [hwnd]) = menu_tests::desktop_list();
+    app.view
+        .group
+        .update(toggle_group::Event::Toggle(ViewMode::Layout));
+    let size = Size::new(840., 600.);
+    app.layout_viewport = size;
+    let original = win32::window_placement(hwnd).unwrap();
+    let geo = app.layout_geo().0;
+    let card = layout_card_rect(&app.windows[0], &geo);
+    let point = |dx: f32| Point::new(card.left as f32 + 18. + dx, card.top as f32 + 18.);
+    let start = point(0.);
+    let begin = || Message::DragStart(hwnd, start.x, start.y, size.width, size.height);
+    let moved = |dx| pointer(point(dx).x, start.y, size.width, size.height);
+    let expected = |dx| {
+        let screen = app.windows[0].screen;
+        let x = |p: Point| geo.screen_point(screen, p.x, p.y).0;
+        original.rect.left + x(point(dx)) - x(start)
+    };
+    let last = expected(36.);
+    let middle = expected(16.);
+    // Press, move and release can all be emitted from one unchanged canvas.
+    let canvas = app.layout_canvas();
+    let mut state = LayoutCanvasState::default();
+    let events = [
+        (Event::ButtonPressed(Button::Left), start),
+        (
+            Event::CursorMoved {
+                position: point(16.),
+            },
+            point(16.),
+        ),
+        (Event::ButtonReleased(Button::Left), point(36.)),
+    ];
+    let batch = events.map(|(event, p)| {
+        canvas
+            .handle_event(
+                &mut state,
+                &iced::Event::Mouse(event),
+                Rectangle::with_size(size),
+                Cursor::Available(p),
+            )
+            .unwrap()
+            .into_inner()
+            .0
+            .unwrap()
+    });
+    let [down, motion, up] = batch;
+    win32::PRINTS.set(0);
+    let _ = app.update(down);
+    assert_eq!(app.update(motion).units(), 0);
+    let task = app.update(up);
+    assert_eq!(win32::window_placement(hwnd), Some(original));
+    assert!(app.last_move.is_none() && app.previews.requests.is_empty());
+    let done = task_output(task);
+    assert_eq!(win32::window_placement(hwnd).unwrap().rect.left, last);
+    let preview = app.update(done.clone());
+    assert!(app.drag.is_none());
+    assert_eq!(app.last_move.as_ref().unwrap().entries.len(), 1);
+    assert_eq!(app.update(done).units(), 0);
+    assert_eq!(win32::PRINTS.get(), 0);
+    let _ = app.update(task_output(preview));
+    assert_eq!(win32::PRINTS.get(), 1);
+    let _ = app.update(Message::UndoMove);
+    assert_eq!(win32::window_placement(hwnd), Some(original));
+
+    // One operation in flight, a replaceable pending point, then release in a gap.
+    let _ = app.update(begin());
+    for dx in [4., 0., 16., 16.] {
+        assert_eq!(app.update(moved(dx)).units(), 0);
+    }
+    let frame = Message::DragFrame(app.drag_frame().unwrap());
+    let work = app.update(frame.clone());
+    assert!(app.drag_frame().is_none());
+    assert_eq!(app.update(frame.clone()).units(), 0);
+    for dx in [30., 16., 26., 36., 36.] {
+        assert_eq!(app.update(moved(dx)).units(), 0);
+    }
+    let _ = app.update(Message::CardReleased(Point::new(-12., start.y)));
+    let _ = app.update(moved(65.));
+    assert_eq!(app.update(Message::DragEnd).units(), 0);
+    let reply = task_output(work);
+    assert_eq!(win32::window_placement(hwnd).unwrap().rect.left, middle);
+    let end = app.update(reply.clone());
+    assert_eq!(app.update(reply.clone()).units(), 0);
+    assert_eq!(app.update(Message::UndoMove).units(), 0);
+    assert!(app.last_move.is_none());
+    assert_eq!(app.capture_previews().units(), 0);
+    assert_eq!(win32::PRINTS.get(), 1);
+    let result = task_output(end);
+    let preview = app.update(result.clone());
+    assert_eq!(app.windows[0].rect.left, last);
+    assert_eq!(
+        app.last_move.as_ref().unwrap().entries[0].1.placement(),
+        original
+    );
+    assert_eq!(app.update(result).units(), 0);
+    let _ = app.update(task_output(preview));
+    assert_eq!(win32::PRINTS.get(), 2);
+    let _ = app.update(Message::UndoMove);
+    assert_eq!(win32::window_placement(hwnd), Some(original));
+
+    // A return to the last submitted point retracts a pending move, even at release.
+    let _ = app.update(begin());
+    let _ = app.update(moved(16.));
+    assert_eq!(app.update(frame).units(), 0);
+    let work = app.update(Message::DragFrame(app.drag_frame().unwrap()));
+    let _ = app.update(moved(36.));
+    let _ = app.update(Message::CardReleased(point(16.)));
+    let preview = app.update(task_output(work));
+    assert!(app.drag.is_none());
+    assert_eq!(app.windows[0].rect.left, middle);
+    let _ = app.update(task_output(preview));
+    assert_eq!(win32::PRINTS.get(), 3);
+    let _ = app.update(Message::UndoMove);
+    assert_eq!(win32::window_placement(hwnd), Some(original));
+
+    // Cancel before the worker runs and release a new gesture before it drains.
+    let _ = app.update(begin());
+    let _ = app.update(moved(36.));
+    let old = app.update(Message::DragFrame(app.drag_frame().unwrap()));
+    let _ = app.update(Message::Blur);
+    assert!(app.drag.is_none());
+    let _ = app.update(Message::Focus);
+    let _ = app.update(begin());
+    assert_eq!(app.update(Message::CardReleased(point(16.))).units(), 0);
+    let next = app.update(task_output(old));
+    assert_eq!(win32::window_placement(hwnd), Some(original));
+    assert_eq!(app.update(reply).units(), 0);
+    let preview = app.update(task_output(next));
+    assert_eq!(app.windows[0].rect.left, middle);
+    let _ = app.update(task_output(preview));
+    assert_eq!(win32::PRINTS.get(), 4);
+    let _ = app.update(Message::UndoMove);
+    assert_eq!(win32::window_placement(hwnd), Some(original));
+
+    // A result already produced before blur owns the undo. The newer, unsent
+    // point must never follow it across focus loss.
+    let _ = app.update(begin());
+    let _ = app.update(moved(16.));
+    let completed = task_output(app.update(Message::DragFrame(app.drag_frame().unwrap())));
+    let _ = app.update(moved(36.));
+    assert_eq!(app.update(Message::Blur).units(), 0);
+    let preview = app.update(completed);
+    assert!(app.drag.is_none());
+    assert_eq!(app.windows[0].rect.left, middle);
+    let _ = app.update(task_output(preview));
+    assert_eq!(win32::PRINTS.get(), 5);
+    let _ = app.update(Message::Focus);
+    let _ = app.update(Message::UndoMove);
+    assert_eq!(win32::window_placement(hwnd), Some(original));
+
+    let _ = app.update(begin());
+    let _ = app.update(moved(16.));
+    let old = app.update(Message::DragFrame(app.drag_frame().unwrap()));
+    let _ = app.update(moved(36.));
+    let _ = app.update(Message::DesktopScreensChanged(Vec::new()));
+    assert_eq!(app.update(task_output(old)).units(), 0);
+    assert!(app.drag.is_none() && app.last_move.is_none());
+    assert_eq!(win32::window_placement(hwnd), Some(original));
+
+    let _ = app.update(begin());
+    let work = app.update(Message::CardReleased(point(16.)));
+    menu_tests::destroy_fixture(hwnd);
+    let _ = app.update(task_output(work));
+    assert!(app.status.starts_with("移动失败"));
+    assert!(app.windows.is_empty() && app.drag.is_none() && app.last_move.is_none());
+    assert_eq!(win32::PRINTS.get(), 5);
 }
 
 #[test]
