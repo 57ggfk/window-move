@@ -125,6 +125,7 @@ impl App {
             Message::ListRangeSelect(hwnd, shift, control) => {
                 return self.select_with_modifiers(hwnd, shift, control)
             }
+            Message::ListBounds(bounds) => self.list_bounds = bounds,
             Message::ListDragStart(hwnd, x, y) => self.list_drag_start(hwnd, x, y),
             Message::ListDragMove(x, y) => self.list_drag_move(x, y),
             Message::ListDragEnd => self.list_drag_end(),

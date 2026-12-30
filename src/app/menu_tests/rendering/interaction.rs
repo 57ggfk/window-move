@@ -370,6 +370,36 @@ fn toolbar_actions_do_not_jump_when_switching_panels() {
 }
 
 #[test]
+fn right_click_cancels_an_active_picker_without_opening_the_row_menu() {
+    let mut app = scenario();
+    let mut cache = Cache::default();
+    let point = Point::new(162., 108.);
+    let position = Point::new(200., 110.);
+    send(
+        &mut app,
+        &mut cache,
+        point,
+        &[iced::Event::Mouse(ButtonPressed(Button::Left))],
+    );
+    send(
+        &mut app,
+        &mut cache,
+        position,
+        &[iced::Event::Mouse(mouse::Event::CursorMoved { position })],
+    );
+    assert!(app.list_drag_panel.is_some());
+    send(
+        &mut app,
+        &mut cache,
+        position,
+        &[iced::Event::Mouse(ButtonPressed(Button::Right))],
+    );
+    assert!(app.drag.is_none());
+    assert!(app.list_drag_panel.is_none());
+    assert!(!app.menu.state.is_open());
+}
+
+#[test]
 fn list_press_tracks_the_real_pointer_and_release_without_an_overlay() {
     let mut app = scenario();
     let mut cache = Cache::default();
@@ -401,6 +431,9 @@ fn list_press_tracks_the_real_pointer_and_release_without_an_overlay() {
     );
     assert!(app.drag.as_ref().unwrap().moved);
     draw(&app, Size::new(1080., 760.), 1., "drag");
+    let panel = app.list_drag_panel.as_ref().expect("two displays");
+    assert_eq!(panel.cards.len(), 2, "first drag in a fresh list view");
+    assert!(panel.area.x > 0. && panel.area.y > 0., "{panel:?}");
     send(
         &mut app,
         &mut cache,
@@ -410,6 +443,7 @@ fn list_press_tracks_the_real_pointer_and_release_without_an_overlay() {
         ))],
     );
     assert!(app.drag.is_none());
+    assert!(app.list_drag_panel.is_none());
     assert!(app.status.is_empty());
 }
 

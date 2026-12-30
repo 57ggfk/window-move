@@ -193,7 +193,7 @@ fn list_view_hits_visible_drop_zones_in_both_directions() {
     let size = Size::new(1080., 760.);
     let mut app = list_app();
     app.list_scroll_y = 120.;
-    app.layout_viewport = size;
+    app.list_bounds = Rectangle::with_size(size);
     assert!(app.window_groups().iter().all(|(index, _)| *index == 0));
     let _ = app.update(Message::ListDragStart(7, 100., 40.));
     let _ = app.update(Message::ListDragMove(7., 40.));

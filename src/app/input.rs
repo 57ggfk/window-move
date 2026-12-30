@@ -49,6 +49,28 @@ struct InputLayer<'a> {
 }
 
 #[derive(Default)]
+pub(super) struct ListBounds(pub(super) Rectangle);
+
+impl Operation for ListBounds {
+    fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn Operation)) {
+        visit(self);
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&Id>,
+        bounds: Rectangle,
+        _: Rectangle,
+        _: Vector,
+        _: &mut dyn iced::advanced::widget::operation::Scrollable,
+    ) {
+        if id == Some(&Id::new(shortcuts::LIST)) {
+            self.0 = bounds;
+        }
+    }
+}
+
+#[derive(Default)]
 enum EditorFocus {
     #[default]
     None,
@@ -215,6 +237,8 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
                 shell.publish(Message::ShiftPressed(modifiers.shift()));
             }
             Event::Window(iced::window::Event::Unfocused) => {
+                self.last_modifiers = keyboard::Modifiers::empty();
+                self.list_drag = false;
                 self.blurred = true;
                 self.composing = false;
                 self.menu_invalidated = true;
@@ -360,11 +384,23 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
                     message
                 }
             });
+            if started.get() && self.app.screens.len() > 1 {
+                // Measure the actual scrollable, including the wrapped toolbar and status bar.
+                let mut list = ListBounds::default();
+                self.operate(tree, layout, renderer, &mut list);
+                shell.publish(Message::ListBounds(list.0));
+            }
             self.list_drag |= started.get();
             return;
         }
         if self.list_drag {
             match event {
+                Event::Window(
+                    iced::window::Event::Resized(_) | iced::window::Event::Rescaled(_),
+                ) => {
+                    self.list_drag = false;
+                    shell.publish(Message::ListDragEnd);
+                }
                 Event::Mouse(mouse::Event::CursorMoved { position }) => {
                     shell.publish(Message::ListDragMove(position.x, position.y))
                 }
@@ -380,6 +416,12 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
                 Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
                     self.list_drag = false;
                     shell.publish(Message::ListDragEnd);
+                    // A pending click may still open the context menu. Once the
+                    // picker is visible the right press only cancels the drag.
+                    if self.app.list_drag_panel.is_some() {
+                        shell.capture_event();
+                        return;
+                    }
                 }
                 _ => {}
             }
