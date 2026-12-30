@@ -28,7 +28,8 @@ mod windows;
 pub(crate) use autostart::{is_enabled as autostart_enabled, set_enabled as set_autostart_enabled};
 
 pub(crate) use actions::{
-    apply_window_action, manager_focused, move_window, move_window_to_screen, move_window_with,
+    apply_window_action, manager_focused, move_window, move_window_to_screen, move_window_traced,
+    move_window_with,
 };
 pub(crate) use batch::{execute_batch, BatchMove};
 #[cfg(test)]

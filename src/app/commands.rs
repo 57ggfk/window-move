@@ -37,6 +37,13 @@ pub(super) fn screen_at_cursor(
 
 impl App {
     pub(super) fn run_command(&mut self, target: WindowTarget, command: Command) -> Task<Message> {
+        if self
+            .drag_flight
+            .as_ref()
+            .is_some_and(|flight| flight.window == target)
+        {
+            return Task::none();
+        }
         self.menu.cancel();
         if command == Command::RecoverOffscreen && self.offscreen_panel {
             if !self.windows.iter().any(|win| win.target() == target) {
@@ -145,7 +152,7 @@ impl App {
     }
 
     pub(super) fn undo_move(&mut self) -> Task<Message> {
-        if self.drag.is_some() || self.menu.state.is_open() {
+        if self.drag.is_some() || self.drag_flight.is_some() || self.menu.state.is_open() {
             return Task::none();
         }
         let Some(previous) = self.last_move.clone() else {

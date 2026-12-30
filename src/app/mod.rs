@@ -165,7 +165,9 @@ enum Message {
     LayoutResized(iced::Size),
     DisplayScale(f32),
     DragStart(usize, f32, f32, f32, f32),
-    DragMove(f32, f32, f32, f32),
+    DragMove(iced::Point, Size, std::time::Instant),
+    DragFrame(std::time::Instant),
+    DragMoved(std::sync::Arc<drag::MoveResult>),
     DragEnd,
     CardReleased(iced::Point),
     Menu(u64, context_menu::Event<MenuItem, WindowTarget>),
@@ -218,6 +220,8 @@ struct App {
     control_pressed: bool,
     shift_pressed: bool,
     drag: Option<Drag>,
+    drag_trace: crate::drag_trace::Trace,
+    drag_flight: Option<std::sync::Arc<drag::Flight>>,
     list_drag_panel: Option<list_drag::Panel>,
     list_bounds: iced::Rectangle,
     last_click: Option<drag::CardClick>,
@@ -382,6 +386,13 @@ impl App {
         self.previews.clear();
         self.windows
             .retain(|win| !is_ignored(win, &self.ignore_rules));
+        if self
+            .drag
+            .as_ref()
+            .is_some_and(|drag| !self.windows.iter().any(|win| win.hwnd == drag.hwnd))
+        {
+            self.cancel_drag();
+        }
         self.sync_z_order();
         self.selected = self
             .selected
@@ -425,13 +436,7 @@ pub(crate) fn run(
             let task = app.with_hidden_icons(task);
             (app, task)
         },
-        |app: &mut App, message: Message| {
-            let task = app.update(message);
-            if !app.hidden() {
-                crate::win32::a11y::publish(app.accessibility_tree());
-            }
-            app.with_hidden_icons(task)
-        },
+        App::dispatch,
         App::view,
     )
     .theme(|app: &App| app.palette().iced_theme())
@@ -449,6 +454,23 @@ pub(crate) fn run(
 }
 
 impl App {
+    fn dispatch(&mut self, message: Message) -> iced::Task<Message> {
+        // Pending pointer samples change no accessible properties. Publish
+        // the read-back placement (or the failure) when it actually arrives.
+        let sample = matches!(message, Message::DragMove(..) | Message::DragFrame(_))
+            && self
+                .drag
+                .as_ref()
+                .is_some_and(|drag| !drag.list && !drag.minimized);
+        let task = self.update(message);
+        if !self.hidden() && (!sample || self.drag.is_none()) {
+            self.drag_trace.measure("uia", || {
+                crate::win32::a11y::publish(self.accessibility_tree())
+            });
+        }
+        self.with_hidden_icons(task)
+    }
+
     fn subscription(&self) -> iced::Subscription<Message> {
         let display = iced::event::listen_with(|event, _, _| match event {
             iced::Event::Window(iced::window::Event::Rescaled(scale)) => {

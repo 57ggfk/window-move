@@ -3,6 +3,7 @@
 mod app;
 mod batch;
 mod cli;
+mod drag_trace;
 mod global_hotkey;
 mod hidden;
 mod i18n;
