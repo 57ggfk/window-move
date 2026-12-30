@@ -305,6 +305,531 @@ fn layout_card_rect_offsets_by_real_screen_and_scales() {
 }
 
 #[test]
+fn maximized_cards_intersect_their_screen_edges_without_stretching_small_windows() {
+    let screens = [screen(0, 0, 1200, 800, true)];
+    let geometry = layout_geometry(
+        &screens,
+        Rect {
+            left: 0,
+            top: 0,
+            right: 1240,
+            bottom: 840,
+        },
+        LayoutDirection::Auto,
+        0,
+        0,
+    )
+    .unwrap();
+    assert_eq!(geometry.axis, LayoutAxis::Horizontal);
+    let canvas = geometry.screen_rects[0];
+    assert_eq!(
+        canvas,
+        Rect {
+            left: 20,
+            top: 20,
+            right: 1220,
+            bottom: 820
+        }
+    );
+    let card_for = |rect: Rect| {
+        let mut item = win(1, "Fixture", 0, 0, 0, 1, 1);
+        item.state = WindowState::Maximized;
+        item.rect = rect;
+        let card = layout_card_rect(&item, &geometry);
+        (item, card)
+    };
+
+    let (full, card) = card_for(Rect {
+        left: -8,
+        top: -8,
+        right: 1208,
+        bottom: 808,
+    });
+    assert_eq!(card, canvas);
+    assert_eq!(
+        full.rect,
+        Rect {
+            left: -8,
+            top: -8,
+            right: 1208,
+            bottom: 808
+        }
+    );
+
+    for (raw, expected) in [
+        (
+            Rect {
+                left: -8,
+                top: 80,
+                right: 1100,
+                bottom: 720,
+            },
+            Rect {
+                left: 20,
+                top: 100,
+                right: 1120,
+                bottom: 740,
+            },
+        ),
+        (
+            Rect {
+                left: 100,
+                top: 80,
+                right: 1208,
+                bottom: 720,
+            },
+            Rect {
+                left: 120,
+                top: 100,
+                right: 1220,
+                bottom: 740,
+            },
+        ),
+        (
+            Rect {
+                left: 100,
+                top: -8,
+                right: 1100,
+                bottom: 720,
+            },
+            Rect {
+                left: 120,
+                top: 20,
+                right: 1120,
+                bottom: 740,
+            },
+        ),
+        (
+            Rect {
+                left: 100,
+                top: 80,
+                right: 1100,
+                bottom: 808,
+            },
+            Rect {
+                left: 120,
+                top: 100,
+                right: 1120,
+                bottom: 820,
+            },
+        ),
+    ] {
+        assert_eq!(card_for(raw).1, expected);
+    }
+
+    let (small, card) = card_for(Rect {
+        left: 100,
+        top: 100,
+        right: 1100,
+        bottom: 700,
+    });
+    assert_eq!(
+        card,
+        Rect {
+            left: 120,
+            top: 120,
+            right: 1120,
+            bottom: 720
+        }
+    );
+    assert_ne!(card, canvas);
+    assert_eq!(small.rect.width(), 1000);
+    assert_eq!(small.rect.height(), 600);
+}
+
+#[test]
+fn maximized_empty_intersection_is_not_hittable() {
+    let screens = [screen(0, 0, 1200, 800, true)];
+    let geometry = layout_geometry(
+        &screens,
+        Rect {
+            left: 0,
+            top: 0,
+            right: 1240,
+            bottom: 840,
+        },
+        LayoutDirection::Auto,
+        0,
+        0,
+    )
+    .unwrap();
+    for rect in [
+        Rect {
+            left: 2000,
+            top: 2000,
+            right: 2600,
+            bottom: 2400,
+        },
+        Rect {
+            left: -400,
+            top: 100,
+            right: 0,
+            bottom: 700,
+        },
+    ] {
+        let mut item = win(9, "Offscreen", 0, 0, 0, 1, 1);
+        item.state = WindowState::Maximized;
+        item.rect = rect;
+        let card = layout_card_rect(&item, &geometry);
+        assert!(card.width() <= 0 || card.height() <= 0, "{card:?}");
+        assert_eq!(hit_test(&geometry, [item].iter(), 600.0, 400.0), None);
+    }
+}
+
+#[test]
+fn maximized_clamp_handles_negative_screens_and_preserves_normal_cross_screen_cards() {
+    let screens = [
+        screen(-1200, 0, 0, 800, true),
+        screen(0, 0, 1200, 800, false),
+    ];
+    let geometry = layout_geometry(
+        &screens,
+        Rect {
+            left: 0,
+            top: 0,
+            right: 2440,
+            bottom: 840,
+        },
+        LayoutDirection::Auto,
+        0,
+        0,
+    )
+    .unwrap();
+    assert_eq!(
+        geometry.screen_rects,
+        [
+            Rect {
+                left: 20,
+                top: 20,
+                right: 1220,
+                bottom: 820
+            },
+            Rect {
+                left: 1220,
+                top: 20,
+                right: 2420,
+                bottom: 820
+            }
+        ]
+    );
+
+    let mut left = win(1, "Left max", 0, 0, 0, 1, 1);
+    left.state = WindowState::Maximized;
+    left.rect = Rect {
+        left: -1208,
+        top: -8,
+        right: 8,
+        bottom: 808,
+    };
+    assert_eq!(layout_card_rect(&left, &geometry), geometry.screen_rects[0]);
+    assert_eq!(
+        hit_test(&geometry, [left].iter(), 1225.0, 100.0),
+        None,
+        "left screen maximized card must not steal hits from the adjacent screen"
+    );
+
+    let mut right = win(2, "Right max", 1, 0, 0, 1, 1);
+    right.state = WindowState::Maximized;
+    right.rect = Rect {
+        left: -8,
+        top: -8,
+        right: 1208,
+        bottom: 808,
+    };
+    assert_eq!(
+        layout_card_rect(&right, &geometry),
+        geometry.screen_rects[1]
+    );
+
+    let raw = Rect {
+        left: -200,
+        top: 100,
+        right: 1400,
+        bottom: 700,
+    };
+    let mut normal = win(42, "Cross-screen normal", 0, 0, 0, 1, 1);
+    normal.rect = raw;
+    assert_eq!(
+        layout_card_rect(&normal, &geometry),
+        Rect {
+            left: 1020,
+            top: 120,
+            right: 2620,
+            bottom: 720
+        }
+    );
+    assert_eq!(
+        hit_test(&geometry, std::iter::once(&normal), 1300.0, 300.0),
+        Some(42)
+    );
+    assert_eq!(normal.rect, raw);
+}
+
+#[test]
+fn card_stroke_is_inset_by_half_and_capped_for_tiny_cards() {
+    let card = Rect {
+        left: 10,
+        top: 20,
+        right: 110,
+        bottom: 80,
+    };
+    let (rect, width) = layout_card_stroke(card, 2.0).unwrap();
+    assert_eq!(
+        (rect.x, rect.y, rect.width, rect.height, width),
+        (11.0, 21.0, 98.0, 58.0, 2.0)
+    );
+
+    let (rect, width) = layout_card_stroke(
+        Rect {
+            left: 10,
+            top: 20,
+            right: 11,
+            bottom: 21,
+        },
+        2.0,
+    )
+    .unwrap();
+    assert_eq!(
+        (rect.x, rect.y, rect.width, rect.height, width),
+        (10.25, 20.25, 0.5, 0.5, 0.5)
+    );
+
+    let (rect, width) = layout_card_stroke(
+        Rect {
+            left: 10,
+            top: 20,
+            right: 18,
+            bottom: 23,
+        },
+        5.0,
+    )
+    .unwrap();
+    assert_eq!(
+        (rect.x, rect.y, rect.width, rect.height, width),
+        (10.75, 20.75, 6.5, 1.5, 1.5)
+    );
+
+    for invalid in [
+        Rect {
+            left: 10,
+            top: 20,
+            right: 10,
+            bottom: 21,
+        },
+        Rect {
+            left: 10,
+            top: 20,
+            right: 11,
+            bottom: 20,
+        },
+    ] {
+        assert_eq!(layout_card_stroke(invalid, 1.0), None);
+    }
+    assert_eq!(layout_card_stroke(card, 0.0), None);
+    assert_eq!(layout_card_stroke(card, -1.0), None);
+    assert_eq!(layout_card_stroke(card, f32::NAN), None);
+    assert_eq!(layout_card_stroke(card, f32::INFINITY), None);
+}
+
+#[test]
+fn maximized_clamp_follows_portrait_overflow_strips_and_scrolling() {
+    let screens = [
+        screen(0, 0, 1200, 800, true),
+        screen(1200, 0, 2400, 800, false),
+    ];
+    let mut windows: Vec<_> = (0..12)
+        .map(|hwnd| {
+            let mut item = win(hwnd, "Minimized", 0, 10, 10, 100, 100);
+            item.state = WindowState::Minimized;
+            item
+        })
+        .collect();
+    let mut clamped = win(99, "Maximized", 1, 0, 0, 1, 1);
+    clamped.state = WindowState::Maximized;
+    clamped.rect = Rect {
+        left: 1192,
+        top: -8,
+        right: 2408,
+        bottom: 808,
+    };
+    windows.push(clamped);
+    let geometry = layout_geometry(
+        &screens,
+        Rect {
+            left: 0,
+            top: 0,
+            right: 640,
+            bottom: 200,
+        },
+        LayoutDirection::Portrait,
+        0,
+        0,
+    )
+    .unwrap();
+    assert_eq!(
+        geometry.screen_rects[1],
+        Rect {
+            left: 20,
+            top: 420,
+            right: 620,
+            bottom: 820
+        }
+    );
+    let (geometry, scroll, max_scroll) = scrolled_layout(
+        &screens,
+        &windows,
+        LayoutDirection::Portrait,
+        100,
+        640.,
+        200.,
+    );
+    assert_eq!(scroll, 100);
+    assert!(max_scroll > scroll);
+    let rows = geometry.strips(&windows, &Default::default(), false);
+    assert!(rows.iter().any(|row| row.screen == 0));
+    let canvas = Rect {
+        left: 20,
+        top: 366,
+        right: 620,
+        bottom: 766,
+    };
+    assert_eq!(geometry.screen_rects[1], canvas);
+    let maximized = windows.last().unwrap();
+    assert_eq!(layout_card_rect(maximized, &geometry), canvas);
+    for (x, y, expected) in [
+        (20.0, 500.0, Some(99)),
+        (620.0, 500.0, None),
+        (19.0, 500.0, None),
+        (300.0, 366.0, Some(99)),
+        (300.0, 365.0, None),
+        (300.0, 766.0, None),
+    ] {
+        assert_eq!(
+            hit_test(&geometry, windows.iter(), x, y),
+            expected,
+            "hit at ({x}, {y})"
+        );
+    }
+}
+
+#[test]
+fn maximized_clamp_preserves_taskbar_space_in_all_four_directions() {
+    let cases = [
+        (
+            Rect {
+                left: 0,
+                top: 40,
+                right: 1200,
+                bottom: 800,
+            },
+            Rect {
+                left: -8,
+                top: 40,
+                right: 1208,
+                bottom: 808,
+            },
+            Rect {
+                left: 20,
+                top: 60,
+                right: 1220,
+                bottom: 820,
+            },
+        ),
+        (
+            Rect {
+                left: 0,
+                top: 0,
+                right: 1200,
+                bottom: 760,
+            },
+            Rect {
+                left: -8,
+                top: -8,
+                right: 1208,
+                bottom: 760,
+            },
+            Rect {
+                left: 20,
+                top: 20,
+                right: 1220,
+                bottom: 780,
+            },
+        ),
+        (
+            Rect {
+                left: 40,
+                top: 0,
+                right: 1200,
+                bottom: 800,
+            },
+            Rect {
+                left: 40,
+                top: -8,
+                right: 1208,
+                bottom: 808,
+            },
+            Rect {
+                left: 60,
+                top: 20,
+                right: 1220,
+                bottom: 820,
+            },
+        ),
+        (
+            Rect {
+                left: 0,
+                top: 0,
+                right: 1160,
+                bottom: 800,
+            },
+            Rect {
+                left: -8,
+                top: -8,
+                right: 1160,
+                bottom: 808,
+            },
+            Rect {
+                left: 20,
+                top: 20,
+                right: 1180,
+                bottom: 820,
+            },
+        ),
+    ];
+    for (work_rect, raw, expected) in cases {
+        let screen = Screen {
+            monitor: 1,
+            rect: Rect {
+                left: 0,
+                top: 0,
+                right: 1200,
+                bottom: 800,
+            },
+            work_rect: Some(work_rect),
+            primary: true,
+            dpi: 96,
+        };
+        let geometry = layout_geometry(
+            &[screen],
+            Rect {
+                left: 0,
+                top: 0,
+                right: 1240,
+                bottom: 840,
+            },
+            LayoutDirection::Auto,
+            0,
+            0,
+        )
+        .unwrap();
+        let mut item = win(1, "Taskbar fixture", 0, 0, 0, 1, 1);
+        item.state = WindowState::Maximized;
+        item.rect = raw;
+        assert_eq!(layout_card_rect(&item, &geometry), expected);
+    }
+}
+
+#[test]
 fn hit_order_prefers_selection_and_excludes_right_and_bottom_edges() {
     let screens = [screen(0, 0, 500, 300, true)];
     let windows = [
