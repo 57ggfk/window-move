@@ -807,6 +807,18 @@ mod preview_tests {
     }
 
     #[test]
+    fn focus_and_blur_resync_the_real_foreground() {
+        let mut app = App::default();
+        let stale = WindowTarget { hwnd: 11, pid: 10 };
+        app.foreground = Some(stale);
+        let _ = app.update(Message::Focus);
+        assert_eq!(app.foreground, win32::foreground_window_target());
+        app.foreground = Some(stale);
+        let _ = app.update(Message::Blur);
+        assert_eq!(app.foreground, win32::foreground_window_target());
+    }
+
+    #[test]
     fn minimized_icon_requests_respect_exclusions_privacy_and_recycled_hwnds() {
         let mut app = App::default();
         app.windows.push(WindowInfo {

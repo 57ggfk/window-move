@@ -349,8 +349,11 @@ fn foreground_border_requires_primary_single_visible_selection() {
     app.windows[0].topmost = true;
     app.foreground = Some(front);
     assert_ne!(render_sample(&app, &mut cache), border);
+    app.manager_topmost = true;
+    assert_ne!(render_sample(&app, &mut cache), border);
     app.foreground = Some(selected);
     assert_eq!(render_sample(&app, &mut cache), border);
+    app.manager_topmost = false;
 
     app.query = "no-match".into();
     assert_eq!(render_sample(&app, &mut cache), border);

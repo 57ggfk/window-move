@@ -680,6 +680,10 @@ fn desktop_double_click_restores_activates_and_refreshes_stale_targets() {
                 "activation_failed"
             })
         );
+        assert_eq!(app.foreground, win32::foreground_window_target());
+        if win32::is_foreground(hwnd) {
+            assert_eq!(app.foreground, Some(app.windows[0].target()));
+        }
         let point = position(&mut app, &mut cache);
         let first = click(&mut app, &mut cache, point.x, point.y);
         assert!(app.last_click.is_some(), "{mode:?} {first:?}");
