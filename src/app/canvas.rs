@@ -1,4 +1,4 @@
-use super::preview::{fitted_size, pushpin, Preview, Source};
+use super::preview::{fitted_size, pushpin, Preview, Source, PUSHPIN_EDGE};
 use super::{App, Drag, Message};
 use crate::layout::strip::Strip;
 use crate::layout::{
@@ -326,7 +326,7 @@ impl canvas::Program<Message> for LayoutCanvas {
                     canvas::Image::new(handle).opacity(alpha),
                 );
                 if win.topmost {
-                    let edge = 18_f32.min(fitted.width).min(fitted.height);
+                    let edge = PUSHPIN_EDGE.min(fitted.width).min(fitted.height);
                     frame.draw_svg(
                         Rectangle::new(
                             Point::new(origin.x + fitted.width - edge, origin.y),

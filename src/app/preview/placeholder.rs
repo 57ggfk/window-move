@@ -54,22 +54,53 @@ pub(in crate::app) fn private_preview() -> &'static image::Handle {
 
 pub(in crate::app) fn pushpin() -> iced::widget::svg::Handle {
     static PIN: std::sync::OnceLock<iced::widget::svg::Handle> = std::sync::OnceLock::new();
-    const ICON: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+    const ICON: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="13 9.5 36 47">
       <defs>
-        <linearGradient id="plastic">
-          <stop stop-color="#be172d"/>
-          <stop offset=".28" stop-color="#ff625b"/>
-          <stop offset=".6" stop-color="#f62b37"/>
-          <stop offset="1" stop-color="#ac0925"/>
+        <linearGradient id="needleGrad" x1="-1.35" y1="0" x2="1.35" y2="0" gradientUnits="userSpaceOnUse">
+          <stop offset="0" stop-color="#f7fafc"/>
+          <stop offset="0.38" stop-color="#d7e0e9"/>
+          <stop offset="0.7" stop-color="#9aa7b6"/>
+          <stop offset="1" stop-color="#677381"/>
+        </linearGradient>
+        <linearGradient id="bodyGrad" x1="-5.1" y1="0" x2="5.1" y2="0" gradientUnits="userSpaceOnUse">
+          <stop offset="0" stop-color="#96101f"/>
+          <stop offset="0.16" stop-color="#dc2938"/>
+          <stop offset="0.36" stop-color="#ff6671"/>
+          <stop offset="0.54" stop-color="#ee2939"/>
+          <stop offset="0.82" stop-color="#c11526"/>
+          <stop offset="1" stop-color="#870d1b"/>
+        </linearGradient>
+        <linearGradient id="skirtGrad" x1="-7" y1="0" x2="7" y2="5.5" gradientUnits="userSpaceOnUse">
+          <stop offset="0" stop-color="#ff6570"/>
+          <stop offset="0.42" stop-color="#ee2d3d"/>
+          <stop offset="0.82" stop-color="#c01425"/>
+          <stop offset="1" stop-color="#980e1d"/>
+        </linearGradient>
+        <linearGradient id="capTopGrad" x1="-6.5" y1="-21.5" x2="5.5" y2="-18" gradientUnits="userSpaceOnUse">
+          <stop offset="0" stop-color="#ff8c93"/>
+          <stop offset="0.4" stop-color="#f53a49"/>
+          <stop offset="0.78" stop-color="#d1192a"/>
+          <stop offset="1" stop-color="#a80f20"/>
         </linearGradient>
       </defs>
-      <g transform="rotate(42 12 12)" stroke-linejoin="round">
-        <path fill="white" stroke="white" stroke-width="2.1" d="M6 3Q12 1 18 3V6L16 7V11Q20 13 20 16H13.4L12 25L10.6 16H4Q4 13 8 11V7L6 6Z"/>
-        <path fill="#495664" d="M10.4 15H13.6L12 25Z"/>
-        <path fill="#c0ccd4" d="M11 15H12V22Z"/>
-        <path fill="url(#plastic)" stroke="#8c0e24" stroke-width=".8" d="M6 3Q12 1 18 3V6L16 7V11Q20 13 20 16H4Q4 13 8 11V7L6 6Z"/>
-        <path fill="#9e1026" d="M6 5.4Q12 6.3 18 5.4L16 7.3H8Z"/>
-        <path fill="none" stroke="#ffb7a6" stroke-width="1.2" stroke-linecap="round" d="M8 3.9L12 3.6M10 8.5V11.5L7.5 13.6"/>
+      <g transform="translate(28 35) rotate(32)">
+        <path d="M -1.35 3.5 L 1.35 3.5 L 0.18 21.5 L -0.18 21.5 Z" fill="url(#needleGrad)" stroke="#5f6b79" stroke-width="0.42" stroke-linejoin="round"/>
+        <path d="M -0.8 6.2 L -0.12 19.2" fill="none" stroke="#ffffff" stroke-width="0.58" stroke-linecap="round" opacity="0.85"/>
+        <path d="M 0.96 4.8 L 0.18 19.6" fill="none" stroke="#505c69" stroke-width="0.36" stroke-linecap="round" opacity="0.45"/>
+
+        <path d="M -5.2 -2.2 L 5.2 -2.2 C 5.7 -0.2 7.2 1.6 8.7 3.8 C 9.2 4.5 9.0 5.1 8.1 5.5 C 5.6 6.3 2.1 6.8 0 6.8 C -2.1 6.8 -5.6 6.3 -8.1 5.5 C -9.0 5.1 -9.2 4.5 -8.7 3.8 C -7.2 1.6 -5.7 -0.2 -5.2 -2.2 Z" fill="url(#skirtGrad)" stroke="#8f0e1c" stroke-width="0.62" stroke-linejoin="round"/>
+        <path d="M -6.1 0.5 C -6.8 1.5 -7.5 2.4 -8.1 3.4" fill="none" stroke="#ffd5d8" stroke-width="0.8" stroke-linecap="round" opacity="0.42"/>
+        <path d="M -7.2 4.8 C -4.8 5.7 -2.2 6.0 0 6.0 C 2.2 6.0 4.8 5.7 7.2 4.8" fill="none" stroke="#7e0b18" stroke-width="0.54" stroke-linecap="round" opacity="0.55"/>
+        <path d="M -4.6 -17.5 L 4.6 -17.5 L 5.1 -1.9 L -5.1 -1.9 Z" fill="url(#bodyGrad)" stroke="#8c0d1b" stroke-width="0.58" stroke-linejoin="round"/>
+        <rect x="-2.8" y="-15.6" width="1.5" height="9.8" rx="0.75" fill="#ffffff" opacity="0.33"/>
+        <ellipse cx="0" cy="-16" rx="4.2" ry="1" fill="#720916" opacity="0.24"/>
+
+        <ellipse cx="0" cy="-17.5" rx="8.2" ry="2.9" fill="#a21020" stroke="#7f0b18" stroke-width="0.55"/>
+        <rect x="-8.2" y="-19.9" width="16.4" height="2.4" fill="#be1526"/>
+        <path d="M -8.2 -19.9 L -8.2 -17.5 M 8.2 -19.9 L 8.2 -17.5" fill="none" stroke="#810c19" stroke-width="0.55"/>
+        <ellipse cx="0" cy="-19.9" rx="8.2" ry="2.9" fill="url(#capTopGrad)" stroke="#860c19" stroke-width="0.58"/>
+        <ellipse cx="-2.1" cy="-20.6" rx="3.2" ry="0.86" fill="#ffffff" opacity="0.38"/>
+        <ellipse cx="-3.3" cy="-20.78" rx="1.15" ry="0.38" fill="#ffffff" opacity="0.82"/>
       </g>
     </svg>"##;
     PIN.get_or_init(|| iced::widget::svg::Handle::from_memory(ICON))
