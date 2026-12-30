@@ -21,6 +21,80 @@ fn saved_screen_tracks_reordering_and_rejects_disconnection_or_changes() {
 
 #[test]
 #[ignore = "requires a private Windows desktop with disposable fixtures"]
+fn desktop_recorder_consumes_own_and_other_registered_keys_without_actions() {
+    use crate::app::recorder::{Action, Control, Event};
+    use crate::global_hotkey::HotKey;
+    let _settings = IsolatedSettings::new();
+    let guard = win32::GlobalHotKey::new().unwrap();
+    assert!(guard.is_primary());
+    let (mut app, [manager, other]) = desktop_list();
+    app.settings = Some(view::Section::ForegroundHotKey);
+    app.manager_hwnd = manager;
+    app.configured = [
+        HotKey::parse("ctrl+shift+win+f8"),
+        HotKey::parse("ctrl+alt+f9"),
+        HotKey::parse("ctrl+alt+f10"),
+    ];
+    let initial = crate::settings::Settings {
+        toggle: app.configured[0],
+        move_foreground: app.configured[1],
+        hide_foreground: app.configured[2],
+        ..Default::default()
+    };
+    crate::settings::save(&initial).unwrap();
+    app.register_hotkeys(guard.hwnd());
+    assert_eq!(app.hotkeys.keys(), app.configured);
+    win32::minimize_manager(manager).unwrap();
+    let before = [manager, other].map(win32::window_placement);
+    let begin = Message::Recorder(Event::Activate(Control::Record(Action::Toggle)));
+    let stale = Message::GlobalHotKey(HotKeyEvent::Pressed {
+        generation: app.hotkeys.generation(),
+        id: app.hotkeys.toggle.unwrap().registration_id(),
+        foreground: None,
+        cursor: None,
+    });
+    for action in Action::ALL {
+        let _ = app.update(begin.clone());
+        let _ = app.update(stale.clone());
+        assert_eq!(app.recording, Some(Action::Toggle));
+        let key = app.hotkeys.keys()[action as usize].unwrap();
+        let pressed = Message::GlobalHotKey(HotKeyEvent::Pressed {
+            generation: app.hotkeys.generation(),
+            id: key.registration_id(),
+            foreground: None,
+            cursor: None,
+        });
+        let _ = app.update(pressed.clone());
+        assert_eq!(app.recording, None);
+        assert!(
+            app.status.contains(app.tr(action.label())),
+            "{}",
+            app.status
+        );
+        assert!(app.status.contains(&key.to_string()));
+        let status = app.status.clone();
+        let _ = app.update(pressed.clone());
+        assert_eq!(app.status, status);
+        let _ = app.update(begin.clone());
+        let _ = app.update(pressed);
+        assert_eq!(app.recording, Some(Action::Toggle));
+        let _ = app.update(Message::Recorder(Event::Cancel));
+        assert_eq!(app.hotkeys.keys(), app.configured);
+        assert_eq!(crate::settings::load(), initial);
+        assert_eq!([manager, other].map(win32::window_placement), before);
+    }
+    let _ = app.update(begin);
+    let _ = app.update(Message::GlobalHotKey(HotKeyEvent::Show));
+    assert_eq!(
+        win32::window_placement(manager).unwrap().state,
+        WindowState::Normal
+    );
+    destroy_fixture(other);
+    destroy_fixture(manager);
+}
+
+#[test]
+#[ignore = "requires a private Windows desktop with disposable fixtures"]
 fn desktop_tray_and_repeat_launch_restore_the_manager_only() {
     let (mut app, [manager, other]) = desktop_list();
     app.manager_window_id = Some(iced::window::Id::unique());

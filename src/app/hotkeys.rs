@@ -1,5 +1,6 @@
+use super::recorder::Action;
 use super::{App, Message, UndoBatch};
-use crate::global_hotkey::{HotKey, HotKeyEvent, MOVE_FOREGROUND_ID, TOGGLE_ID};
+use crate::global_hotkey::{HotKey, HotKeyEvent};
 use crate::i18n::errors;
 use crate::model::WindowTarget;
 use crate::{settings, win32};
@@ -8,123 +9,111 @@ use iced::Task;
 impl App {
     pub(super) fn register_hotkeys(&mut self, hwnd: usize) {
         self.hotkeys = win32::Bindings::new(hwnd);
-        let toggle = HotKey::parse(&self.hotkey_setting);
-        let foreground = HotKey::parse(&self.foreground_hotkey_setting);
-        let hide = HotKey::parse(&self.hide_foreground_hotkey_setting);
-        // One busy chord must not disable the other one.
-        if let Err(error) = self.hotkeys.replace(toggle, None, None, || Ok(())) {
-            self.hotkey_errors[0] = Some((self.hotkey_setting.clone(), error));
-        }
-        if let Err(error) = self
-            .hotkeys
-            .replace(self.hotkeys.toggle, foreground, None, || Ok(()))
-        {
-            self.hotkey_errors[1] = Some((self.foreground_hotkey_setting.clone(), error));
-        }
-        if let Err(error) = self.hotkeys.replace(
-            self.hotkeys.toggle,
-            self.hotkeys.move_foreground,
-            hide,
-            || Ok(()),
-        ) {
-            self.hotkey_errors[2] = Some((self.hide_foreground_hotkey_setting.clone(), error));
+        // One busy chord must not disable another action.
+        for (index, key) in self.configured.iter().enumerate() {
+            let mut keys = self.hotkeys.keys();
+            keys[index] = *key;
+            self.hotkey_errors[index] = self
+                .hotkeys
+                .replace(keys[0], keys[1], keys[2], || Ok(()))
+                .err();
         }
     }
 
-    pub(super) fn save_global_hotkey(&mut self, id: i32, raw: &str, name: &str) -> Task<Message> {
-        let Some(hotkey) = settings::validate(&raw.to_ascii_lowercase(), id) else {
-            self.status = format!("{name} · {}", self.tr("hotkey_invalid"));
-            return Task::none();
+    pub(super) fn hotkey_label(&self, key: Option<HotKey>) -> String {
+        key.map_or_else(|| self.tr("hotkey_unset").to_owned(), |key| key.to_string())
+    }
+
+    pub(super) fn save_global_hotkey(&mut self, action: Action, candidate: Option<HotKey>) -> bool {
+        let raw = candidate.map_or_else(|| "off".into(), HotKey::to_storage);
+        let Some(key) = settings::validate(&raw, action.id()) else {
+            self.status = self.tr("hotkey_invalid").into();
+            return false;
         };
-        let mut current = settings::load();
-        let (toggle, foreground, hide, index) = if id == TOGGLE_ID {
-            current.toggle = hotkey;
-            (
-                hotkey,
-                self.hotkeys.move_foreground,
-                self.hotkeys.hide_foreground,
-                0,
-            )
-        } else if id == MOVE_FOREGROUND_ID {
-            current.move_foreground = hotkey;
-            (self.hotkeys.toggle, hotkey, self.hotkeys.hide_foreground, 1)
-        } else {
-            current.hide_foreground = hotkey;
-            (self.hotkeys.toggle, self.hotkeys.move_foreground, hotkey, 2)
-        };
-        let chords = [
-            current.toggle,
-            current.move_foreground,
-            current.hide_foreground,
-        ];
-        if chords
-            .iter()
-            .any(|key| key.is_some() && chords.iter().filter(|other| other == &key).count() > 1)
-        {
-            self.status = format!("{name} {raw} · {}", self.tr("hotkey_unavailable"));
-            return Task::none();
+        let value = self.hotkey_label(key);
+        let name = self.tr(action.label());
+        if let Some(owner) = Action::ALL.into_iter().find(|other| {
+            *other != action && key.is_some() && self.configured[*other as usize] == key
+        }) {
+            self.status = self
+                .tr("hotkey_duplicate")
+                .replace("{key}", &value)
+                .replace("{name}", self.tr(owner.label()));
+            return false;
         }
+        let index = action as usize;
+        let mut current = settings::load();
+        match action {
+            Action::Toggle => current.toggle = key,
+            Action::Move => current.move_foreground = key,
+            Action::Hide => current.hide_foreground = key,
+        }
+        // Keep other unavailable settings on disk, but only stage the requested
+        // change against registrations that actually succeeded.
+        let mut next = self.hotkeys.keys();
+        next[index] = key;
         if let Err(error) = self
             .hotkeys
-            .replace(toggle, foreground, hide, || settings::save(&current))
+            .replace(next[0], next[1], next[2], || settings::save(&current))
         {
-            let active = if id == TOGGLE_ID {
-                self.hotkeys.toggle
-            } else if id == MOVE_FOREGROUND_ID {
-                self.hotkeys.move_foreground
-            } else {
-                self.hotkeys.hide_foreground
-            };
-            let active = active.map_or_else(|| "off".into(), HotKey::to_storage);
+            let active = self.hotkey_label(self.hotkeys.keys()[index]);
             self.status = self
                 .tr("hotkey_save_failed")
                 .replace("{name}", name)
-                .replace("{key}", raw)
+                .replace("{key}", &value)
                 .replace("{active}", &active)
                 .replace("{error}", &errors::describe(self.language, &error));
-            return Task::none();
+            return false;
         }
         self.hotkey_errors[index] = None;
-        let value = hotkey.map_or_else(|| "off".into(), HotKey::to_storage);
+        self.configured[index] = key;
         self.status = format!("{name} · {value}");
-        if id == TOGGLE_ID {
-            self.hotkey_setting = value;
-        } else if id == MOVE_FOREGROUND_ID {
-            self.foreground_hotkey_setting = value;
-        } else {
-            self.hide_foreground_hotkey_setting = value;
-        }
-        Task::none()
+        true
     }
 
     pub(super) fn global_hotkey(&mut self, event: HotKeyEvent) -> Task<Message> {
-        match event {
-            HotKeyEvent::Show => self.show_manager(false),
-            HotKeyEvent::Pressed { id, .. }
-                if Some(id) == self.hotkeys.toggle.map(HotKey::registration_id) =>
-            {
-                self.show_manager(true)
+        let HotKeyEvent::Pressed {
+            id,
+            generation,
+            foreground,
+            cursor,
+        } = event
+        else {
+            return self.show_manager(false);
+        };
+        if generation != self.hotkeys.generation() {
+            return Task::none();
+        }
+        let keys = self.hotkeys.keys();
+        let Some(action) = Action::ALL
+            .into_iter()
+            .find(|action| keys[*action as usize].map(HotKey::registration_id) == Some(id))
+        else {
+            return Task::none();
+        };
+        if self.recording.is_some() {
+            // Legacy files can bind Shift+Tab. If Windows eats the keydown,
+            // preserve the recorder's back-tab behavior on the native path.
+            if keys[action as usize] == HotKey::parse("shift+tab") {
+                self.cancel_recording();
+                self.hotkey_focus = None;
+                return iced::widget::operation::focus_previous();
             }
-            HotKeyEvent::Pressed {
-                id,
-                foreground,
-                cursor,
-            } if Some(id) == self.hotkeys.move_foreground.map(HotKey::registration_id) => {
+            return self.update_recorder(super::recorder::Event::Capture(keys[action as usize]));
+        }
+        match action {
+            Action::Toggle => return self.show_manager(true),
+            Action::Move => {
                 self.status = self
                     .move_foreground_global(foreground, cursor, win32::foreground_window_target)
                     .unwrap_or_else(|error| errors::describe(self.language, &error));
-                Task::none()
             }
-            HotKeyEvent::Pressed { id, foreground, .. }
-                if Some(id) == self.hotkeys.hide_foreground.map(HotKey::registration_id) =>
-            {
+            Action::Hide => {
                 self.status =
                     self.hide_foreground_global(foreground, win32::foreground_window_target);
-                Task::none()
             }
-            // Queued before a shortcut was disabled or reassigned.
-            _ => Task::none(),
         }
+        Task::none()
     }
 
     pub(super) fn show_manager(&mut self, toggle: bool) -> Task<Message> {
@@ -247,6 +236,7 @@ mod tests {
         std::fs::create_dir(&root).unwrap();
         let result = std::process::Command::new(std::env::current_exe().unwrap())
             .env("LOCALAPPDATA", &root)
+            .env("APPDATA", &root)
             .env("WM_HOTKEY_TEST_CHILD", "1")
             .arg("--ignored")
             .arg("--exact")
@@ -272,39 +262,54 @@ mod tests {
         app.register_hotkeys(guard.hwnd());
         assert_eq!(app.hotkeys.toggle, None);
         assert_eq!(app.hotkeys.move_foreground, move_key);
-        assert!(app.hotkey_errors[0].as_ref().unwrap().0 == "ctrl+alt+space");
+        use crate::app::recorder::{Control, Event};
+        app.settings = Some(crate::app::view::Section::ForegroundHotKey);
+        assert!(app.hotkey_errors[0].is_some());
+        assert_eq!(app.configured[0], space);
         assert!(!settings::path().exists());
+        let record = |app: &mut App, action, key| {
+            let _ = app.update(Message::Recorder(Event::Activate(Control::Record(action))));
+            let _ = app.update(Message::Recorder(Event::Capture(key)));
+        };
+        record(&mut app, Action::Hide, space);
+        assert!(app.status.contains(app.tr("toggle_hotkey")));
+        assert!(!settings::path().exists());
+        let _ = app.update(Message::Recorder(Event::Activate(Control::Retry(
+            Action::Toggle,
+        ))));
+        assert_eq!(app.configured[0], space);
+        assert_eq!(app.hotkeys.toggle, None);
+        assert!(app.status.contains("Ctrl + Alt + Space"));
+        assert!(app.hotkey_errors[0].is_some());
         drop(rival);
-        let _ = app.update(Message::SaveHotKey);
+        let _ = app.update(Message::Recorder(Event::Activate(Control::Retry(
+            Action::Toggle,
+        ))));
         assert_eq!(app.hotkeys.toggle, space);
         assert!(app.hotkey_errors[0].is_none());
-        for invalid in ["invalid", "ctrl+alt+space", "ctrl+alt+m"] {
-            let _ = app.update(Message::HotKeyInput(invalid.into()));
-            let _ = app.update(Message::SaveHotKey);
-            assert_eq!(settings::load().toggle, space);
-            assert_eq!(app.hotkeys.toggle, space);
-            assert!(!app.status.is_empty());
-        }
-        let _ = app.update(Message::HotKeyInput("Ctrl+Alt+J".into()));
-        let _ = app.update(Message::SaveHotKey);
-        assert_eq!(app.hotkeys.toggle, HotKey::parse("ctrl+alt+j"));
-        assert_eq!(app.hotkeys.move_foreground, move_key);
-        assert_eq!(app.hotkeys.hide_foreground, None);
-        let _ = app.update(Message::HideForegroundHotKeyInput("ctrl+alt+h".into()));
-        let _ = app.update(Message::SaveHideForegroundHotKey);
+        let replacement = HotKey::parse("ctrl+alt+j");
+        let temp = settings::path().with_extension("txt.tmp");
+        std::fs::create_dir(&temp).unwrap();
+        record(&mut app, Action::Toggle, replacement);
+        assert_eq!(app.configured[0], space);
+        assert_eq!(app.hotkeys.toggle, space);
+        assert_eq!(settings::load().toggle, space);
+        assert!(app.status.contains("Ctrl + Alt + Space"));
+        std::fs::remove_dir(temp).unwrap();
+        record(&mut app, Action::Toggle, replacement);
+        assert_eq!(app.hotkeys.toggle, replacement);
         let hide = HotKey::parse("ctrl+alt+h");
+        record(&mut app, Action::Hide, hide);
         assert_eq!(app.hotkeys.hide_foreground, hide);
         assert_eq!(settings::load().hide_foreground, hide);
-        for invalid in ["invalid", "ctrl+alt+j", "ctrl+alt+m"] {
-            let _ = app.update(Message::HideForegroundHotKeyInput(invalid.into()));
-            let _ = app.update(Message::SaveHideForegroundHotKey);
+        for duplicate in [replacement, move_key] {
+            record(&mut app, Action::Hide, duplicate);
             assert_eq!(settings::load().hide_foreground, hide);
-            assert_eq!(app.hotkeys.hide_foreground, hide);
-            assert_eq!(app.hotkeys.toggle, HotKey::parse("ctrl+alt+j"));
-            assert_eq!(app.hotkeys.move_foreground, move_key);
+            assert_eq!(app.hotkeys.keys(), [replacement, move_key, hide]);
         }
-        let _ = app.update(Message::ForegroundHotKeyInput("off".into()));
-        let _ = app.update(Message::SaveForegroundHotKey);
+        let _ = app.update(Message::Recorder(Event::Activate(Control::Clear(
+            Action::Move,
+        ))));
         assert!(app.hotkeys.move_foreground.is_none());
         drop(app);
         let mut reopened = App::new(&[]);
@@ -312,8 +317,8 @@ mod tests {
         assert_eq!(reopened.hotkeys.toggle, HotKey::parse("ctrl+alt+j"));
         assert_eq!(reopened.hotkeys.move_foreground, None);
         assert_eq!(reopened.hotkeys.hide_foreground, hide);
-        let _ = reopened.update(Message::HideForegroundHotKeyInput("off".into()));
-        let _ = reopened.update(Message::SaveHideForegroundHotKey);
+        reopened.settings = Some(crate::app::view::Section::ForegroundHotKey);
+        record(&mut reopened, Action::Hide, None);
         assert_eq!(reopened.hotkeys.hide_foreground, None);
         assert_eq!(settings::load().hide_foreground, None);
     }

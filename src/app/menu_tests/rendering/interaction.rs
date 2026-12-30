@@ -1136,10 +1136,7 @@ fn combined_focus_menu_and_ctrl_selection() {
     assert!(app.drag.is_none());
     draw(&app, size, 1., "combo-layout");
     app.settings = Some(view::Section::ForegroundHotKey);
-    app.hotkey_errors[0] = Some((
-        "Ctrl+Alt+Space".into(),
-        std::io::Error::from_raw_os_error(1409),
-    ));
+    app.hotkey_errors[0] = Some(std::io::Error::from_raw_os_error(1409));
     draw(&app, size, 1., "combo-conflict");
     app.hotkey_errors[0] = None;
     draw(&app, size, 1., "combo-conflict-cleared");

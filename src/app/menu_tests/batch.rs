@@ -27,6 +27,168 @@ fn find() -> Event {
     press(Key::Character("f".into()), Modifiers::CTRL, None)
 }
 
+impl View {
+    fn focus(&mut self, app: &App, id: &'static str) {
+        let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.));
+        let mut ui = UserInterface::build(
+            app.view(),
+            Size::new(1080., 440.),
+            std::mem::take(&mut self.cache),
+            &mut renderer,
+        );
+        ui.operate(
+            &renderer,
+            &mut iced::advanced::widget::operation::focusable::focus(id.into()),
+        );
+        self.cache = ui.into_cache();
+    }
+}
+
+#[test]
+fn recorder_captures_find_in_the_activation_batch() {
+    for start in [Named::Enter, Named::Space] {
+        let mut app = sample();
+        app.settings = Some(view::Section::ForegroundHotKey);
+        let mut view = View::default();
+        view.focus(&app, "toggle-binding");
+        let messages = view.send(&mut app, &[named(start), find()]);
+        // No native HWND in this fixture. The failed attempt must name the
+        // captured chord, and the next character must not reach search.
+        assert!(
+            app.status.contains("Ctrl + F"),
+            "{messages:?} {}",
+            app.status
+        );
+        view.send(
+            &mut app,
+            &[press(
+                Key::Character("x".into()),
+                Modifiers::empty(),
+                Some("x"),
+            )],
+        );
+        assert!(app.query.is_empty());
+    }
+}
+
+#[test]
+fn recorder_cancels_without_saving_or_dispatching_shortcuts() {
+    for cancel in [
+        named(Named::Escape),
+        Event::Window(iced::window::Event::Unfocused),
+        Event::InputMethod(Ime::Opened),
+        Event::InputMethod(Ime::Preedit("候".into(), None)),
+        Event::Mouse(ButtonPressed(Button::Left)),
+    ] {
+        let mut app = sample();
+        app.settings = Some(view::Section::ForegroundHotKey);
+        app.configured[1] = crate::global_hotkey::HotKey::parse("ctrl+f8");
+        let old = app.configured;
+        app.query = "Fixture".into();
+        let mut view = View::default();
+        view.focus(&app, "foreground-binding");
+        let mut repeat = find();
+        if let Event::Keyboard(keyboard::Event::KeyPressed { repeat, .. }) = &mut repeat {
+            *repeat = true;
+        }
+        let messages = view.send(
+            &mut app,
+            &[
+                named(Named::Space),
+                Event::Keyboard(keyboard::Event::ModifiersChanged(
+                    Modifiers::CTRL | Modifiers::LOGO,
+                )),
+                named(Named::Control),
+                repeat,
+            ],
+        );
+        assert_eq!(app.recording, Some(recorder::Action::Move), "{messages:?}");
+        assert_eq!(app.hotkey_caps(recorder::Action::Move), ["Ctrl", "Win"]);
+        let messages = view.send(&mut app, &[cancel]);
+        assert!(app.recording.is_none(), "{messages:?}");
+        assert!(app.hotkey_modifiers.is_empty());
+        assert_eq!(app.configured, old);
+        assert_eq!(app.query, "Fixture");
+        assert!(app.status.is_empty());
+        assert!(!messages.iter().any(|m| matches!(
+            m,
+            Message::Shortcut(_) | Message::Recorder(recorder::Event::Capture(_))
+        )));
+    }
+}
+
+#[test]
+fn recorder_tab_transfers_focus_and_clear_is_explicit() {
+    use recorder::{Action, Control, Event as Recording};
+    let mut app = sample();
+    app.settings = Some(view::Section::ForegroundHotKey);
+    app.configured[0] = crate::global_hotkey::HotKey::parse("ctrl+f8");
+    let mut view = View::default();
+    view.focus(&app, "toggle-binding");
+    view.send(&mut app, &[named(Named::Enter), named(Named::Tab)]);
+    assert_eq!(app.recording, None);
+    assert_eq!(app.hotkey_focus, Some(Control::Clear(Action::Toggle)));
+    let back = press(Key::Named(Named::Tab), Modifiers::SHIFT, None);
+    view.send(
+        &mut app,
+        &[named(Named::Tab), named(Named::Space), back.clone()],
+    );
+    assert_eq!(app.recording, None);
+    assert_eq!(app.hotkey_focus, Some(Control::Clear(Action::Toggle)));
+    view.send(&mut app, &[back]);
+    assert_eq!(app.hotkey_focus, Some(Control::Record(Action::Toggle)));
+    for clear in [Named::Backspace, Named::Delete] {
+        let messages = view.send(&mut app, &[named(Named::Enter), named(clear)]);
+        assert!(
+            messages
+                .iter()
+                .any(|msg| matches!(msg, Message::Recorder(Recording::Capture(None)))),
+            "{messages:?}"
+        );
+        assert!(app.recording.is_none());
+        assert!(
+            app.configured[0].is_some(),
+            "missing HWND must preserve the old binding"
+        );
+    }
+}
+
+#[test]
+fn recorder_rejects_invalid_input_then_consumes_application_shortcuts() {
+    let mut app = sample();
+    app.settings = Some(view::Section::ForegroundHotKey);
+    let mut view = View::default();
+    view.focus(&app, "hide-foreground-binding");
+    view.send(
+        &mut app,
+        &[
+            named(Named::Enter),
+            named(Named::F2),
+            press(Key::Character("!".into()), Modifiers::CTRL, None),
+        ],
+    );
+    assert_eq!(app.status, app.tr("hotkey_invalid"));
+    view.send(
+        &mut app,
+        &[press(Key::Named(Named::F4), Modifiers::ALT, None)],
+    );
+    assert!(app.status.contains("Alt + F4"));
+    assert_eq!(app.recording, Some(recorder::Action::Hide));
+    let messages = view.send(
+        &mut app,
+        &[press(
+            Key::Character("m".into()),
+            Modifiers::CTRL | Modifiers::SHIFT,
+            None,
+        )],
+    );
+    assert!(!messages
+        .iter()
+        .any(|msg| matches!(msg, Message::Shortcut(_))));
+    assert_eq!(app.recording, None);
+    assert!(app.status.contains("Ctrl + Shift + M"));
+}
+
 #[test]
 fn shortcut_ctrl_and_click_in_one_batch_extend_then_reduce_the_selection() {
     let mut app = sample();

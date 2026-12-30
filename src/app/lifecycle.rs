@@ -66,6 +66,8 @@ impl App {
     }
 
     pub(super) fn suspend_manager(&mut self) {
+        self.cancel_recording();
+        self.hotkey_focus = None;
         self.manager_state = ManagerState::Hidden;
         self.previews.clear();
         // Dropping the view also drops the scrollable's widget state.
