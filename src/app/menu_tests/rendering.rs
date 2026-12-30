@@ -378,7 +378,8 @@ fn render_manager_fixtures() {
             ))
             .unwrap();
     }
-    app.hidden_selected.insert(0x1001);
+    app.hidden_selected
+        .insert(app.hidden.get(0x1001).unwrap().id());
     draw(&app, regular, 1., "hidden-panel");
     draw(&app, narrow, 1., "hidden-panel-small");
     app.privacy_mode = PrivacyMode::Hidden;

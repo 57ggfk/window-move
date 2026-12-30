@@ -16,6 +16,7 @@ use iced::{Rectangle, Task};
 pub(super) const SEARCH: &str = "window-search";
 pub(super) const LIST: &str = "window-results";
 pub(super) const SIDEBAR: &str = "sidebar";
+pub(super) const HIDDEN_LIST: &str = "hidden-panel-scroll";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Shortcut {
@@ -183,6 +184,10 @@ pub(super) fn row_id(hwnd: usize) -> Id {
     Id::from(format!("window-row-{hwnd}"))
 }
 
+pub(super) fn hidden_row_id(hwnd: usize) -> Id {
+    Id::from(format!("hidden-row-{hwnd}"))
+}
+
 // Measure the actual card after layout. Titles can wrap and group headers
 // and thumbnail sizes vary, so the row index alone cannot give a pixel offset.
 pub(super) struct Reveal {
@@ -203,6 +208,15 @@ impl Reveal {
         Self {
             scroll_id: Id::new(LIST),
             target: Some(row_id(hwnd)),
+            viewport: None,
+            offset: None,
+        }
+    }
+
+    pub(super) fn hidden_row(hwnd: usize) -> Self {
+        Self {
+            scroll_id: Id::new(HIDDEN_LIST),
+            target: Some(hidden_row_id(hwnd)),
             viewport: None,
             offset: None,
         }

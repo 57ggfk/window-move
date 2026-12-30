@@ -6,6 +6,11 @@ use crate::win32::tray::{self, TrayEvent};
 
 #[link(name = "user32")]
 extern "system" {
+    fn GetActiveWindow() -> usize;
+    fn GetFocus() -> usize;
+    fn GetForegroundWindow() -> usize;
+    fn SetActiveWindow(hwnd: usize) -> usize;
+    fn SetFocus(hwnd: usize) -> usize;
     fn DestroyWindow(hwnd: usize) -> i32;
     fn IsWindow(hwnd: usize) -> i32;
     fn IsWindowVisible(hwnd: usize) -> i32;
@@ -45,7 +50,99 @@ fn target(app: &crate::app::App, hwnd: usize) -> crate::model::WindowTarget {
         .iter()
         .find(|window| window.hwnd == hwnd)
         .map(crate::model::WindowInfo::target)
-        .unwrap_or_else(|| win32::hidden::read_identity(hwnd).unwrap().target())
+        .unwrap_or_else(|| win32::hidden::read_identity(hwnd).unwrap().target)
+}
+
+#[test]
+#[ignore = "requires a private Windows desktop with disposable fixtures"]
+fn desktop_hidden_keyboard_restores_only_checked_rows_then_tray_restores_the_rest() {
+    use iced::keyboard::key::Named;
+    let _profile = IsolatedSettings::new();
+    let (mut app, handles) = desktop_list::<4>();
+    let _windows = handles.map(OwnedWindow);
+    let targets = handles.map(|hwnd| target(&app, hwnd));
+    app.hide_targets(&targets).unwrap();
+    let _ = app.update(Message::ShowHiddenPanel(true));
+    let mut sorted = handles;
+    sorted.sort_unstable();
+    for key in [
+        Named::Tab,
+        Named::Space,
+        Named::End,
+        Named::Space,
+        Named::Tab,
+        Named::Enter,
+    ] {
+        let _ = app.update(Message::HiddenKey(key, false));
+    }
+    assert!(visible(sorted[0]) && visible(sorted[3]));
+    assert!(app.hidden_selected.is_empty());
+    assert_hidden(&app, &sorted[1..3]);
+    let (ids, _) = tray::test_hidden_menu();
+    assert_eq!(tray::test_next_event(), Some(TrayEvent::ReconcileHidden));
+    app.suspend_manager();
+    let _ = app.update(Message::Tray(TrayEvent::RestoreHidden(ids, false)));
+    assert!(handles.into_iter().all(visible));
+    assert_hidden(&app, &[]);
+    assert!(!app.hidden_has_undo());
+}
+
+#[test]
+#[ignore = "requires a private Windows desktop with disposable fixtures"]
+fn desktop_hidden_show_preserves_system_state_focus_and_live_placement() {
+    use crate::model::WindowState;
+    let _profile = IsolatedSettings::new();
+    let (mut app, [hwnd, sentinel]) = desktop_list();
+    let _window = OwnedWindow(hwnd);
+    let _sentinel = OwnedWindow(sentinel);
+    for (command, expected) in [
+        (9, WindowState::Normal),
+        (6, WindowState::Minimized),
+        (3, WindowState::Maximized),
+    ] {
+        unsafe { ShowWindow(hwnd, command) };
+        let original = win32::window_placement(hwnd).unwrap();
+        assert_eq!(original.state, expected);
+        app.hide_targets(&[target(&app, hwnd)]).unwrap();
+        assert!(!visible(hwnd));
+        let mut saved = app.hidden.remove(hwnd).unwrap();
+        assert_eq!(saved.state, expected);
+        // The captured monitor no longer exists. Windows or the owner can
+        // change placement and topmost while the window is still hidden.
+        saved.monitor = usize::MAX;
+        saved.screen_index = usize::MAX - 1;
+        app.hidden.insert(saved).unwrap();
+        let mut expected_rect = original.rect;
+        if expected == WindowState::Normal {
+            assert_ne!(
+                unsafe { SetWindowPos(hwnd, usize::MAX, 154, 125, 380, 250, 0x10) },
+                0
+            );
+            expected_rect = crate::model::Rect {
+                left: 154,
+                top: 125,
+                right: 534,
+                bottom: 375,
+            };
+        }
+        unsafe {
+            SetActiveWindow(sentinel);
+            SetFocus(sentinel);
+        }
+        assert_eq!(unsafe { GetActiveWindow() }, sentinel);
+        assert_eq!(unsafe { GetFocus() }, sentinel);
+        let foreground = unsafe { GetForegroundWindow() };
+        let _ = app.update(Message::HiddenRestoreAll);
+        assert!(visible(hwnd), "{expected:?}: {}", app.status);
+        assert_eq!(unsafe { GetActiveWindow() }, sentinel);
+        assert_eq!(unsafe { GetFocus() }, sentinel);
+        assert_eq!(unsafe { GetForegroundWindow() }, foreground);
+        let after = win32::window_placement(hwnd).unwrap();
+        assert_eq!(after.state, expected);
+        assert!(after.topmost);
+        assert_eq!(after.rect, expected_rect);
+        assert_hidden(&app, &[]);
+    }
 }
 
 #[test]
@@ -55,7 +152,6 @@ fn desktop_hidden_windows_survive_identity_checks_exit_and_partial_failure() {
     let (mut app, [first, second]) = desktop_list::<2>();
     let _first = OwnedWindow(first);
     let _second = OwnedWindow(second);
-    let screens = app.screens.clone();
     let before_first = win32::window_placement(first).unwrap();
 
     let first_target = target(&app, first);
@@ -70,14 +166,16 @@ fn desktop_hidden_windows_survive_identity_checks_exit_and_partial_failure() {
     let mut tampered = stored.clone();
     tampered.title.push_str("-changed");
     assert!(matches!(
-        win32::restore_hidden(&tampered, &screens, None, false),
+        win32::restore_hidden(&tampered),
         Err(RestoreFailure::Identity(_))
     ));
     assert!(!visible(first));
     app.ignore_rules =
         crate::ignore::parse_rules(&format!("window:{}|{}", stored.program, stored.title));
 
-    let _ = app.update(crate::app::Message::HiddenRestore(stored.id(), false));
+    let _ = app.update(Message::ShowHiddenPanel(true));
+    let _ = app.update(Message::HiddenPress(stored.id()));
+    let _ = app.update(Message::HiddenRestoreSelected);
     assert!(visible(first));
     assert_eq!(win32::window_placement(first).unwrap(), before_first);
     assert!(app.hidden.is_empty());
@@ -91,15 +189,9 @@ fn desktop_hidden_windows_survive_identity_checks_exit_and_partial_failure() {
 
     let second_target = target(&app, second);
     app.hide_targets(&[second_target]).unwrap();
-    let _ = app.update(crate::app::Message::HiddenRestoreToScreen(
-        app.hidden.get(second).unwrap().id(),
-        0,
-    ));
+    let _ = app.update(Message::HiddenRestoreAll);
     assert!(visible(second));
-    assert_eq!(
-        win32::window_placement(second).unwrap().monitor,
-        screens[0].monitor
-    );
+    assert_hidden(&app, &[]);
 
     let first_target = target(&app, first);
     let second_target = target(&app, second);
@@ -140,8 +232,15 @@ fn desktop_hidden_windows_survive_identity_checks_exit_and_partial_failure() {
         Some(RestoreFailure::Gone)
     );
     assert!(app.hidden.contains(second));
-    assert!(app.status.contains('1'));
+    assert!(app.status.contains(
+        &app.tr("hidden_restore_result")
+            .replace("{count}", "1")
+            .replace("{failed}", "1")
+    ));
     assert!(app.status.contains(&app.tr("hide_item_gone")));
+    let report = app.status.clone();
+    let _ = app.update(Message::DesktopWindowListChanged);
+    assert_eq!(app.status, report);
 }
 
 fn show_moved(hwnd: usize) -> crate::model::WindowPlacement {
@@ -178,7 +277,7 @@ fn assert_hidden(app: &App, hwnds: &[usize]) {
             .collect::<Vec<_>>()
     };
     assert_eq!(app.hidden.active_count(), hwnds.len());
-    assert_eq!(handles(app.hidden_entries()), hwnds);
+    assert_eq!(handles(app.hidden.list()), hwnds);
     assert_eq!(handles(HiddenStore::load().unwrap().list()), hwnds);
     let (ids, _) = tray::test_hidden_menu();
     assert_eq!(ids.iter().map(|id| id.hwnd).collect::<Vec<_>>(), hwnds);
@@ -216,7 +315,8 @@ fn desktop_hidden_immediate_rehide_delayed_show_and_tray_restore() {
     assert_eq!(app.hidden.get(first).unwrap().id(), current);
     let _ = app.update(Message::Tray(delayed));
     let _ = app.update(Message::Tray(old_command.unwrap()));
-    let _ = app.update(Message::HiddenDoubleClick(old));
+    let _ = app.update(Message::HiddenPress(old));
+    assert_eq!(app.hidden_selected_count(), 0);
     assert_eq!(app.last_hidden, [current]);
     assert_hidden(&app, &[first]);
     let _ = app.update(Message::HiddenPress(current));
@@ -248,9 +348,22 @@ fn desktop_hidden_immediate_rehide_delayed_show_and_tray_restore() {
     assert_eq!(app.last_hidden, ids);
     let _ = app.update(Message::Tray(restore.unwrap()));
     assert!(visible(second) && app.hidden());
+    assert_eq!(
+        app.status.contains(app.tr("activation_failed")),
+        !win32::is_foreground(second)
+    );
     assert_eq!(win32::window_placement(first), Some(moved));
     assert_hidden(&app, &[]);
     assert!(!app.hidden_has_undo());
+    let report = app.status.clone();
+    app.manager_hwnd = first;
+    let _ = app.update(Message::Tray(TrayEvent::Show));
+    assert!(!app.hidden());
+    assert!(
+        app.status.contains(&report),
+        "lost tray result: {}",
+        app.status
+    );
 }
 
 #[test]
@@ -268,7 +381,7 @@ fn desktop_hidden_exit_and_startup_skip_externally_visible_windows() {
     unsafe { ShowWindow(first, 3) }; // SW_SHOWMAXIMIZED
     let maximized = win32::window_placement(first).unwrap();
     assert_eq!(maximized.state, crate::model::WindowState::Maximized);
-    let late = win32::restore_batch(std::slice::from_ref(&original), &app.screens, None, true);
+    let late = win32::restore_batch(std::slice::from_ref(&original), true);
     assert!(late.restored.is_empty() && late.failed.is_empty());
     assert_eq!(late.already_visible, [original.id()]);
     assert_eq!(win32::window_placement(first), Some(maximized));
@@ -378,8 +491,6 @@ fn desktop_hidden_read_retry_and_title_conflict_preserve_evidence() {
     app.reconcile_hidden();
     assert_eq!(app.hidden.get(hwnd).unwrap().id(), id);
     assert_hidden(&app, &[hwnd]);
-    let _ = app.update(Message::HiddenRestoreToScreen(id, usize::MAX));
-    assert!(app.status.contains(app.tr("hide_item_denied")));
     assert!(app.hidden_has_undo());
     assert_hidden(&app, &[hwnd]);
     title("Renamed");

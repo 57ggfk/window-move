@@ -2,7 +2,18 @@ use super::{App, Message};
 use crate::hidden::{HiddenId, HiddenWindow, IdentityError, RestoreFailure, Visibility};
 use crate::model::WindowTarget;
 use crate::win32;
+use iced::keyboard::key::Named;
+use iced::widget::image;
 use iced::Task;
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Focus {
+    #[default]
+    Back,
+    Row(HiddenId),
+    Selected,
+    All,
+}
 
 #[derive(Debug)]
 pub(super) enum LedgerError {
@@ -28,7 +39,12 @@ impl App {
 
     fn sync_hidden_state(&mut self) {
         self.hidden_selected
-            .retain(|hwnd| self.hidden.get(*hwnd).is_some_and(HiddenWindow::active));
+            .retain(|id| self.hidden.current(*id).is_some_and(HiddenWindow::active));
+        self.hidden_icons
+            .retain(|id, _| self.hidden.current(*id).is_some());
+        if self.hidden_panel && !self.hidden_controls().contains(&self.hidden_focus) {
+            self.hidden_focus = Focus::Back;
+        }
         self.last_hidden
             .retain(|id| self.hidden.current(*id).is_some());
         self.sync_hidden_tray();
@@ -49,7 +65,7 @@ impl App {
                 return;
             }
         }
-        self.check_hidden_windows(false);
+        self.check_hidden_windows(false, &[]);
         self.hidden_panel = self.hidden.begin_session();
         self.save_hidden();
         if self.hidden_panel {
@@ -73,15 +89,16 @@ impl App {
         if self.hidden.is_empty() && self.hidden_error.is_none() {
             return;
         }
-        if self.check_hidden_windows(true) || self.hidden_error.is_some() {
+        if self.check_hidden_windows(true, &[]) || self.hidden_error.is_some() {
             self.save_hidden();
         }
     }
 
-    fn check_hidden_windows(&mut self, announce_external: bool) -> bool {
+    fn check_hidden_windows(&mut self, announce_external: bool, except: &[HiddenId]) -> bool {
         let observations: Vec<_> = self
             .hidden
             .pending()
+            .filter(|entry| !except.contains(&entry.id()))
             .map(|entry| (entry.id(), win32::hidden::probe_hidden(entry)))
             .collect();
         let mut changed = false;
@@ -142,11 +159,11 @@ impl App {
                 .map_err(|error| std::io::Error::other(error.to_string()))?;
             if let Err(error) = self.hidden.save() {
                 errors.push(self.failure("save_failed", &error));
-                if win32::restore_hidden(&entry, &screens, None, false).is_ok() {
+                if win32::restore_hidden(&entry).is_ok() {
                     self.hidden.remove(entry.hwnd);
                 } else {
                     // Keep the rescue record if rollback failed, including on the next retry.
-                    self.check_hidden_windows(false);
+                    self.check_hidden_windows(false, &[]);
                     self.save_hidden();
                 }
                 continue;
@@ -222,70 +239,70 @@ impl App {
         }
     }
 
-    pub(super) fn hidden_restore(
-        &mut self,
-        hwnds: &[usize],
-        target_screen: Option<usize>,
-        activate: bool,
-    ) -> Task<Message> {
-        self.reconcile_hidden();
-        let Ok(screens) = win32::enumerate_screens() else {
-            self.status = self.tr("enumeration_failed").replace("{error}", "screens");
-            return Task::none();
-        };
-        let entries: Vec<HiddenWindow> = hwnds
-            .iter()
-            .filter_map(|hwnd| self.hidden.get(*hwnd).cloned())
-            .collect();
-        if entries.is_empty() {
-            if hwnds.is_empty() {
-                self.status = self.tr("hidden_empty").into();
-            }
-            return Task::none();
-        }
-        let report = win32::restore_batch(&entries, &screens, target_screen, activate);
+    fn restore_status(&self, report: &crate::hidden::RestoreReport, activate: bool) -> String {
         let restored = report.restored.len();
         let failed = report.failed.len();
-        let fallback = report.restored.iter().any(|entry| {
-            crate::hidden::HiddenStore::fallback_rect(entry, &screens)
-                .is_some_and(|(_, _, fallback)| fallback)
-        });
-        let activated_hwnd = if activate && restored == 1 {
-            report.restored.first().map(|entry| entry.hwnd)
-        } else {
-            None
-        };
+        let mut messages = Vec::new();
+        if failed > 0 || restored > 0 {
+            messages.push(
+                self.tr("hidden_restore_result")
+                    .replace("{count}", &restored.to_string())
+                    .replace("{failed}", &failed.to_string()),
+            );
+        }
+        if !report.already_visible.is_empty() {
+            messages.push(self.tr("hidden_external").into());
+        }
+        for (_, failure) in &report.failed {
+            let reason = self.hidden_failure_reason(failure);
+            if !messages.iter().any(|message| message == reason) {
+                messages.push(reason.to_owned());
+            }
+        }
+        if activate
+            && report
+                .restored
+                .first()
+                .is_some_and(|entry| !win32::is_foreground(entry.hwnd))
+        {
+            messages.push(self.tr("activation_failed").into());
+        }
+        messages.join(" · ")
+    }
+
+    // The watcher reports a list change after a restore. When minimized to
+    // the tray, the next refresh occurs on recall instead. Preserve the report
+    // across that refresh only if no later action replaced it.
+    pub(super) fn take_restore_notice(&mut self) -> Option<String> {
+        self.hidden_restore_notice
+            .take()
+            .filter(|notice| *notice == self.status)
+    }
+
+    pub(super) fn restore_hidden_ids(&mut self, ids: &[HiddenId], activate: bool) -> Task<Message> {
+        if ids.is_empty() {
+            return Task::none();
+        }
+        let entries: Vec<_> = ids
+            .iter()
+            .filter_map(|id| self.hidden.current(*id).cloned())
+            .collect();
+        if entries.is_empty() {
+            self.reconcile_hidden();
+            return Task::none();
+        }
+        // Other records still participate in reconciliation. The requested
+        // records are probed by restore_batch so their failures stay in the report.
+        self.check_hidden_windows(true, ids);
+        let report = win32::restore_batch(&entries, activate);
+        let restored = report.restored.len();
         self.hidden.record_outcome(&report);
         self.save_hidden();
-        if failed > 0 {
-            // A failed postcondition can still leave the target visible.
-            self.reconcile_hidden();
-        }
         if !self.hidden() {
             self.refresh();
         }
-        self.status = if failed == 0 && restored == 0 {
-            self.tr("hidden_external").into()
-        } else if failed == 0 {
-            let mut status = if fallback {
-                self.tr("hidden_fallback_notice").to_string()
-            } else {
-                self.tr("hidden_restore_done").to_string()
-            };
-            if activated_hwnd.is_some_and(|hwnd| !win32::is_foreground(hwnd)) {
-                status.push_str(" · ");
-                status.push_str(self.tr("activation_failed"));
-            }
-            status
-        } else {
-            let reason = self.hidden_failure_reason(&report.failed[0].1);
-            format!(
-                "{} · {reason}",
-                self.tr("hidden_cleared")
-                    .replace("{count}", &restored.to_string())
-                    .replace("{failed}", &failed.to_string())
-            )
-        };
+        self.status = self.restore_status(&report, activate);
+        self.hidden_restore_notice = Some(self.status.clone());
         let previews = self.capture_previews();
         if restored == 0
             || self.hidden()
@@ -303,42 +320,20 @@ impl App {
             .chain(previews)
     }
 
-    pub(super) fn restore_hidden_ids(
-        &mut self,
-        ids: &[HiddenId],
-        target_screen: Option<usize>,
-        activate: bool,
-    ) -> Task<Message> {
-        let targets: Vec<_> = ids
-            .iter()
-            .filter(|id| self.hidden.current(**id).is_some())
-            .map(|id| id.hwnd)
-            .collect();
-        if targets.is_empty() {
-            self.reconcile_hidden();
-            return Task::none();
-        }
-        self.hidden_restore(&targets, target_screen, activate)
-    }
-
     pub(super) fn undo_hidden(&mut self) -> Task<Message> {
-        self.restore_hidden_ids(&self.last_hidden.clone(), None, false)
+        self.restore_hidden_ids(&self.last_hidden.clone(), false)
     }
 
     pub(super) fn restore_hidden_on_exit(&mut self) {
-        self.reconcile_hidden();
         if matches!(self.hidden_error, Some(LedgerError::Load(_))) {
-            return;
-        }
-        if self.hidden.active_count() > 0 {
-            if let Ok(screens) = win32::enumerate_screens() {
-                let report = win32::restore_batch(&self.hidden.list(), &screens, None, false);
-                self.hidden.record_outcome(&report);
-                if !report.failed.is_empty() {
-                    self.check_hidden_windows(false);
-                }
+            self.start_hidden_session();
+            if matches!(self.hidden_error, Some(LedgerError::Load(_))) {
+                return;
             }
         }
+        let entries: Vec<_> = self.hidden.pending().cloned().collect();
+        let report = win32::restore_batch(&entries, false);
+        self.hidden.record_outcome(&report);
         self.hidden.finish_session();
         self.save_hidden();
         if self.hidden_error.is_some() {
@@ -358,10 +353,6 @@ impl App {
         iced::exit()
     }
 
-    pub(super) fn hidden_entries(&self) -> Vec<HiddenWindow> {
-        self.hidden.list()
-    }
-
     pub(super) fn hidden_title(&self, entry: &HiddenWindow) -> String {
         entry.display_title(self.privacy_mode)
     }
@@ -370,30 +361,102 @@ impl App {
         self.hidden_selected.len()
     }
 
-    pub(super) fn hidden_is_selected(&self, hwnd: usize) -> bool {
-        self.hidden_selected.contains(&hwnd)
+    pub(super) fn hidden_selection_label(&self) -> String {
+        self.tr("hidden_selected_count")
+            .replace("{count}", &self.hidden_selected_count().to_string())
     }
 
-    pub(super) fn toggle_hidden_selection(&mut self, hwnd: usize, extended: bool) {
-        if !self.hidden.get(hwnd).is_some_and(HiddenWindow::active) {
+    pub(super) fn toggle_hidden_selection(&mut self, id: HiddenId) {
+        if !self.hidden_panel || !self.hidden.current(id).is_some_and(HiddenWindow::active) {
             return;
         }
-        if !extended {
-            self.hidden_selected.clear();
-            self.hidden_selected.insert(hwnd);
-            return;
-        }
-        if !self.hidden_selected.insert(hwnd) {
-            self.hidden_selected.remove(&hwnd);
+        self.hidden_focus = Focus::Row(id);
+        if !self.hidden_selected.insert(id) {
+            self.hidden_selected.remove(&id);
         }
     }
 
+    #[cfg(test)]
     pub(super) fn hidden_selected_targets(&self) -> Vec<usize> {
-        self.hidden_selected
+        self.hidden_selected.iter().map(|id| id.hwnd).collect()
+    }
+
+    fn hidden_controls(&self) -> Vec<Focus> {
+        let mut controls = vec![Focus::Back];
+        controls.extend(self.hidden.active().map(|entry| Focus::Row(entry.id())));
+        if !self.hidden_selected.is_empty() {
+            controls.push(Focus::Selected);
+        }
+        if self.hidden.active_count() > 0 {
+            controls.push(Focus::All);
+        }
+        controls
+    }
+
+    pub(super) fn hidden_key(&mut self, key: Named, backwards: bool) -> Task<Message> {
+        if !self.hidden_panel || self.blurred || self.composing {
+            return Task::none();
+        }
+        let controls = self.hidden_controls();
+        let index = controls
             .iter()
-            .copied()
-            .filter(|hwnd| self.hidden.get(*hwnd).is_some_and(HiddenWindow::active))
-            .collect()
+            .position(|focus| *focus == self.hidden_focus)
+            .unwrap_or(0);
+        let last_row = self.hidden.active_count();
+        self.hidden_focus = match key {
+            Named::Escape => return self.update(Message::ShowHiddenPanel(false)),
+            Named::Space | Named::Enter => {
+                let message = match controls[index] {
+                    Focus::Row(id) => Message::HiddenPress(id),
+                    Focus::Selected => Message::HiddenRestoreSelected,
+                    Focus::All => Message::HiddenRestoreAll,
+                    Focus::Back => Message::ShowHiddenPanel(false),
+                };
+                return self.update(message);
+            }
+            Named::Tab if backwards => controls[(index + controls.len() - 1) % controls.len()],
+            Named::Tab => controls[(index + 1) % controls.len()],
+            Named::Home => controls[1.min(last_row)],
+            Named::End => controls[last_row],
+            Named::ArrowDown if index > last_row => controls[1.min(last_row)],
+            Named::ArrowDown => controls[(index + 1).min(last_row)],
+            Named::ArrowUp if index == 0 => controls[last_row],
+            Named::ArrowUp if last_row > 0 => controls[(index - 1).clamp(1, last_row)],
+            _ => return Task::none(),
+        };
+        match self.hidden_focus {
+            Focus::Row(id) => super::shortcuts::Reveal::hidden_row(id.hwnd).into_task(),
+            _ => Task::none(),
+        }
+    }
+
+    // Reserve each generation before scheduling. None also caches a failed
+    // lookup so opening the panel again cannot repeatedly query a hung app.
+    pub(super) fn with_hidden_icons(&mut self, task: Task<Message>) -> Task<Message> {
+        if self.hidden() || !self.hidden_panel || self.exiting {
+            return task;
+        }
+        let mut tasks = Vec::new();
+        for entry in self.hidden.active() {
+            let id = entry.id();
+            if let std::collections::btree_map::Entry::Vacant(slot) = self.hidden_icons.entry(id) {
+                slot.insert(None);
+                tasks.push(Task::perform(
+                    async move {
+                        let size = win32::ICON_SIZE;
+                        win32::window_icon(id.hwnd, size).map(|pixels| {
+                            image::Handle::from_rgba(size as u32, size as u32, pixels)
+                        })
+                    },
+                    move |icon| Message::HiddenIcon(id, icon),
+                ));
+            }
+        }
+        if tasks.is_empty() {
+            return task;
+        }
+        tasks.push(task);
+        Task::batch(tasks)
     }
 
     pub(super) fn hidden_has_undo(&self) -> bool {
@@ -425,18 +488,94 @@ mod tests {
     }
 
     #[test]
-    fn hidden_selection_supports_plain_and_extended_clicks() {
+    fn hidden_selection_toggles_single_and_multiple_rows_without_modifiers() {
         let mut app = App::default();
         app.hidden.insert(entry(11)).unwrap();
         app.hidden.insert(entry(22)).unwrap();
         assert!(app.hidden_selected_targets().is_empty());
-        app.toggle_hidden_selection(11, false);
+        app.hidden_panel = true;
+        let first = app.hidden.get(11).unwrap().id();
+        let second = app.hidden.get(22).unwrap().id();
+        let _ = app.update(Message::HiddenPress(first));
         assert_eq!(app.hidden_selected_targets(), [11]);
-        app.toggle_hidden_selection(22, true);
+        let _ = app.update(Message::HiddenPress(second));
         assert_eq!(app.hidden_selected_targets(), [11, 22]);
-        app.toggle_hidden_selection(11, true);
+        let _ = app.update(Message::HiddenPress(first));
         assert_eq!(app.hidden_selected_targets(), [22]);
-        app.hidden.remove(22);
+        let _ = app.update(Message::HiddenPress(second));
         assert!(app.hidden_selected_targets().is_empty());
+    }
+
+    #[test]
+    fn hidden_restore_reports_counts_and_keeps_only_retryable_rows_selected() {
+        use crate::hidden::RestoreReport;
+        let mut app = App {
+            hidden_panel: true,
+            ..App::default()
+        };
+        let restored = entry(11);
+        let denied = entry(22);
+        let external = entry(33);
+        for item in [&restored, &denied, &external] {
+            app.hidden.insert(item.clone()).unwrap();
+            app.toggle_hidden_selection(item.id());
+            app.last_hidden.push(item.id());
+        }
+        let mut report = RestoreReport {
+            restored: vec![restored],
+            failed: vec![(denied.clone(), RestoreFailure::Denied("blocked".into()))],
+            already_visible: vec![external.id()],
+        };
+        app.hidden.record_outcome(&report);
+        app.sync_hidden_state();
+        assert_eq!(app.hidden_selected_targets(), [22]);
+        assert_eq!(app.last_hidden, [denied.id()]);
+        assert_eq!(app.hidden.list(), [denied]);
+        let status = app.restore_status(&report, false);
+        assert!(status.contains(
+            &app.tr("hidden_restore_result")
+                .replace("{count}", "1")
+                .replace("{failed}", "1")
+        ));
+        assert!(status.contains(app.tr("hide_item_denied")));
+        assert!(status.contains(app.tr("hidden_external")));
+        report.restored.clear();
+        report.already_visible.clear();
+        assert_eq!(
+            app.restore_status(&report, false),
+            format!(
+                "{} · {}",
+                app.tr("hidden_restore_result")
+                    .replace("{count}", "0")
+                    .replace("{failed}", "1"),
+                app.tr("hide_item_denied")
+            )
+        );
+    }
+
+    #[test]
+    fn hidden_icons_are_requested_once_per_generation_and_late_results_expire() {
+        use iced_runtime::task::into_stream;
+        let mut app = App::default();
+        let first = entry(11);
+        app.hidden.insert(first.clone()).unwrap();
+        assert!(into_stream(app.with_hidden_icons(Task::none())).is_none());
+        app.hidden_panel = true;
+        assert!(into_stream(app.with_hidden_icons(Task::none())).is_some());
+        assert_eq!(app.hidden_icons.len(), 1);
+        assert!(into_stream(app.with_hidden_icons(Task::none())).is_none());
+        let _ = app.update(Message::HiddenIcon(first.id(), None));
+        assert!(into_stream(app.with_hidden_icons(Task::none())).is_none());
+        app.hidden.remove(first.hwnd);
+        let next = entry(first.hwnd);
+        app.hidden.insert(next.clone()).unwrap();
+        app.sync_hidden_state();
+        assert!(into_stream(app.with_hidden_icons(Task::none())).is_some());
+        let icon = image::Handle::from_rgba(1, 1, vec![255; 4]);
+        let _ = app.update(Message::HiddenIcon(first.id(), Some(icon.clone())));
+        assert!(app.hidden_icons[&next.id()].is_none());
+        let _ = app.update(Message::HiddenIcon(next.id(), Some(icon)));
+        assert!(app.hidden_icons[&next.id()].is_some());
+        assert_eq!(app.hidden_icons.len(), 1);
     }
 }

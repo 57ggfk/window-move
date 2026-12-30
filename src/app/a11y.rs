@@ -10,6 +10,7 @@ pub(crate) enum A11yRole {
     ComboBox,
     Edit,
     Group,
+    List,
     ListItem,
     Button,
     CheckBox,
@@ -108,6 +109,60 @@ impl A11yTree {
 }
 
 impl App {
+    fn hidden_accessibility(&self, tree: &mut A11yTree) {
+        use super::hidden::Focus;
+        let group = tree.push(
+            Some(0),
+            "hidden:panel",
+            self.tr("hidden_title"),
+            A11yRole::Group,
+        );
+        for (id, label, focus, enabled) in [
+            ("hidden:back", "back", Focus::Back, true),
+            (
+                "hidden:restore-selected",
+                "hidden_restore_selected",
+                Focus::Selected,
+                !self.hidden_selected.is_empty(),
+            ),
+            (
+                "hidden:restore-all",
+                "hidden_restore_all",
+                Focus::All,
+                self.hidden.active_count() > 0,
+            ),
+        ] {
+            let index = tree.push(Some(group), id, self.tr(label), A11yRole::Button);
+            tree.nodes[index].enabled = enabled;
+            tree.nodes[index].focusable = enabled;
+            tree.nodes[index].focused = self.hidden_focus == focus;
+        }
+        let list = tree.push(
+            Some(group),
+            "hidden:list",
+            self.hidden_selection_label(),
+            A11yRole::List,
+        );
+        if self.hidden.active_count() == 0 {
+            tree.push(
+                Some(list),
+                "hidden:empty",
+                self.tr("hidden_empty"),
+                A11yRole::Group,
+            );
+        }
+        for entry in self.hidden.active() {
+            let index = tree.push(
+                Some(list),
+                format!("hidden:row:{}", entry.hwnd),
+                self.hidden_title(entry),
+                A11yRole::CheckBox,
+            );
+            tree.nodes[index].selected = self.hidden_selected.contains(&entry.id());
+            tree.nodes[index].focused = self.hidden_focus == Focus::Row(entry.id());
+        }
+    }
+
     pub(super) fn accessibility_tree(&self) -> A11yTree {
         let language = self.language;
         let view_key = match self.view.mode() {
@@ -126,6 +181,10 @@ impl App {
             A11yRole::Pane,
         );
         let root = 0;
+        if self.hidden_panel {
+            self.hidden_accessibility(&mut tree);
+            return tree;
+        }
         let view_switch = tree.push(
             Some(root),
             "window-move:view-switch",

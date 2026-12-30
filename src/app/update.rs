@@ -13,6 +13,7 @@ impl App {
             && !matches!(
                 message,
                 Message::Tray(_)
+                    | Message::HiddenIcon(..)
                     | Message::GlobalHotKey(_)
                     | Message::SystemThemeChanged(_)
                     | Message::UpdateChecked(_)
@@ -282,52 +283,36 @@ impl App {
                 self.template_menu.cancel();
                 self.settings = None;
                 self.offscreen_panel = false;
-                self.hidden_panel = open;
                 if open {
                     self.reconcile_hidden();
-                    self.hidden_selected.clear();
                 }
-            }
-            Message::HiddenPress(id) => {
-                if self.hidden.current(id).is_some() {
-                    self.toggle_hidden_selection(
-                        id.hwnd,
-                        self.control_pressed || self.shift_pressed,
+                self.hidden_panel = open;
+                self.hidden_focus = super::hidden::Focus::Back;
+                self.hidden_selected.clear();
+                if open {
+                    return iced::advanced::widget::operate(
+                        iced::advanced::widget::operation::focusable::unfocus(),
                     );
                 }
             }
-            Message::HiddenDoubleClick(id) => {
-                return self.restore_hidden_ids(&[id], None, true);
+            Message::HiddenKey(key, backwards) => return self.hidden_key(key, backwards),
+            Message::HiddenIcon(id, icon) => {
+                if let Some(slot) = self.hidden_icons.get_mut(&id) {
+                    *slot = icon;
+                }
             }
-            Message::HiddenRestore(id, activate) => {
-                return self.restore_hidden_ids(&[id], None, activate);
-            }
+            Message::HiddenPress(id) => self.toggle_hidden_selection(id),
             Message::HiddenRestoreSelected => {
-                let targets = self.hidden_selected_targets();
-                return self.hidden_restore(&targets, None, false);
+                let targets: Vec<_> = self.hidden_selected.iter().copied().collect();
+                return self.restore_hidden_ids(&targets, false);
             }
             Message::HiddenRestoreAll => {
-                let targets = self
-                    .hidden_entries()
-                    .into_iter()
-                    .map(|entry| entry.hwnd)
-                    .collect::<Vec<_>>();
-                return self.hidden_restore(&targets, None, false);
-            }
-            Message::HiddenRestoreToScreen(id, screen) => {
-                return self.restore_hidden_ids(&[id], Some(screen), false);
-            }
-            Message::HiddenRestoreSelectedToScreen(screen) => {
-                let targets = self.hidden_selected_targets();
-                return self.hidden_restore(&targets, Some(screen), false);
-            }
-            Message::HiddenRestoreAllToScreen(screen) => {
-                let targets = self
-                    .hidden_entries()
-                    .into_iter()
-                    .map(|entry| entry.hwnd)
-                    .collect::<Vec<_>>();
-                return self.hidden_restore(&targets, Some(screen), false);
+                let targets: Vec<_> = self
+                    .hidden
+                    .active()
+                    .map(crate::hidden::HiddenWindow::id)
+                    .collect();
+                return self.restore_hidden_ids(&targets, false);
             }
             Message::UndoHidden => return self.undo_hidden(),
             Message::HideSelected => return self.hide_selected(),
@@ -571,7 +556,11 @@ impl App {
                 }
             }
             Message::DesktopWindowListChanged => {
+                let notice = self.take_restore_notice();
                 self.refresh();
+                if let Some(notice) = notice.filter(|_| self.status.is_empty()) {
+                    self.status = notice;
+                }
                 return self.capture_previews();
             }
             Message::DesktopWindowPlacement(hwnd, placement) => {
@@ -734,9 +723,7 @@ impl App {
                 self.reconcile_hidden();
                 Task::none()
             }
-            TrayEvent::RestoreHidden(ids, activate) => {
-                self.restore_hidden_ids(&ids, None, activate)
-            }
+            TrayEvent::RestoreHidden(ids, activate) => self.restore_hidden_ids(&ids, activate),
             TrayEvent::Exit => {
                 self.menu.cancel();
                 return self.request_exit();

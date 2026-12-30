@@ -1,33 +1,29 @@
 //! Win32 primitives for hiding and safely restoring user windows.
 
 use super::ffi::{
-    raw_to_rect, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, IsIconic, IsWindow,
-    IsWindowVisible, IsZoomed, NativePlacement, RawPoint, RawRect, SetForegroundWindow,
-    SetWindowPlacement, SetWindowPos, ShowWindow, GWL_EXSTYLE, WS_EX_TOPMOST,
+    raw_to_rect, GetWindowPlacement, IsIconic, IsWindow, IsWindowVisible, NativePlacement,
+    SetForegroundWindow, SetWindowPos, ShowWindow,
 };
 use super::windows::{process_path, window_pid, window_placement, window_title};
 use crate::hidden::{
-    HiddenPlacement, HiddenStore, HiddenWindow, IdentityError, RestoreFailure, RestoreReport,
-    Visibility,
+    HiddenPlacement, HiddenWindow, IdentityError, RestoreFailure, RestoreReport, Visibility,
+    WindowIdentity,
 };
 use crate::i18n::errors;
-use crate::model::{Screen, WindowInfo, WindowState, WindowTarget};
+use crate::model::{Screen, WindowTarget};
 use std::ffi::OsString;
 use std::io;
 use std::mem;
 use std::os::windows::ffi::OsStringExt;
 
 const SW_HIDE: i32 = 0;
-const SW_SHOWNOACTIVATE: u32 = 4;
-const SW_SHOWMINNOACTIVE: u32 = 7;
-const SW_SHOWMAXIMIZED: u32 = 3;
-const SW_SHOW: i32 = 5;
 const SW_RESTORE: i32 = 9;
 const SWP_NOSIZE: u32 = 0x0001;
 const SWP_NOMOVE: u32 = 0x0002;
+const SWP_NOZORDER: u32 = 0x0004;
 const SWP_NOACTIVATE: u32 = 0x0010;
-const HWND_TOPMOST: usize = -1isize as usize;
-const HWND_NOTOPMOST: usize = -2isize as usize;
+const SWP_SHOWWINDOW: u32 = 0x0040;
+const SWP_NOOWNERZORDER: u32 = 0x0200;
 
 pub(crate) fn wait_for_restored_frame() {
     #[link(name = "dwmapi")]
@@ -66,10 +62,8 @@ fn native_placement(native: NativePlacement, fallback: crate::model::Rect) -> Hi
     }
 }
 
-/// Read identity and geometry without requiring the window to be visible.
-/// Hidden windows still answer GetWindowPlacement, title, PID and process
-/// queries; only enumeration and `window_placement` require WS_VISIBLE.
-pub fn read_identity(hwnd: usize) -> Option<WindowInfo> {
+/// Geometry is irrelevant to identity, including after a monitor change.
+pub fn read_identity(hwnd: usize) -> Option<WindowIdentity> {
     if unsafe { IsWindow(hwnd) } == 0 {
         return None;
     }
@@ -85,32 +79,10 @@ pub fn read_identity(hwnd: usize) -> Option<WindowInfo> {
             .next()
             .map(str::to_string)
     })?;
-    let native = capture_native(hwnd).ok()?;
-    let state = if unsafe { IsIconic(hwnd) } != 0 {
-        WindowState::Minimized
-    } else if unsafe { IsZoomed(hwnd) } != 0 {
-        WindowState::Maximized
-    } else {
-        WindowState::Normal
-    };
-    let mut raw: RawRect = unsafe { mem::zeroed() };
-    let normal = raw_to_rect(native.normal_position);
-    let rect = if state == WindowState::Minimized && normal.valid_restore_bounds() {
-        normal
-    } else if unsafe { GetWindowRect(hwnd, &mut raw) } != 0 {
-        raw_to_rect(raw)
-    } else {
-        return None;
-    };
-    Some(WindowInfo {
-        hwnd,
-        pid,
+    Some(WindowIdentity {
+        target: WindowTarget { hwnd, pid },
         title,
         program,
-        screen: 0,
-        rect,
-        state,
-        topmost: unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST != 0 },
     })
 }
 
@@ -156,7 +128,7 @@ pub fn hide_window(
         return Err(io::Error::other(errors::STALE));
     }
     let live = read_identity(hwnd).ok_or_else(|| io::Error::other(errors::STALE))?;
-    if manager_window(&live.title) || expected.is_some_and(|target| live.target() != target) {
+    if manager_window(&live.title) || expected.is_some_and(|target| live.target != target) {
         return Err(io::Error::other(errors::STALE));
     }
     let placement =
@@ -168,8 +140,8 @@ pub fn hide_window(
         .map(|screen| screen.monitor)
         .ok_or_else(|| io::Error::other(errors::NO_DISPLAY))?;
     let entry = HiddenWindow::from_capture(
-        live.hwnd,
-        live.pid,
+        live.target.hwnd,
+        live.target.pid,
         live.title,
         live.program,
         screen_index,
@@ -192,143 +164,50 @@ pub fn hide_window(
     Ok(entry)
 }
 
-fn expected_state(entry: &HiddenWindow, activate: bool) -> Option<WindowState> {
-    if activate && entry.state == WindowState::Minimized {
-        None
-    } else {
-        Some(entry.state)
-    }
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub enum RestoreOutcome {
     Restored,
     AlreadyVisible,
 }
 
-pub fn restore_hidden(
-    entry: &HiddenWindow,
-    screens: &[Screen],
-    target_screen: Option<usize>,
-    activate: bool,
-) -> Result<RestoreOutcome, RestoreFailure> {
-    if let Some(reason) = &entry.failure {
+pub fn restore_hidden(entry: &HiddenWindow) -> Result<RestoreOutcome, RestoreFailure> {
+    if let Some(reason @ (RestoreFailure::Gone | RestoreFailure::Identity(_))) = &entry.failure {
         return Err(reason.clone());
     }
-    let (resolved, screen_index, fallback) =
-        HiddenStore::restore_rect(entry, screens, target_screen)
-            .ok_or_else(|| RestoreFailure::Denied("display unavailable".into()))?;
-    let monitor = screens[screen_index].monitor;
-    let normal_rect = if target_screen.is_some() || fallback {
-        resolved
-    } else if entry.placement.normal.valid_restore_bounds() {
-        entry.placement.normal
-    } else {
-        resolved
-    };
-    let show_cmd = match entry.state {
-        WindowState::Normal => SW_SHOWNOACTIVATE,
-        WindowState::Minimized => SW_SHOWMINNOACTIVE,
-        WindowState::Maximized => SW_SHOWMAXIMIZED,
-    };
-    let native = NativePlacement {
-        length: mem::size_of::<NativePlacement>() as u32,
-        flags: entry.placement.flags,
-        show_cmd,
-        min_position: RawPoint {
-            x: entry.placement.min_position.0,
-            y: entry.placement.min_position.1,
-        },
-        max_position: RawPoint {
-            x: entry.placement.max_position.0,
-            y: entry.placement.max_position.1,
-        },
-        normal_position: RawRect {
-            left: normal_rect.left,
-            top: normal_rect.top,
-            right: normal_rect.right,
-            bottom: normal_rect.bottom,
-        },
-    };
-    // The application may have shown the window since the batch was assembled.
     if probe_hidden(entry)? == Visibility::Visible {
         return Ok(RestoreOutcome::AlreadyVisible);
     }
-    if unsafe { SetWindowPlacement(entry.hwnd, &native) } == 0 {
-        return Err(RestoreFailure::Denied(
-            io::Error::last_os_error().to_string(),
-        ));
+    // SW_HIDE preserves the WS_MINIMIZE / WS_MAXIMIZE bits. Reveal that live
+    // state, including any changes made by Windows or the owner while hidden.
+    let flags = SWP_SHOWWINDOW
+        | SWP_NOMOVE
+        | SWP_NOSIZE
+        | SWP_NOACTIVATE
+        | SWP_NOZORDER
+        | SWP_NOOWNERZORDER;
+    unsafe { SetWindowPos(entry.hwnd, 0, 0, 0, 0, 0, flags) };
+    match probe_hidden(entry)? {
+        Visibility::Visible => Ok(RestoreOutcome::Restored),
+        Visibility::Hidden => Err(RestoreFailure::Denied("window is still hidden".into())),
     }
-    let after_zorder = if entry.topmost {
-        HWND_TOPMOST
-    } else {
-        HWND_NOTOPMOST
-    };
-    if unsafe {
-        SetWindowPos(
-            entry.hwnd,
-            after_zorder,
-            0,
-            0,
-            0,
-            0,
-            SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE,
-        )
-    } == 0
-    {
-        return Err(RestoreFailure::Denied(
-            io::Error::last_os_error().to_string(),
-        ));
-    }
-    if activate {
-        if entry.state == WindowState::Minimized {
-            unsafe { ShowWindow(entry.hwnd, SW_RESTORE) };
-        } else if entry.state == WindowState::Maximized {
-            unsafe { ShowWindow(entry.hwnd, SW_SHOW) };
-        }
-        unsafe { SetForegroundWindow(entry.hwnd) };
-    }
-    let after = window_placement(entry.hwnd).ok_or_else(|| read_failure(entry.hwnd))?;
-    let current = read_identity(entry.hwnd).ok_or_else(|| read_failure(entry.hwnd))?;
-    entry
-        .verify_identity(&current)
-        .map_err(RestoreFailure::Identity)?;
-    if after.monitor != monitor {
-        return Err(RestoreFailure::Denied("monitor verification failed".into()));
-    }
-    if let Some(state) = expected_state(entry, activate) {
-        if after.state != state {
-            return Err(RestoreFailure::Denied("state verification failed".into()));
-        }
-    } else if after.state == WindowState::Minimized {
-        return Err(RestoreFailure::Denied(
-            "activation did not restore minimized state".into(),
-        ));
-    }
-    if after.topmost != entry.topmost {
-        return Err(RestoreFailure::Denied("topmost verification failed".into()));
-    }
-    let native_after =
-        capture_native(entry.hwnd).map_err(|error| RestoreFailure::Denied(error.to_string()))?;
-    if raw_to_rect(native_after.normal_position) != normal_rect {
-        return Err(RestoreFailure::Denied(
-            "position verification failed".into(),
-        ));
-    }
-    Ok(RestoreOutcome::Restored)
 }
 
-pub fn restore_batch(
-    entries: &[HiddenWindow],
-    screens: &[Screen],
-    target_screen: Option<usize>,
-    activate_first: bool,
-) -> RestoreReport {
+pub fn restore_batch(entries: &[HiddenWindow], activate: bool) -> RestoreReport {
     let mut report = RestoreReport::default();
     for entry in entries {
-        let activate = activate_first && report.restored.is_empty();
-        match restore_hidden(entry, screens, target_screen, activate) {
-            Ok(RestoreOutcome::Restored) => report.restored.push(entry.clone()),
+        match restore_hidden(entry) {
+            Ok(RestoreOutcome::Restored) => {
+                if activate && entries.len() == 1 {
+                    // Only the explicit tray action requests foreground activation.
+                    unsafe {
+                        if IsIconic(entry.hwnd) != 0 {
+                            ShowWindow(entry.hwnd, SW_RESTORE);
+                        }
+                        SetForegroundWindow(entry.hwnd);
+                    }
+                }
+                report.restored.push(entry.clone());
+            }
             Ok(RestoreOutcome::AlreadyVisible) => report.already_visible.push(entry.id()),
             Err(failure) => report.failed.push((entry.clone(), failure)),
         }

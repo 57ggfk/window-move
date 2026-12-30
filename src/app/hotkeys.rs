@@ -150,10 +150,17 @@ impl App {
             self.manager_state = super::lifecycle::ManagerState::Visible;
         }
         let recalled = win32::recall_with_window(self.manager_hwnd);
+        let notice = self.take_restore_notice();
         self.refresh();
         self.reconcile_hidden();
         if let Err(error) = recalled {
             self.status = self.failure("recall_failed", &error);
+        }
+        if let Some(notice) = notice {
+            if !self.status.is_empty() {
+                self.status.push_str(" · ");
+            }
+            self.status.push_str(&notice);
         }
         self.capture_previews()
     }

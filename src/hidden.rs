@@ -1,7 +1,7 @@
 //! Persistent ledger of windows hidden by this manager, with identity checks.
 #![forbid(unsafe_code)]
 
-use crate::model::{Rect, Screen, WindowInfo, WindowState, WindowTarget};
+use crate::model::{Rect, WindowState, WindowTarget};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -20,7 +20,7 @@ pub struct HiddenPlacement {
 
 // Wall-clock seconds and the identity signature can both repeat on a rapid re-hide.
 // Only in-process notifications carry this key. Loading a ledger starts fresh.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct HiddenId {
     pub hwnd: usize,
     generation: u64,
@@ -35,6 +35,12 @@ fn next_generation() -> u64 {
 pub enum Visibility {
     Hidden,
     Visible,
+}
+
+pub struct WindowIdentity {
+    pub target: WindowTarget,
+    pub title: String,
+    pub program: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -109,13 +115,11 @@ impl HiddenWindow {
         }
     }
 
-    /// A persisted placement is only trusted if the live window still belongs
-    /// to the same process and still carries the same title and program.
-    pub fn verify_identity(&self, live: &WindowInfo) -> Result<(), IdentityError> {
-        if self.hwnd != live.hwnd {
+    pub fn verify_identity(&self, live: &WindowIdentity) -> Result<(), IdentityError> {
+        if self.hwnd != live.target.hwnd {
             return Err(IdentityError::Changed);
         }
-        if self.pid != live.pid {
+        if self.pid != live.target.pid {
             return Err(IdentityError::ReusedHandle);
         }
         if self.title != live.title || self.program != live.program {
@@ -424,8 +428,12 @@ impl HiddenStore {
         self.entries.values().filter(|entry| entry.pending())
     }
 
+    pub fn active(&self) -> impl Iterator<Item = &HiddenWindow> {
+        self.entries.values().filter(|entry| entry.active())
+    }
+
     pub fn active_count(&self) -> usize {
-        self.entries.values().filter(|entry| entry.active()).count()
+        self.active().count()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -440,12 +448,9 @@ impl HiddenStore {
         self.entries.get(&hwnd)
     }
 
+    #[cfg(test)]
     pub fn list(&self) -> Vec<HiddenWindow> {
-        self.entries
-            .values()
-            .filter(|entry| entry.active())
-            .cloned()
-            .collect()
+        self.active().cloned().collect()
     }
 
     /// Only a verified, still-hidden record makes a duplicate request a no-op.
@@ -523,89 +528,6 @@ impl HiddenStore {
             self.observe(entry.id(), Err(failure.clone()));
         }
     }
-
-    /// Resolve a saved placement against the current screens. When the
-    /// original monitor is gone, center within the primary visible work area.
-    pub fn fallback_rect(entry: &HiddenWindow, screens: &[Screen]) -> Option<(Rect, usize, bool)> {
-        let Some(index) = screens
-            .iter()
-            .position(|screen| screen.monitor == entry.monitor)
-        else {
-            let index = screens
-                .iter()
-                .position(|screen| screen.primary)
-                .or_else(|| {
-                    screens
-                        .iter()
-                        .position(|screen| screen.rect.valid_restore_bounds())
-                })?;
-            let screen = &screens[index];
-            let work = screen.work_rect.unwrap_or(screen.rect);
-            let rect = center_rect(entry_base_rect(entry), work);
-            return Some((rect, index, true));
-        };
-        let screen = &screens[index];
-        let work = screen.work_rect.unwrap_or(screen.rect);
-        if !entry.rect.valid_restore_bounds() {
-            return Some((center_rect(entry_base_rect(entry), work), index, true));
-        }
-        if entry.rect.intersects(&work) {
-            Some((entry.rect, index, false))
-        } else {
-            Some((clamp_to_work(entry.rect, work), index, true))
-        }
-    }
-
-    pub fn restore_rect(
-        entry: &HiddenWindow,
-        screens: &[Screen],
-        target_screen: Option<usize>,
-    ) -> Option<(Rect, usize, bool)> {
-        if let Some(index) = target_screen {
-            let screen = screens.get(index)?;
-            let work = screen.work_rect.unwrap_or(screen.rect);
-            return Some((center_rect(entry_base_rect(entry), work), index, false));
-        }
-        Self::fallback_rect(entry, screens)
-    }
-}
-
-fn entry_base_rect(entry: &HiddenWindow) -> Rect {
-    if entry.placement.normal.valid_restore_bounds() {
-        entry.placement.normal
-    } else {
-        entry.rect
-    }
-}
-
-fn center_rect(rect: Rect, work: Rect) -> Rect {
-    let width = rect.width().min(work.width()).max(1);
-    let height = rect.height().min(work.height()).max(1);
-    let left = work.left + (work.width() - width) / 2;
-    let top = work.top + (work.height() - height) / 2;
-    Rect {
-        left,
-        top,
-        right: left + width,
-        bottom: top + height,
-    }
-}
-
-pub fn clamp_to_work(rect: Rect, work: Rect) -> Rect {
-    let width = rect.width().min(work.width()).max(1);
-    let height = rect.height().min(work.height()).max(1);
-    let left = rect
-        .left
-        .clamp(work.left, (work.right - width).max(work.left));
-    let top = rect
-        .top
-        .clamp(work.top, (work.bottom - height).max(work.top));
-    Rect {
-        left,
-        top,
-        right: left + width,
-        bottom: top + height,
-    }
 }
 
 pub fn path() -> PathBuf {
@@ -666,36 +588,11 @@ mod tests {
         )
     }
 
-    fn screen(monitor: usize, primary: bool) -> Screen {
-        Screen {
-            monitor,
-            rect: Rect {
-                left: 0,
-                top: 0,
-                right: 1920,
-                bottom: 1080,
-            },
-            work_rect: Some(Rect {
-                left: 0,
-                top: 0,
-                right: 1920,
-                bottom: 1040,
-            }),
-            primary,
-            dpi: 96,
-        }
-    }
-
-    fn info(hwnd: usize, pid: u32) -> WindowInfo {
-        WindowInfo {
-            hwnd,
-            pid,
+    fn info(hwnd: usize, pid: u32) -> WindowIdentity {
+        WindowIdentity {
+            target: WindowTarget { hwnd, pid },
             title: "Secret\t\\Doc".into(),
             program: "notepad.exe".into(),
-            screen: 0,
-            rect: Rect::default(),
-            state: WindowState::Normal,
-            topmost: false,
         }
     }
 
@@ -810,13 +707,13 @@ mod tests {
     #[test]
     fn repeat_hide_and_exit_use_only_the_current_verified_generation() {
         let mut store = HiddenStore::default();
-        let target = info(7, 100).target();
+        let target = info(7, 100).target;
         let first = entry(7);
         assert_eq!(store.already_hidden(target), Ok(false));
         store.insert(first.clone()).unwrap();
         assert_eq!(store.already_hidden(target), Ok(true));
         assert_eq!(
-            store.already_hidden(info(7, 101).target()),
+            store.already_hidden(info(7, 101).target),
             Err(RestoreFailure::Identity(IdentityError::ReusedHandle))
         );
         assert_eq!(store.get(7).unwrap().id(), first.id());
@@ -952,34 +849,6 @@ mod tests {
             failed: vec![(old, RestoreFailure::Gone)],
         });
         assert_eq!(store.get(1), Some(&new));
-    }
-
-    #[test]
-    fn disconnected_original_screen_falls_back_to_visible_work_area() {
-        let saved = entry(1);
-        let screens = [screen(9, true)];
-        let (rect, index, fallback) = HiddenStore::fallback_rect(&saved, &screens).unwrap();
-        assert!(fallback);
-        assert_eq!(index, 0);
-        assert_eq!(
-            rect,
-            Rect {
-                left: 810,
-                top: 420,
-                right: 1110,
-                bottom: 620
-            }
-        );
-        let screens = [screen(1, false), screen(9, true)];
-        let (rect, index, fallback) = HiddenStore::fallback_rect(&saved, &screens).unwrap();
-        assert!(!fallback);
-        assert_eq!(index, 0);
-        assert_eq!(rect, saved.rect);
-        let (rect, index, fallback) = HiddenStore::restore_rect(&saved, &screens, Some(1)).unwrap();
-        assert!(!fallback);
-        assert_eq!(index, 1);
-        assert_eq!(rect.width(), 300);
-        assert_eq!(rect.height(), 200);
     }
 
     #[test]
