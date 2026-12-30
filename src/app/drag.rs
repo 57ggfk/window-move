@@ -320,6 +320,15 @@ impl App {
     }
 
     pub(super) fn drag_end(&mut self) -> Task<Message> {
+        match self.finish_drag() {
+            Some(hwnd) => self.request_previews(Some(hwnd)),
+            None => Task::none(),
+        }
+    }
+
+    // A full refresh owns the next request. Dropping a scheduled task would
+    // leave a ticket that falsely satisfies subsequent cache lookups.
+    pub(super) fn finish_drag(&mut self) -> Option<usize> {
         self.list_drag_panel = None;
         if let Some(drag) = self.drag.take() {
             if let (Some(before), Some(after)) = (drag.before, drag.after) {
@@ -332,9 +341,9 @@ impl App {
                     .tr("moved_to")
                     .replace("{x}", &vx.to_string())
                     .replace("{y}", &vy.to_string());
-                return self.request_previews(Some(drag.hwnd));
+                return Some(drag.hwnd);
             }
         }
-        Task::none()
+        None
     }
 }

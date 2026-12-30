@@ -103,23 +103,27 @@ impl App {
             ThumbnailMode::Compact => (32, 32),
         };
         let bounds = Size::new(thumb_size.0 as f32, thumb_size.1 as f32);
-        let picture = self
-            .preview_source()
-            .for_window(win)
-            .picture(self.previews.frames.get(&hwnd), super::ViewMode::List);
+        let source = self.preview_source().for_window(win);
+        let frame = self.previews.frames.get(&hwnd);
+        let picture = source.picture(frame, super::ViewMode::List);
         let (content, fitted): (Element<'a, Message>, Size) = match picture {
             Picture::Image(handle) => {
                 let fitted = fitted_size(handle, bounds);
+                let tint = self.palette().screen_bg;
+                let image = image(handle)
+                    .width(fitted.width)
+                    .height(fitted.height)
+                    .content_fit(iced::ContentFit::Contain);
                 (
-                    container(
-                        image(handle)
-                            .width(fitted.width)
-                            .height(fitted.height)
-                            .content_fit(iced::ContentFit::Contain),
-                    )
-                    .center_x(bounds.width)
-                    .center_y(bounds.height)
-                    .into(),
+                    container(image)
+                        .style(move |_| container::Style {
+                            background: (source == super::preview::Source::Glass)
+                                .then_some(tint.into()),
+                            ..Default::default()
+                        })
+                        .center_x(bounds.width)
+                        .center_y(bounds.height)
+                        .into(),
                     fitted,
                 )
             }
@@ -160,7 +164,11 @@ impl App {
             );
         }
         // Wrap between fields so narrow rows keep a Chinese state together.
-        let metadata = self.window_meta(win);
+        let mut metadata = self.window_meta(win);
+        if let Some(key) = source.status(frame) {
+            metadata.push_str(" · ");
+            metadata.push_str(self.tr(key));
+        }
         let fields = metadata.split_inclusive(" · ").map(|field| {
             text(field.to_owned())
                 .size(11)
@@ -199,8 +207,22 @@ impl App {
                 .width(Length::Fill)
                 .style(move |_theme: &iced::Theme| {
                     let mut style = container::rounded_box(_theme);
+                    // A stable surface under translucent previews also invalidates
+                    // the whole rounded row when privacy changes the thumbnail layer.
+                    let private = matches!(
+                        source,
+                        super::preview::Source::Glass | super::preview::Source::Hidden
+                    );
+                    if private {
+                        style.background = Some(palette.screen_bg.into());
+                    }
                     if selected {
-                        style.background = Some(palette.selected_bg.into());
+                        let background = if private {
+                            super::preview::over(palette.screen_bg, palette.selected_bg)
+                        } else {
+                            palette.selected_bg
+                        };
+                        style.background = Some(background.into());
                         style.border = iced::Border {
                             color: palette.selected_border,
                             width: 2.0,

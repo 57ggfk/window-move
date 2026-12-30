@@ -144,6 +144,16 @@ fn desktop_glass_and_compact_use_only_the_requested_source() {
         let work = app.capture_previews();
         finish(&mut app, work);
         counts.push((name, PRINTS.get()));
+        if name == "hidden" {
+            for hwnd in handles {
+                let frame = &app.previews.frames[&hwnd];
+                assert!(!frame.captured);
+                assert!(matches!(
+                    Source::Hidden.picture(Some(frame), ViewMode::List),
+                    Picture::Placeholder { icon: Some(_) }
+                ));
+            }
+        }
         if name == "compact" {
             let mut icons = Vec::new();
             for hwnd in handles {
@@ -282,8 +292,10 @@ fn desktop_glass_cancels_queued_work_and_respects_capture_protection() {
     assert_eq!(PRINTS.get(), 1);
     assert!(!app.previews.frames[&first].captured);
     assert_eq!(
-        Source::Glass.picture(None, ViewMode::List),
-        Picture::Image(&app.previews.frames[&first].list)
+        Source::Glass.picture(Some(&app.previews.frames[&first]), ViewMode::List),
+        Picture::Placeholder {
+            icon: app.previews.frames[&first].icon.as_ref()
+        }
     );
     destroy_fixture(first);
     destroy_fixture(second);
@@ -377,6 +389,8 @@ fn privacy_and_icon_choices_have_three_translations() {
         "privacy_glass",
         "privacy_hidden",
         "privacy_hint",
+        "preview_hidden",
+        "preview_unavailable",
         "privacy_saved",
         "privacy_error",
         "thumb_large",
@@ -474,4 +488,301 @@ fn desktop_scale_and_compact_refresh_only_icons_without_printing() {
     assert_ne!(app.previews.requests[&blocked].generation, generation);
     destroy_fixture(blocked);
     destroy_fixture(minimized);
+}
+
+#[test]
+#[ignore = "requires a private Windows desktop with disposable fixtures"]
+fn desktop_privacy_revoked_after_print_drops_pending_and_old_content() {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    };
+    let _settings = crate::app::menu_tests::IsolatedSettings::new();
+    let (mut app, [hwnd]) = desktop_list();
+    for mode in [PrivacyMode::Glass, PrivacyMode::Normal] {
+        app.privacy_mode = mode;
+        PRINTS.set(0);
+        let initial = app.capture_previews();
+        finish(&mut app, initial);
+        let first = app.previews.frames[&hwnd].list.clone();
+        let replacement = app.request_previews(Some(hwnd));
+        let message = block_on_stream(task::into_stream(replacement).unwrap())
+            .find_map(|action| match action {
+                Action::Output(message) => Some(message),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(PRINTS.get(), 2);
+        if mode == PrivacyMode::Glass {
+            assert_eq!(app.previews.frames[&hwnd].list, first);
+        }
+        unsafe { SetWindowDisplayAffinity(HWND(hwnd as _), WDA_EXCLUDEFROMCAPTURE).unwrap() };
+        let icons = app.update(message.clone());
+        assert!(app.previews.frames.get(&hwnd).is_none_or(|p| !p.captured));
+        finish(&mut app, icons);
+        assert!(!app.previews.frames[&hwnd].captured);
+        unsafe { SetWindowDisplayAffinity(HWND(hwnd as _), WDA_NONE).unwrap() };
+        let _ = app.update(message);
+        assert!(!app.previews.frames[&hwnd].captured);
+        assert_eq!(PRINTS.get(), 2);
+    }
+    destroy_fixture(hwnd);
+}
+
+#[test]
+#[ignore = "requires a private Windows desktop with disposable fixtures"]
+fn desktop_cli_thumbs_honors_legacy_privacy_glass_and_ignore_rules() {
+    let _settings = crate::app::menu_tests::IsolatedSettings::new();
+    let (app, [first, second]) = desktop_list();
+    let windows = win32::enumerate_windows(0, &app.screens);
+    assert_eq!(windows.len(), 2);
+    assert!(windows.iter().all(|w| [first, second].contains(&w.hwnd)));
+    let legacy = crate::settings::path();
+    std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+    for (config, expected) in [
+        ("privacy_mode=true", 0),
+        (
+            "privacy_mode=true\nfrosted_glass=true\nignore_rules=title:MenuFixture1",
+            1,
+        ),
+        ("privacy_mode=false", 2),
+    ] {
+        std::fs::write(&legacy, config).unwrap();
+        PRINTS.set(0);
+        assert!(crate::cli::dispatch(&["thumbs".into()]));
+        assert_eq!(PRINTS.get(), expected);
+    }
+    destroy_fixture(second);
+    destroy_fixture(first);
+}
+
+#[test]
+#[ignore = "requires a private Windows desktop with disposable fixtures"]
+fn desktop_glass_watcher_settles_then_revokes_a_stationary_frame() {
+    use crate::app::{menu_tests::hidden::next_watch_event, tracking::WatchDesktop};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowDisplayAffinity, SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+        WDA_EXCLUDEFROMCAPTURE,
+    };
+    let _settings = crate::app::menu_tests::IsolatedSettings::new();
+    let (mut app, [hwnd]) = desktop_list();
+    app.privacy_mode = PrivacyMode::Glass;
+    let initial = app.capture_previews();
+    finish(&mut app, initial);
+    let mut watcher = WatchDesktop::new(&app).run();
+    assert!(matches!(
+        next_watch_event(&mut watcher),
+        Message::DesktopBaseline(_)
+    ));
+    PRINTS.set(0);
+    for i in 1..=4 {
+        unsafe {
+            SetWindowPos(
+                HWND(hwnd as _),
+                None,
+                64 + 4 * i,
+                64 + i,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE,
+            )
+            .unwrap()
+        };
+        loop {
+            let event = next_watch_event(&mut watcher);
+            let moved = matches!(
+                &event, Message::DesktopChanged { placements, .. }
+                if placements.iter().any(|(target, _)| target.hwnd == hwnd)
+            );
+            let work = app.update(event);
+            finish(&mut app, work);
+            assert!(app.previews.frames[&hwnd].captured);
+            assert_eq!(PRINTS.get(), 0);
+            if moved {
+                break;
+            }
+        }
+    }
+    for _ in 0..4 {
+        let work = app.update(next_watch_event(&mut watcher));
+        finish(&mut app, work);
+        if PRINTS.get() > 0 {
+            break;
+        }
+    }
+    assert_eq!(PRINTS.get(), 1);
+    let pending = app.request_previews(Some(hwnd));
+    let _ = app.update(Message::CheckPreviews(
+        std::time::Instant::now() + std::time::Duration::from_secs(2),
+    ));
+    assert!(!app.previews.frames.contains_key(&hwnd));
+    finish(&mut app, pending);
+    assert!(app.previews.frames[&hwnd].captured);
+    unsafe { SetWindowDisplayAffinity(HWND(hwnd as _), WDA_EXCLUDEFROMCAPTURE).unwrap() };
+    let icons = app.update(next_watch_event(&mut watcher));
+    assert!(!app.previews.frames.contains_key(&hwnd));
+    finish(&mut app, icons);
+    assert!(!app.previews.frames[&hwnd].captured);
+    assert_eq!(PRINTS.get(), 2);
+    drop(watcher);
+    destroy_fixture(hwnd);
+}
+
+#[test]
+fn hidden_and_failed_previews_render_localized_status_in_both_views() {
+    let mut app = scenario();
+    app.windows.truncate(1);
+    app.screens.truncate(1);
+    app.windows[0].rect = Rect {
+        left: 120,
+        top: 160,
+        right: 1200,
+        bottom: 800,
+    };
+    app.thumb = ThumbnailMode::Large;
+    let size = Size::new(980., 580.);
+    app.layout_viewport = Size::new(720., 480.);
+    for mode in [PrivacyMode::Hidden, PrivacyMode::Glass] {
+        app.privacy_mode = mode;
+        let source = app.preview_source();
+        let handle = iced::widget::image::Handle::from_rgba(1, 1, vec![255, 0, 128, 255]);
+        let failed = Preview {
+            source: if mode == PrivacyMode::Hidden {
+                Source::Icon
+            } else {
+                source
+            },
+            list: handle.clone(),
+            layout: handle,
+            captured: false,
+            icon: None,
+        };
+        app.previews.frames.insert(11, failed.clone());
+        assert_eq!(
+            source.status(Some(&failed)),
+            Some(if mode == PrivacyMode::Hidden {
+                "preview_hidden"
+            } else {
+                "preview_unavailable"
+            })
+        );
+        for view in [ViewMode::List, ViewMode::Layout] {
+            for (language, dark) in [
+                (Language::ZhCn, false),
+                (Language::ZhTw, true),
+                (Language::En, false),
+            ] {
+                app.language = language;
+                app.view = ViewSelector::new(language, view, app.view.theme());
+                app.system_dark = dark;
+                let pixels = draw(
+                    &app,
+                    size,
+                    1.,
+                    &format!("status-{mode:?}-{view:?}-{language:?}"),
+                );
+                assert!(!pixels.chunks_exact(4).any(|p| p == [255, 0, 128, 255]));
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a private Windows desktop with disposable fixtures"]
+fn desktop_glass_keeps_compatible_frames_during_drag_and_refresh() {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    };
+    let _settings = crate::app::menu_tests::IsolatedSettings::new();
+    let (mut app, [hwnd, other]) = desktop_list();
+    app.privacy_mode = PrivacyMode::Glass;
+    let viewport = Size::new(840., 600.);
+    app.layout_viewport = viewport;
+    let initial = app.capture_previews();
+    finish(&mut app, initial);
+    let original = app.previews.frames[&hwnd].list.clone();
+    let sibling = app.previews.requests[&other].generation;
+    let target = app.windows[0].target();
+    PRINTS.set(0);
+    let mut samples = Vec::new();
+    let mut sample = |app: &App| {
+        let shown = [ViewMode::List, ViewMode::Layout].map(|view| {
+            matches!(
+                Source::Glass.picture(app.previews.frames.get(&hwnd), view),
+                Picture::Image(_)
+            )
+        });
+        assert_eq!(shown, [true; 2]);
+        samples.push(shown);
+    };
+    sample(&app);
+    for i in 1..=8 {
+        unsafe {
+            SetWindowPos(
+                HWND(hwnd as _),
+                None,
+                65 + 3 * i,
+                65 + i,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE,
+            )
+            .unwrap()
+        };
+        let work = if i == 8 {
+            // A membership poll replaces the normal placement event for this step.
+            app.update(Message::DesktopWindowListChanged)
+        } else {
+            app.update(Message::DesktopChanged {
+                placements: vec![(target, win32::window_placement(hwnd))],
+                reordered: i % 2 == 0,
+            })
+        };
+        finish(&mut app, work);
+        let work = app.capture_previews();
+        finish(&mut app, work);
+        sample(&app);
+        assert_eq!(PRINTS.get(), 0);
+    }
+    let stable = app.update(Message::CheckPreviews(
+        std::time::Instant::now() + std::time::Duration::from_millis(400),
+    ));
+    sample(&app);
+    finish(&mut app, stable);
+    sample(&app);
+    assert_eq!(PRINTS.get(), 1);
+    assert_ne!(app.previews.frames[&hwnd].list, original);
+    let win = app.windows.iter().find(|win| win.hwnd == hwnd).unwrap();
+    let card = crate::layout::layout_card_rect(win, &app.layout_geo().0);
+    let x = (card.left + card.width() / 2) as f32;
+    let y = (card.top + card.height() / 2) as f32;
+    app.drag_start(hwnd, x, y, viewport);
+    for i in 1..=8 {
+        let work = app.drag_move_live(x + 6. * i as f32, y, viewport);
+        finish(&mut app, work);
+        let work = app.capture_previews();
+        finish(&mut app, work);
+        sample(&app);
+        assert_eq!(PRINTS.get(), 1);
+    }
+    let end = app.update(Message::DragEnd);
+    sample(&app);
+    finish(&mut app, end);
+    sample(&app);
+    assert_eq!(PRINTS.get(), 2);
+    assert_eq!(app.previews.requests[&other].generation, sibling);
+    let work = app.update(Message::Refresh);
+    app.windows.retain(|w| w.hwnd == hwnd || w.hwnd == other);
+    app.previews.retain_windows(&app.windows);
+    sample(&app);
+    finish(&mut app, work);
+    sample(&app);
+    assert_eq!(PRINTS.get(), 4);
+    let transitions = samples.windows(2).filter(|s| s[0] != s[1]).count();
+    eprintln!(
+        "samples={} transitions={transitions} external=1 internal=1 refresh=2",
+        samples.len()
+    );
+    assert_eq!(transitions, 0);
+    destroy_fixture(other);
+    destroy_fixture(hwnd);
 }
