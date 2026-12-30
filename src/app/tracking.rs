@@ -1,72 +1,90 @@
 use super::{App, Message, ViewMode};
-use crate::model::WindowState;
-use crate::model::{Screen, WindowInfo, WindowPlacement, WindowTarget};
+use crate::model::{Screen, WindowInfo, WindowPlacement, WindowState, WindowTarget};
 use crate::win32;
 use iced::Task;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 const DESKTOP_QUEUE: usize = 16;
+type Observation = (WindowTarget, Option<WindowPlacement>);
 
-#[derive(Default)]
-struct DesktopSnapshot {
+#[derive(Clone, Debug, Default)]
+pub(super) struct DesktopSnapshot {
     screens: Vec<Screen>,
-    placements: Vec<(WindowTarget, Option<WindowPlacement>)>,
+    placements: HashMap<WindowTarget, Option<WindowPlacement>>,
+    order: Option<Vec<WindowTarget>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum DesktopChange {
+enum DesktopChange {
     None,
-    ScreensChanged {
-        moved: Vec<(usize, Option<WindowPlacement>)>,
-    },
+    ScreensChanged,
     WindowListChanged,
-    PlacementsChanged(Vec<usize>),
+    Changed {
+        placements: Vec<Observation>,
+        reordered: bool,
+    },
 }
 
 impl DesktopSnapshot {
-    pub(super) fn observe(
+    fn observe(
         &mut self,
         screens: Vec<Screen>,
-        placements: Vec<(WindowTarget, Option<WindowPlacement>)>,
+        placements: Vec<Observation>,
+        order: Option<Vec<WindowTarget>>,
     ) -> DesktopChange {
-        if self.screens != screens {
-            self.screens = screens;
-            self.placements = placements;
-            return DesktopChange::ScreensChanged { moved: Vec::new() };
+        let reordered = order.is_some() && self.order != order;
+        // After an incomplete chain the next complete sample must be delivered,
+        // even if it has returned to the previous order.
+        self.order = order;
+        let screens_changed = self.screens != screens;
+        self.screens = screens;
+        let mut changed = Vec::new();
+        let mut members_changed = placements.len() != self.placements.len();
+        for &(target, position) in &placements {
+            match self.placements.get(&target) {
+                None => members_changed = true,
+                Some(&old) if position != old => changed.push((target, position)),
+                _ => {}
+            }
         }
-        let old_ids = self.placements.iter().map(|(target, _)| target);
-        let new_ids = placements.iter().map(|(target, _)| target);
-        if old_ids.ne(new_ids) {
-            self.placements = placements;
-            return DesktopChange::WindowListChanged;
-        }
-        let changed: Vec<usize> = self
-            .placements
-            .iter()
-            .zip(placements.iter())
-            .filter(|((_, old), (_, new))| old != new)
-            .map(|((target, _), _)| target.hwnd)
-            .collect();
-        self.placements = placements;
-        if changed.is_empty() {
-            DesktopChange::None
-        } else if changed.len() >= DESKTOP_QUEUE {
+        self.placements = placements.into_iter().collect();
+        if screens_changed {
+            DesktopChange::ScreensChanged
+        } else if members_changed || changed.len() >= DESKTOP_QUEUE {
             // Show desktop can minimize many windows within a single poll.
-            // Coalesce the burst instead of exhausting the placement queue.
             DesktopChange::WindowListChanged
+        } else if reordered || !changed.is_empty() {
+            DesktopChange::Changed {
+                placements: changed,
+                reordered,
+            }
         } else {
-            DesktopChange::PlacementsChanged(changed)
+            DesktopChange::None
         }
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug)]
 pub(super) struct WatchDesktop {
     rules: Vec<crate::ignore::IgnoreRule>,
+    recheck: Arc<AtomicBool>,
+}
+
+// A retry is consumed by the existing watcher, without restarting its polling loop.
+impl std::hash::Hash for WatchDesktop {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.rules.hash(state);
+    }
 }
 
 impl WatchDesktop {
-    pub(super) fn new(rules: Vec<crate::ignore::IgnoreRule>) -> Self {
-        Self { rules }
+    pub(super) fn new(app: &App) -> Self {
+        Self {
+            rules: app.ignore_rules.clone(),
+            recheck: app.recheck_order.clone(),
+        }
     }
 
     pub(super) fn run(&self) -> iced::futures::channel::mpsc::Receiver<Message> {
@@ -74,6 +92,7 @@ impl WatchDesktop {
 
         let (mut sender, receiver) = iced::futures::channel::mpsc::channel(DESKTOP_QUEUE);
         let rules = self.rules.clone();
+        let recheck = self.recheck.clone();
         std::thread::spawn(move || {
             let mut snapshot = DesktopSnapshot::default();
             while !sender.is_closed() {
@@ -85,32 +104,29 @@ impl WatchDesktop {
                 // which clears the status line, even if enumeration failed or was stable.
                 let hidden_changed = win32::tray::hidden_changed();
                 if let Ok(screens) = win32::enumerate_screens() {
+                    let reconcile = recheck.swap(false, Ordering::Relaxed);
                     let windows = win32::enumerate_windows_excluding(0, &screens, &rules);
+                    let order = win32::window_z_order(&windows);
                     let placements = windows
                         .iter()
                         .map(|win| (win.target(), win32::window_placement(win.hwnd)))
                         .collect();
                     // Back pressure belongs on this watcher thread. A temporarily
                     // full channel must not permanently stop desktop updates.
-                    let message = match snapshot.observe(screens.clone(), placements) {
-                        DesktopChange::None => None,
-                        DesktopChange::ScreensChanged { .. } => {
-                            Some(Message::DesktopScreensChanged(screens))
-                        }
+                    let message = match snapshot.observe(screens, placements, order) {
                         DesktopChange::WindowListChanged => Some(Message::DesktopWindowListChanged),
-                        DesktopChange::PlacementsChanged(changed) => {
-                            for hwnd in changed {
-                                let placement = win32::window_placement(hwnd);
-                                if block_on(
-                                    sender.send(Message::DesktopWindowPlacement(hwnd, placement)),
-                                )
-                                .is_err()
-                                {
-                                    return;
-                                }
-                            }
-                            None
+                        DesktopChange::ScreensChanged => {
+                            Some(Message::DesktopBaseline(snapshot.clone()))
                         }
+                        _ if reconcile => Some(Message::DesktopBaseline(snapshot.clone())),
+                        DesktopChange::None => None,
+                        DesktopChange::Changed {
+                            placements,
+                            reordered,
+                        } => Some(Message::DesktopChanged {
+                            placements,
+                            reordered,
+                        }),
                     };
                     if let Some(message) = message {
                         if block_on(sender.send(message)).is_err() {
@@ -128,6 +144,106 @@ impl WatchDesktop {
 }
 
 impl App {
+    // The first poll can differ from the UI's enumeration even with identical
+    // monitors. Compare the complete baseline once, then consume watcher deltas.
+    pub(super) fn reconcile_desktop(&mut self, snapshot: DesktopSnapshot) -> Task<Message> {
+        if self.screens != snapshot.screens {
+            return self.update(Message::DesktopScreensChanged(snapshot.screens));
+        }
+        if self.windows.len() != snapshot.placements.len() {
+            return self.update(Message::DesktopWindowListChanged);
+        }
+        let mut changed = Vec::new();
+        for win in &self.windows {
+            let Some(&placement) = snapshot.placements.get(&win.target()) else {
+                return self.update(Message::DesktopWindowListChanged);
+            };
+            if placement.is_none_or(|p| {
+                p.rect != win.rect
+                    || p.state != win.state
+                    || p.topmost != win.topmost
+                    || p.screen_index(&self.screens) != win.screen
+            }) {
+                changed.push((win.target(), placement));
+            }
+        }
+        self.desktop_changed(changed, true)
+    }
+
+    pub(super) fn sync_z_order(&mut self) {
+        // A local action may change the order and be reversed between two polls.
+        // Have the next poll reconcile even if its own baseline appears unchanged.
+        self.recheck_order.store(true, Ordering::Relaxed);
+        self.read_z_order();
+    }
+
+    fn read_z_order(&mut self) {
+        if self.drag.is_some() {
+            self.z_order_deferred = true;
+            return;
+        }
+        self.z_order_deferred = false;
+        let order = win32::window_z_order(&self.windows).unwrap_or_else(|| {
+            self.recheck_order.store(true, Ordering::Relaxed);
+            crate::layout::layout_front_to_back(&self.windows, &self.z_order)
+                .into_iter()
+                .map(WindowInfo::target)
+                .collect()
+        });
+        self.set_z_order(order);
+    }
+
+    pub(super) fn set_z_order(&mut self, order: Vec<WindowTarget>) {
+        if self.z_order == order {
+            return;
+        }
+        self.z_order = order;
+        if self.view.mode() == ViewMode::Layout {
+            // Retire queued opens as well. A menu on an unaffected card or
+            // minimized strip can stay open when another screen reorders.
+            let hit_unchanged = self.menu.state.position().is_some_and(|point| {
+                let bounds = iced::Rectangle::with_size(self.layout_viewport);
+                let hit = self.layout_canvas().hit(point.x, point.y, bounds);
+                self.menu
+                    .state
+                    .target()
+                    .is_some_and(|target| hit == Some(target.hwnd))
+            });
+            if !hit_unchanged {
+                self.menu.cancel();
+            }
+        }
+    }
+
+    pub(super) fn desktop_changed(
+        &mut self,
+        placements: Vec<Observation>,
+        reordered: bool,
+    ) -> Task<Message> {
+        let mut tasks = Vec::new();
+        for (target, placement) in placements {
+            if self
+                .drag
+                .as_ref()
+                .is_some_and(|drag| drag.hwnd == target.hwnd && !drag.minimized)
+                || !self.windows.iter().any(|win| win.target() == target)
+            {
+                continue;
+            }
+            // The watcher can have sampled before a synchronous move, undo or HWND reuse.
+            if win32::window_placement(target.hwnd) == placement
+                && (placement.is_none() || win32::is_current(target))
+            {
+                tasks.push(self.sync_window(target.hwnd, placement));
+            }
+        }
+        if reordered {
+            // A queued change is a signal, never an instruction to replay an old order.
+            self.read_z_order();
+        }
+        Task::batch(tasks)
+    }
+
     pub(super) fn refresh(&mut self) {
         drop(self.drag_end());
         self.last_click = None;
@@ -155,6 +271,7 @@ impl App {
                 self.windows.clear();
             }
         }
+        self.sync_z_order();
         self.previews.retain_windows(&self.windows);
         self.selected = selected
             .filter(|target| self.windows.iter().any(|win| win.target() == *target))
@@ -193,7 +310,8 @@ impl App {
             }
             let lost_target = self.menu.state.is_open_on(&self.windows[index].target());
             self.menu.cancel();
-            self.windows.remove(index);
+            let removed = self.windows.remove(index);
+            self.z_order.retain(|target| *target != removed.target());
             self.layout_scroll = self.layout_scroll.min(self.layout_max_scroll());
             self.previews.remove(hwnd);
             if self.selected == Some(hwnd) {
@@ -208,6 +326,7 @@ impl App {
         };
         let screen = placement.screen_index(&self.screens);
         let win = &mut self.windows[index];
+        let restored = win.state != placement.state && placement.state == WindowState::Normal;
         let changed =
             win.rect != placement.rect || win.state != placement.state || win.screen != screen;
         let strip_changed = (win.state != placement.state || win.screen != screen)
@@ -231,6 +350,9 @@ impl App {
         win.state = placement.state;
         win.screen = screen;
         win.topmost = placement.topmost;
+        if restored && self.drag.is_some() {
+            self.z_order_deferred = true;
+        }
         if strip_changed {
             self.layout_scroll = self.layout_scroll.min(self.layout_max_scroll());
             self.reveal_strip_items();
@@ -250,6 +372,13 @@ mod preview_tests {
     use crate::model::{Rect, WindowState};
     use iced::widget::image;
 
+    impl DesktopSnapshot {
+        fn sample(&mut self, screens: Vec<Screen>, entries: Vec<Observation>) -> DesktopChange {
+            let order = entries.iter().map(|entry| entry.0).collect();
+            self.observe(screens, entries, Some(order))
+        }
+    }
+
     fn screen(monitor: usize) -> Screen {
         Screen {
             monitor,
@@ -266,18 +395,22 @@ mod preview_tests {
 
     #[test]
     fn desktop_snapshot_distinguishes_screens_list_and_placements() {
-        assert_eq!(
-            WatchDesktop::new(vec![crate::ignore::IgnoreRule::Program(
-                "notepad.exe".into()
-            )]),
-            WatchDesktop::new(vec![crate::ignore::IgnoreRule::Program(
-                "notepad.exe".into()
-            )])
-        );
+        let hash = |app: &App| {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            WatchDesktop::new(app).hash(&mut hasher);
+            hasher.finish()
+        };
+        let mut app = App::default();
+        let start = hash(&app);
+        app.recheck_order.store(true, Ordering::Relaxed);
+        assert_eq!(start, hash(&app));
+        app.ignore_rules = crate::ignore::parse_rules("program:notepad.exe");
+        assert_ne!(start, hash(&app));
         let mut snapshot = DesktopSnapshot::default();
         assert!(matches!(
-            snapshot.observe(vec![screen(1)], vec![]),
-            DesktopChange::ScreensChanged { .. }
+            snapshot.sample(vec![screen(1)], vec![]),
+            DesktopChange::ScreensChanged
         ));
         let first = vec![screen(1)];
         let original = WindowTarget { hwnd: 11, pid: 1 };
@@ -294,15 +427,15 @@ mod preview_tests {
             topmost: false,
         };
         assert_eq!(
-            snapshot.observe(first.clone(), vec![(original, Some(placement))]),
+            snapshot.sample(first.clone(), vec![(original, Some(placement))]),
             DesktopChange::WindowListChanged
         );
         assert_eq!(
-            snapshot.observe(first.clone(), vec![(replacement, Some(placement))]),
+            snapshot.sample(first.clone(), vec![(replacement, Some(placement))]),
             DesktopChange::WindowListChanged
         );
         assert_eq!(
-            snapshot.observe(first.clone(), vec![(replacement, Some(placement))]),
+            snapshot.sample(first.clone(), vec![(replacement, Some(placement))]),
             DesktopChange::None
         );
         let restored = WindowPlacement {
@@ -310,26 +443,32 @@ mod preview_tests {
             ..placement
         };
         assert_eq!(
-            snapshot.observe(first.clone(), vec![(replacement, Some(restored))]),
-            DesktopChange::PlacementsChanged(vec![11])
+            snapshot.sample(first.clone(), vec![(replacement, Some(restored))]),
+            DesktopChange::Changed {
+                placements: vec![(replacement, Some(restored))],
+                reordered: false
+            }
         );
         assert_eq!(
-            snapshot.observe(first.clone(), vec![(replacement, None)]),
-            DesktopChange::PlacementsChanged(vec![11])
+            snapshot.sample(first.clone(), vec![(replacement, None)]),
+            DesktopChange::Changed {
+                placements: vec![(replacement, None)],
+                reordered: false
+            }
         );
         assert_eq!(
-            snapshot.observe(
+            snapshot.sample(
                 first.clone(),
                 vec![(replacement, Some(placement)), (other, None)]
             ),
             DesktopChange::WindowListChanged
         );
         assert!(matches!(
-            snapshot.observe(
+            snapshot.sample(
                 vec![screen(1), screen(2)],
                 vec![(replacement, Some(placement))]
             ),
-            DesktopChange::ScreensChanged { .. }
+            DesktopChange::ScreensChanged
         ));
     }
 
@@ -351,30 +490,127 @@ mod preview_tests {
         let mut snapshot = DesktopSnapshot::default();
         let target = WindowTarget { hwnd: 11, pid: 1 };
         for width in [800, 1010, 1280] {
-            let change = snapshot.observe(
+            let change = snapshot.sample(
                 vec![screen(1)],
                 vec![(target, Some(placement(width, WindowState::Normal)))],
             );
             assert_ne!(change, DesktopChange::None);
         }
         assert_eq!(
-            snapshot.observe(
+            snapshot.sample(
                 vec![screen(1)],
                 vec![(target, Some(placement(1280, WindowState::Normal)))]
             ),
             DesktopChange::None
         );
         assert_eq!(
-            snapshot.observe(
+            snapshot.sample(
                 vec![screen(1)],
                 vec![(target, Some(placement(1280, WindowState::Maximized)))]
             ),
-            DesktopChange::PlacementsChanged(vec![11])
+            DesktopChange::Changed {
+                placements: vec![(target, Some(placement(1280, WindowState::Maximized)))],
+                reordered: false
+            }
         );
         assert_eq!(
-            snapshot.observe(vec![screen(1)], vec![(target, None)]),
-            DesktopChange::PlacementsChanged(vec![11])
+            snapshot.sample(vec![screen(1)], vec![(target, None)]),
+            DesktopChange::Changed {
+                placements: vec![(target, None)],
+                reordered: false
+            }
         );
+    }
+
+    #[test]
+    fn reordering_does_not_hide_a_simultaneous_move() {
+        let mut snapshot = DesktopSnapshot::default();
+        let a = WindowTarget { hwnd: 1, pid: 10 };
+        let b = WindowTarget { hwnd: 2, pid: 20 };
+        let p = placement(640, WindowState::Normal);
+        let mut moved = p;
+        moved.rect.left += 20;
+        moved.rect.right += 20;
+        snapshot.sample(vec![screen(1)], vec![(a, Some(p)), (b, Some(p))]);
+        assert_eq!(
+            snapshot.sample(vec![screen(1)], vec![(b, Some(p)), (a, Some(moved))]),
+            DesktopChange::Changed {
+                placements: vec![(a, Some(moved))],
+                reordered: true
+            }
+        );
+    }
+
+    #[test]
+    fn z_order_is_independent_of_callback_order_and_retries_incomplete_chains() {
+        let mut snapshot = DesktopSnapshot::default();
+        let a = WindowTarget { hwnd: 1, pid: 10 };
+        let b = WindowTarget { hwnd: 2, pid: 20 };
+        let p = placement(640, WindowState::Normal);
+        let callbacks = vec![(a, Some(p)), (b, Some(p))];
+        snapshot.sample(vec![screen(1)], callbacks.clone());
+        let reversed = vec![(b, Some(p)), (a, Some(p))];
+        assert_eq!(
+            snapshot.observe(vec![screen(1)], reversed, Some(vec![a, b])),
+            DesktopChange::None
+        );
+        let reordered = DesktopChange::Changed {
+            placements: vec![],
+            reordered: true,
+        };
+        assert_eq!(
+            snapshot.observe(vec![screen(1)], callbacks.clone(), Some(vec![b, a])),
+            reordered
+        );
+        assert_eq!(
+            snapshot.observe(vec![screen(1)], callbacks.clone(), None),
+            DesktopChange::None
+        );
+        assert_eq!(
+            snapshot.observe(vec![screen(1)], callbacks, Some(vec![b, a])),
+            reordered
+        );
+        let pinned = WindowPlacement { topmost: true, ..p };
+        let minimized = WindowPlacement {
+            state: WindowState::Minimized,
+            ..p
+        };
+        let changes = vec![(a, Some(pinned)), (b, Some(minimized))];
+        assert_eq!(
+            snapshot.sample(vec![screen(1)], changes.clone()),
+            DesktopChange::Changed {
+                placements: changes,
+                reordered: true
+            }
+        );
+    }
+
+    #[test]
+    fn late_placement_cannot_remove_a_reused_handle_or_undo_a_move() {
+        let mut app = App::default();
+        let target = WindowTarget { hwnd: 0, pid: 32 };
+        let old = WindowTarget { pid: 31, ..target };
+        let p = placement(640, WindowState::Normal);
+        app.windows.push(WindowInfo {
+            hwnd: target.hwnd,
+            pid: target.pid,
+            title: "Fixture".into(),
+            program: "editor.exe".into(),
+            screen: 0,
+            rect: p.rect,
+            state: p.state,
+            topmost: false,
+        });
+        app.z_order.push(target);
+        let stale = placement(320, WindowState::Minimized);
+        let task = app.update(Message::DesktopChanged {
+            placements: vec![(old, None), (target, Some(stale))],
+            reordered: true,
+        });
+        assert_eq!(task.units(), 0);
+        assert_eq!(app.windows[0].rect, p.rect);
+        assert_eq!(app.z_order, [target]);
+        assert!(app.recheck_order.load(Ordering::Relaxed));
     }
 
     #[test]
@@ -383,18 +619,17 @@ mod preview_tests {
         let entries = |state| {
             (1..=24)
                 .map(|hwnd| (WindowTarget { hwnd, pid: 1 }, Some(placement(640, state))))
-                .collect()
+                .collect::<Vec<_>>()
         };
         let screens = vec![screen(1)];
-        snapshot.observe(screens.clone(), entries(WindowState::Normal));
+        snapshot.sample(screens.clone(), entries(WindowState::Normal));
+        let mut minimized = entries(WindowState::Minimized);
+        minimized.reverse();
         assert_eq!(
-            snapshot.observe(screens.clone(), entries(WindowState::Minimized)),
+            snapshot.sample(screens.clone(), minimized.clone()),
             DesktopChange::WindowListChanged
         );
-        assert_eq!(
-            snapshot.observe(screens, entries(WindowState::Minimized)),
-            DesktopChange::None
-        );
+        assert_eq!(snapshot.sample(screens, minimized), DesktopChange::None);
     }
 
     #[test]

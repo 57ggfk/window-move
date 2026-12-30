@@ -585,9 +585,7 @@ fn render_layout_canvas(app: &App, size: Size, scale: f32, name: &str) -> Vec<u8
     let theme = app.palette().iced_theme();
     let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.));
     let mut ui = UserInterface::build(
-        iced::widget::canvas(app.layout_canvas())
-            .width(iced::Length::Fill)
-            .height(iced::Length::Fill),
+        iced::Element::new(app.layout_canvas()),
         size,
         Cache::default(),
         &mut renderer,

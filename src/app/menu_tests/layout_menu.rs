@@ -21,6 +21,7 @@ fn layout() -> App {
         right: 590,
         bottom: 480,
     };
+    app.z_order = vec![app.windows[1].target(), app.windows[0].target()];
     app
 }
 
@@ -30,7 +31,7 @@ fn pointer(app: &App, index: usize, x: f32, y: f32) -> Point {
     Point::new(card.left as f32 + x, card.top as f32 + y)
 }
 
-fn send_messages(
+pub(super) fn send_messages(
     app: &mut App,
     cache: &mut Cache,
     point: Point,
@@ -87,6 +88,7 @@ fn key_event(named: iced::keyboard::key::Named) -> iced::Event {
 
 mod scrollbar;
 mod strip;
+mod z_order;
 
 #[test]
 fn shortcut_fast_layout_click_does_not_leave_navigation_blocked_by_a_drag() {
@@ -196,6 +198,44 @@ fn right_click_opens_front_card_and_blank_closes_it() {
 }
 
 #[test]
+fn another_screen_cannot_promote_a_selection_or_retire_an_unaffected_menu() {
+    let mut app = layout();
+    app.screens[1].rect = Rect {
+        left: 960,
+        top: 0,
+        right: 1920,
+        bottom: 640,
+    };
+    let mut other = app.windows[0].clone();
+    other.screen = 1;
+    other.hwnd = 33;
+    other.title = "Another screen".into();
+    other.rect.left += 960;
+    other.rect.right += 960;
+    app.windows.push(other);
+    let [a, b, c] = std::array::from_fn(|i| app.windows[i].target());
+    app.set_z_order(vec![b, a, c]);
+    let point = pointer(&app, 1, 5., 5.);
+    let hit = |app: &App| {
+        app.layout_canvas()
+            .hit(point.x, point.y, iced::Rectangle::with_size(SIZE))
+    };
+    app.select_window(a.hwnd, false);
+    assert_eq!(hit(&app), Some(b.hwnd));
+    app.select_window(c.hwnd, false);
+    let _ = app.update(Message::Query("Fixture 11".into()));
+    assert_eq!(hit(&app), Some(b.hwnd));
+    let mut cache = Cache::default();
+    send(&mut app, &mut cache, point, &[press(Button::Right)]);
+    assert!(app.menu.state.is_open_on(&b));
+    app.set_z_order(vec![c, b, a]);
+    assert!(app.menu.state.is_open_on(&b));
+    app.set_z_order(vec![c, a, b]);
+    assert_eq!(hit(&app), Some(a.hwnd));
+    assert!(!app.menu.state.is_open());
+}
+
+#[test]
 fn layout_scroll_invalidates_queued_menu_action_before_reopen() {
     let mut app = layout();
     app.direction = LayoutDirection::Portrait;
@@ -273,6 +313,7 @@ fn layout_menu_retires_after_target_bounds_change() {
 #[ignore = "requires a private Windows desktop with disposable fixtures"]
 fn desktop_layout_menu_click_and_stale_target() {
     let (mut app, [first, second]) = desktop_list();
+    app.sync_z_order();
     app.view = App::new(&["layout".into()]).view;
     app.direction = LayoutDirection::Portrait;
     app.layout_viewport = SIZE;

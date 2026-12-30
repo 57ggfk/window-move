@@ -480,7 +480,6 @@ fn press_on_overhanging_frame_keeps_the_drag_origin() {
 #[test]
 fn maximized_canvas_clips_hits_but_keeps_raw_drag_coordinates() {
     use iced::mouse::{Button, Cursor, Event};
-    use iced::widget::canvas::Program;
 
     let mut app = layout();
     app.layout_scroll = 0;
@@ -520,7 +519,7 @@ fn maximized_canvas_clips_hits_but_keeps_raw_drag_coordinates() {
     for (x, y) in [(20.5, 80.0), (519.5, 80.0), (270.0, 20.5), (270.0, 169.5)] {
         assert_eq!(canvas.hit(x, y, bounds), Some(0), "inside ({x}, {y})");
     }
-    let outside = canvas.update(
+    let outside = canvas.handle_event(
         &mut LayoutCanvasState::default(),
         &iced::Event::Mouse(Event::ButtonPressed(Button::Left)),
         bounds,
@@ -529,7 +528,7 @@ fn maximized_canvas_clips_hits_but_keeps_raw_drag_coordinates() {
     assert!(outside.is_none());
 
     let press = canvas
-        .update(
+        .handle_event(
             &mut LayoutCanvasState::default(),
             &iced::Event::Mouse(Event::ButtonPressed(Button::Left)),
             bounds,
@@ -566,7 +565,6 @@ fn maximized_canvas_clips_hits_but_keeps_raw_drag_coordinates() {
 #[test]
 fn maximized_empty_intersection_is_not_hit_with_the_mouse() {
     use iced::mouse::{Button, Cursor, Event};
-    use iced::widget::canvas::Program;
 
     let mut app = layout();
     app.layout_scroll = 0;
@@ -584,7 +582,7 @@ fn maximized_empty_intersection_is_not_hit_with_the_mouse() {
     let bounds = Rectangle::new(Point::ORIGIN, app.layout_viewport);
     assert_eq!(canvas.hit(200.0, 100.0, bounds), None);
     assert!(canvas
-        .update(
+        .handle_event(
             &mut LayoutCanvasState::default(),
             &iced::Event::Mouse(Event::ButtonPressed(Button::Left)),
             bounds,
@@ -596,7 +594,6 @@ fn maximized_empty_intersection_is_not_hit_with_the_mouse() {
 #[test]
 fn overlap_follows_front_card_for_both_buttons_and_drag_start() {
     use iced::mouse::{Button, Cursor, Event};
-    use iced::widget::canvas::Program;
 
     let mut app = layout();
     app.windows.push(WindowInfo {
@@ -610,13 +607,14 @@ fn overlap_follows_front_card_for_both_buttons_and_drag_start() {
         },
         ..app.windows[0].clone()
     });
+    app.z_order = vec![app.windows[1].target(), app.windows[0].target()];
     for (selected, query, scroll, expected) in [
         (None, "", 0, 1),
-        (Some(0), "", 0, 0),
-        (None, "small", 0, 0),
+        (Some(0), "", 0, 1),
+        (None, "small", 0, 1),
         (None, "", 80, 1),
         (Some(1), "small", 80, 1),
-        (Some(0), "large", 80, 0),
+        (Some(0), "large", 80, 1),
         (None, "large", 80, 1),
     ] {
         app.selected = selected;
@@ -637,7 +635,7 @@ fn overlap_follows_front_card_for_both_buttons_and_drag_start() {
         for button in [Button::Right, Button::Left] {
             let event = iced::Event::Mouse(Event::ButtonPressed(button));
             let action = canvas
-                .update(&mut LayoutCanvasState::default(), &event, bounds, cursor)
+                .handle_event(&mut LayoutCanvasState::default(), &event, bounds, cursor)
                 .unwrap();
             let message = action.into_inner().0.unwrap();
             match message {

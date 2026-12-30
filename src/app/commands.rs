@@ -64,7 +64,10 @@ impl App {
             return self.apply_template(target, template);
         }
         match self.move_selected(target, command) {
-            Ok(position) => self.sync_window(target.hwnd, Some(position)),
+            Ok(position) => {
+                self.sync_z_order();
+                self.sync_window(target.hwnd, Some(position))
+            }
             Err(error) => {
                 self.status = self.failure("move_failed", &error);
                 Task::none()
@@ -180,6 +183,7 @@ impl App {
                 for (hwnd, placement) in placements {
                     task = Task::batch([task, self.sync_window(hwnd, Some(placement))]);
                 }
+                self.sync_z_order();
                 task
             }
             Err(error) => {
@@ -202,6 +206,7 @@ impl App {
                         .filter(|_| win32::is_current(*win_target));
                     task = Task::batch([task, self.sync_window(win_target.hwnd, placement)]);
                 }
+                self.sync_z_order();
                 task
             }
             Err(error) => {
@@ -222,6 +227,7 @@ impl App {
         let current =
             win32::window_placement(target.hwnd).filter(|_| valid && win32::is_current(target));
         let (task, label) = if let Some(placement) = current {
+            self.sync_z_order();
             let activated = success
                 && placement.state != WindowState::Minimized
                 && win32::is_foreground(target.hwnd);
@@ -246,24 +252,15 @@ impl App {
     fn perform_action(&mut self, hwnd: usize, action: WindowAction) -> Task<Message> {
         let result = win32::apply_window_action(hwnd, action);
         let placement = win32::window_placement(hwnd);
-        // Activation can restore an iconic target even when the OS denies focus.
-        let minimized_changed = self.selected_window().is_some_and(|win| {
-            (win.state == WindowState::Minimized)
-                != placement.is_some_and(|p| p.state == WindowState::Minimized)
-        });
-        let recapture = result.is_ok()
-            && matches!(action, WindowAction::ToggleTopmost | WindowAction::Activate);
         self.status = match result {
             Ok(()) => self.tr("action_success").into(),
             Err(error) => self.failure("action_failed", &error),
         };
-        if minimized_changed || (recapture && action == WindowAction::ToggleTopmost) {
+        // Even a denied activation may restore an iconic window.
+        if action != WindowAction::Close {
+            self.sync_z_order();
             return self.sync_window(hwnd, placement);
         }
-        if recapture {
-            self.request_previews(Some(hwnd))
-        } else {
-            Task::none()
-        }
+        Task::none()
     }
 }

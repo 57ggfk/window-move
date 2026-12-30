@@ -100,6 +100,8 @@ extern "system" {
         callback: Option<unsafe extern "system" fn(HWND, isize) -> i32>,
         data: isize,
     ) -> i32;
+    pub(super) fn GetTopWindow(parent: HWND) -> HWND;
+    pub(super) fn GetWindow(hwnd: HWND, command: u32) -> HWND;
     pub(super) fn IsWindowVisible(hwnd: HWND) -> i32;
     pub(super) fn GetWindowTextLengthW(hwnd: HWND) -> i32;
     pub(super) fn GetWindowTextW(hwnd: HWND, text: *mut u16, max: i32) -> i32;
