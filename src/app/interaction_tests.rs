@@ -477,6 +477,122 @@ fn press_on_overhanging_frame_keeps_the_drag_origin() {
 }
 
 #[test]
+fn maximized_canvas_clips_hits_but_keeps_raw_drag_coordinates() {
+    use iced::mouse::{Button, Cursor, Event};
+    use iced::widget::canvas::Program;
+
+    let mut app = layout();
+    app.layout_scroll = 0;
+    app.screens[0].rect = Rect {
+        left: -1000,
+        top: -400,
+        right: 0,
+        bottom: -100,
+    };
+    let raw = Rect {
+        left: -1008,
+        top: -408,
+        right: 8,
+        bottom: -92,
+    };
+    app.windows[0].state = WindowState::Maximized;
+    app.windows[0].rect = raw;
+    let (geometry, _) = app.layout_geo();
+    assert_eq!(
+        geometry.screen_rects[0],
+        Rect {
+            left: 20,
+            top: 20,
+            right: 520,
+            bottom: 170
+        }
+    );
+    assert_eq!(
+        layout_card_rect(&app.windows[0], &geometry),
+        geometry.screen_rects[0]
+    );
+    let canvas = app.layout_canvas();
+    let bounds = Rectangle::new(Point::ORIGIN, app.layout_viewport);
+    for (x, y) in [(19.5, 80.0), (520.0, 80.0), (270.0, 19.5), (270.0, 170.0)] {
+        assert_eq!(canvas.hit(x, y, bounds), None, "outside ({x}, {y})");
+    }
+    for (x, y) in [(20.5, 80.0), (519.5, 80.0), (270.0, 20.5), (270.0, 169.5)] {
+        assert_eq!(canvas.hit(x, y, bounds), Some(0), "inside ({x}, {y})");
+    }
+    let outside = canvas.update(
+        &mut LayoutCanvasState::default(),
+        &iced::Event::Mouse(Event::ButtonPressed(Button::Left)),
+        bounds,
+        Cursor::Available(Point::new(19.5, 80.0)),
+    );
+    assert!(outside.is_none());
+
+    let press = canvas
+        .update(
+            &mut LayoutCanvasState::default(),
+            &iced::Event::Mouse(Event::ButtonPressed(Button::Left)),
+            bounds,
+            Cursor::Available(Point::new(21.0, 80.0)),
+        )
+        .unwrap()
+        .into_inner()
+        .0
+        .unwrap();
+    assert!(matches!(press, Message::DragStart(0, x, y, ..) if x == 21.0 && y == 80.0));
+    let _ = app.update(press);
+    assert_eq!(app.drag.as_ref().unwrap().grab, (10, 128));
+    assert_eq!(app.windows[0].rect, raw);
+
+    let mut projected = None;
+    let _ = app.drag_move(25.0, 80.0, app.layout_viewport, |_, position| {
+        let (left, top) = position(raw);
+        projected = Some((left, top));
+        Ok(WindowPlacement {
+            rect: Rect {
+                left,
+                top,
+                right: left + raw.width(),
+                bottom: top + raw.height(),
+            },
+            monitor: 1,
+            state: WindowState::Normal,
+            topmost: false,
+        })
+    });
+    assert_eq!(projected, Some((-1000, -408)));
+}
+
+#[test]
+fn maximized_empty_intersection_is_not_hit_with_the_mouse() {
+    use iced::mouse::{Button, Cursor, Event};
+    use iced::widget::canvas::Program;
+
+    let mut app = layout();
+    app.layout_scroll = 0;
+    app.windows[0].state = WindowState::Maximized;
+    app.windows[0].rect = Rect {
+        left: 3000,
+        top: 3000,
+        right: 3400,
+        bottom: 3300,
+    };
+    let (geometry, _) = app.layout_geo();
+    let card = layout_card_rect(&app.windows[0], &geometry);
+    assert!(card.width() <= 0 || card.height() <= 0);
+    let canvas = app.layout_canvas();
+    let bounds = Rectangle::new(Point::ORIGIN, app.layout_viewport);
+    assert_eq!(canvas.hit(200.0, 100.0, bounds), None);
+    assert!(canvas
+        .update(
+            &mut LayoutCanvasState::default(),
+            &iced::Event::Mouse(Event::ButtonPressed(Button::Left)),
+            bounds,
+            Cursor::Available(Point::new(200.0, 100.0)),
+        )
+        .is_none());
+}
+
+#[test]
 fn overlap_follows_front_card_for_both_buttons_and_drag_start() {
     use iced::mouse::{Button, Cursor, Event};
     use iced::widget::canvas::Program;
@@ -626,8 +742,24 @@ fn desktop_drag_fixture() {
         assert_eq!(moved.state, WindowState::Normal);
         assert_eq!(app.windows[0].rect, moved.rect);
         let moved_card = layout_card_rect(&app.windows[0], &app.layout_geo().0);
-        assert!((moved_card.left - card.left - 4).abs() <= 1);
-        assert!((moved_card.top - card.top).abs() <= 1);
+        let (geo, _) = app.layout_geo();
+        let index = app.windows[0].screen;
+        let screen = geo.screen_rects[index];
+        let origin = geo.screen_real_rects[index];
+        let scale = geo.scales[index];
+        assert_eq!(
+            moved_card,
+            Rect {
+                left: screen.left + ((moved.rect.left - origin.left) as f32 * scale) as i32,
+                top: screen.top + ((moved.rect.top - origin.top) as f32 * scale) as i32,
+                right: screen.left + ((moved.rect.right - origin.left) as f32 * scale) as i32,
+                bottom: screen.top + ((moved.rect.bottom - origin.top) as f32 * scale) as i32,
+            }
+        );
+        if state == WindowState::Normal {
+            assert!((moved_card.left - card.left - 4).abs() <= 1);
+            assert!((moved_card.top - card.top).abs() <= 1);
+        }
         // Simulate an external position change followed by a denied second move.
         let actual = move_window(hwnd, 64, 64).unwrap();
         let _ = app.drag_move(x + 34.0, y + 34.0, app.layout_viewport, |_, _| {
