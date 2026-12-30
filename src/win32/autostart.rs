@@ -24,12 +24,14 @@ pub(super) fn command_for(exe_path: &str) -> String {
 }
 
 pub fn set_enabled(enabled: bool) -> io::Result<()> {
+    set_enabled_at(hkey_current_user(), enabled)
+}
+
+fn set_enabled_at(root: *mut c_void, enabled: bool) -> io::Result<()> {
     let sub_key = utf16(RUN_KEY_WIDE);
     let value_name = utf16(VALUE_NAME);
     if !enabled {
-        let status = unsafe {
-            RegDeleteKeyValueW(hkey_current_user(), sub_key.as_ptr(), value_name.as_ptr())
-        };
+        let status = unsafe { RegDeleteKeyValueW(root, sub_key.as_ptr(), value_name.as_ptr()) };
         if status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND {
             return Ok(());
         }
@@ -40,7 +42,7 @@ pub fn set_enabled(enabled: bool) -> io::Result<()> {
     let data = utf16(&command);
     let status = unsafe {
         RegSetKeyValueW(
-            hkey_current_user(),
+            root,
             sub_key.as_ptr(),
             value_name.as_ptr(),
             REG_SZ,
@@ -56,31 +58,28 @@ pub fn set_enabled(enabled: bool) -> io::Result<()> {
 }
 
 pub fn is_enabled() -> bool {
+    is_enabled_at(hkey_current_user())
+}
+
+fn is_enabled_at(root: *mut c_void) -> bool {
     let sub_key = utf16(RUN_KEY_WIDE);
     let value_name = utf16(VALUE_NAME);
     let mut key = std::ptr::null_mut();
-    if unsafe {
-        RegOpenKeyExW(
-            hkey_current_user(),
-            sub_key.as_ptr(),
-            0,
-            KEY_QUERY_VALUE,
-            &mut key,
-        )
-    } != ERROR_SUCCESS
+    if unsafe { RegOpenKeyExW(root, sub_key.as_ptr(), 0, KEY_QUERY_VALUE, &mut key) }
+        != ERROR_SUCCESS
     {
         return false;
     }
     let mut kind = 0u32;
-    let mut buffer = [0u8; 512];
-    let mut size = buffer.len() as u32;
+    // Only the value type is needed. A fixed data buffer can return ERROR_MORE_DATA.
+    let mut size = 0;
     let found = unsafe {
         RegQueryValueExW(
             key,
             value_name.as_ptr(),
             std::ptr::null_mut(),
             &mut kind,
-            buffer.as_mut_ptr(),
+            std::ptr::null_mut(),
             &mut size,
         )
     };
@@ -105,13 +104,68 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "writes and removes the real HKCU Run value"]
     fn autostart_round_trips_the_registry() {
-        assert!(set_enabled(true).is_ok());
-        assert!(is_enabled());
-        assert!(set_enabled(false).is_ok());
-        assert!(!is_enabled());
-        assert!(set_enabled(false).is_ok());
-        assert!(!is_enabled());
+        #[link(name = "advapi32")]
+        extern "system" {
+            fn RegLoadAppKeyW(
+                path: *const u16,
+                key: *mut *mut c_void,
+                access: u32,
+                flags: u32,
+                reserved: u32,
+            ) -> i32;
+        }
+        const KEY_ALL_ACCESS: u32 = 0xF003F;
+        const REG_PROCESS_APPKEY: u32 = 1;
+        let id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path =
+            std::env::temp_dir().join(format!("window-move-run-{}-{id}.hiv", std::process::id()));
+        let name = utf16(&path.to_string_lossy());
+        let mut root = std::ptr::null_mut();
+        assert_eq!(
+            unsafe {
+                RegLoadAppKeyW(
+                    name.as_ptr(),
+                    &mut root,
+                    KEY_ALL_ACCESS,
+                    REG_PROCESS_APPKEY,
+                    0,
+                )
+            },
+            ERROR_SUCCESS
+        );
+        assert!(!is_enabled_at(root));
+        set_enabled_at(root, true).unwrap();
+        assert!(is_enabled_at(root));
+        let command = utf16(&command_for(&format!(
+            r"C:\{}window-move.exe",
+            r"软件目录\".repeat(48)
+        )));
+        assert_eq!(
+            unsafe {
+                RegSetKeyValueW(
+                    root,
+                    utf16(RUN_KEY_WIDE).as_ptr(),
+                    utf16(VALUE_NAME).as_ptr(),
+                    REG_SZ,
+                    command.as_ptr().cast(),
+                    std::mem::size_of_val(command.as_slice()) as u32,
+                )
+            },
+            ERROR_SUCCESS
+        );
+        assert!(
+            is_enabled_at(root),
+            "a long quoted Run value must still be detected"
+        );
+        set_enabled_at(root, false).unwrap();
+        assert!(!is_enabled_at(root));
+        set_enabled_at(root, false).unwrap();
+        assert!(!is_enabled_at(root));
+        unsafe { RegCloseKey(root) };
+        let _ = std::fs::remove_file(path);
     }
 }

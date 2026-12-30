@@ -92,11 +92,13 @@ fn hiding_manager_stops_observation_and_discards_pending_and_late_captures() {
 
     let mut app = list_app();
     app.manager_hwnd = 123;
+    app.shift_pressed = true;
     let pending = app.capture_previews();
     let generation = app.previews.generation;
     let subscriptions = app.subscription().units();
     assert_eq!(pending.units(), 1);
     app.suspend_manager();
+    assert!(!app.shift_pressed);
     assert_eq!(app.subscription().units(), subscriptions - 1);
     assert!(app.previews.requests.is_empty());
     let pending = iced_runtime::task::into_stream(pending).unwrap();
@@ -191,7 +193,7 @@ fn list_view_hits_visible_drop_zones_in_both_directions() {
     let size = Size::new(1080., 760.);
     let mut app = list_app();
     app.list_scroll_y = 120.;
-    app.layout_viewport = size;
+    app.list_bounds = Rectangle::with_size(size);
     assert!(app.window_groups().iter().all(|(index, _)| *index == 0));
     let _ = app.update(Message::ListDragStart(7, 100., 40.));
     let _ = app.update(Message::ListDragMove(7., 40.));

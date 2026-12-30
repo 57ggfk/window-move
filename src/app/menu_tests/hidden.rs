@@ -101,7 +101,13 @@ fn desktop_hidden_windows_survive_identity_checks_exit_and_partial_failure() {
     app.hidden.mark_active();
     let loaded = HiddenStore::load();
     assert!(loaded.crashed_with_hidden_windows());
-    app.hidden = loaded;
+    app = crate::app::App::startup(&[]);
+    assert!(app.hidden_panel);
+    assert_eq!(
+        app.status,
+        app.tr("hidden_crash_notice").replace("{count}", "1")
+    );
+    assert!(!visible(first));
     let _ = app.update(crate::app::Message::HiddenRestoreAll);
     assert!(visible(first));
     assert!(app.hidden.is_empty());

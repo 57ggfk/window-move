@@ -115,6 +115,7 @@ enum Message {
     Tool(iced_cube::toolbar::Event<view::Tool>),
     ListPress(usize),
     ListRangeSelect(usize, bool, bool),
+    ListBounds(iced::Rectangle),
     ListDragStart(usize, f32, f32),
     ListDragMove(f32, f32),
     ListDragEnd,
@@ -148,7 +149,7 @@ enum Message {
     SettingsSection(Option<view::Section>),
     ShowOffscreenPanel(bool),
     ShowHiddenPanel(bool),
-    HiddenPress(usize, bool),
+    HiddenPress(usize),
     HiddenDoubleClick(usize),
     HiddenRestore(usize, bool),
     HiddenRestoreSelected,
@@ -213,6 +214,7 @@ struct App {
     shift_pressed: bool,
     drag: Option<Drag>,
     list_drag_panel: Option<list_drag::Panel>,
+    list_bounds: iced::Rectangle,
     last_click: Option<drag::CardClick>,
     last_move: Option<UndoBatch>,
     thumb: ThumbnailMode,
@@ -230,8 +232,7 @@ struct App {
     manager_hwnd: usize,
     manager_state: lifecycle::ManagerState,
     hotkeys: crate::win32::Bindings,
-    hotkey_errors: [Option<(String, std::io::Error)>; 2],
-    hide_hotkey_error: Option<(String, std::io::Error)>,
+    hotkey_errors: [Option<(String, std::io::Error)>; 3],
     hotkey_setting: String,
     foreground_hotkey_setting: String,
     hide_foreground_hotkey_setting: String,
@@ -303,18 +304,23 @@ impl App {
             ..Self::default()
         };
         app.apply_choices(settings.language, settings.theme);
-        let crashed = app.hidden.begin_session();
-        if crashed {
-            app.hidden_panel = true;
-            app.status = app
-                .tr("hidden_crash_notice")
-                .replace("{count}", &app.hidden.len().to_string());
-        }
+        app.hidden_panel = app.hidden.begin_session();
         app.sync_hidden_tray();
         if args.iter().any(|arg| arg == "layout") {
             app.view
                 .group
                 .update(toggle_group::Event::Toggle(ViewMode::Layout));
+        }
+        app
+    }
+
+    fn startup(args: &[String]) -> Self {
+        let mut app = Self::new(args);
+        app.refresh();
+        if app.hidden_panel && app.status.is_empty() {
+            app.status = app
+                .tr("hidden_crash_notice")
+                .replace("{count}", &app.hidden.len().to_string());
         }
         app
     }
@@ -414,8 +420,7 @@ pub(crate) fn run(
     let hotkey_window = toggle.hwnd();
     iced::application(
         move || {
-            let mut app = App::new(&args);
-            app.refresh();
+            let mut app = App::startup(&args);
             app.register_hotkeys(hotkey_window);
             crate::win32::a11y::publish(app.accessibility_tree());
             let task = iced::Task::batch([

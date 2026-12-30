@@ -54,19 +54,12 @@ fn rect(left: i32, top: i32, width: i32, height: i32) -> Rect {
 }
 
 fn panel_shot(app: &mut App, size: Size, scale: f32, name: &str, hover: usize) {
-    app.layout_viewport = size;
-    let _ = app.update(Message::ListDragStart(100, 120., 120.));
-    let _ = app.update(Message::ListDragMove(126., 124.));
-    let panel = app.list_drag_panel.clone().expect("screen picker panel");
-    let point = panel.cards[hover].rect.center();
-    let _ = app.update(Message::ListDragMove(point.x, point.y));
-    assert_eq!(app.drag.as_ref().unwrap().list_hover, Some(hover));
     let pixels = Size::new((size.width * scale) as u32, (size.height * scale) as u32);
     let before_name = format!("{name}-before");
     let after_name = format!("{name}-after");
     if std::env::var_os("WM_UI_SHOTS").is_some() {
         draw(
-            &sample(),
+            app,
             size,
             scale,
             &format!(
@@ -76,6 +69,44 @@ fn panel_shot(app: &mut App, size: Size, scale: f32, name: &str, hover: usize) {
             ),
         );
     }
+    let _ = app.update(Message::ListDragStart(100, 120., 120.));
+    let _ = app.update(Message::ListDragMove(126., 124.));
+    let panel = app.list_drag_panel.clone().expect("screen picker panel");
+    for (i, card) in panel.cards.iter().enumerate() {
+        for (outer, inner) in [(panel.area, card.rect), (card.rect, card.display)] {
+            assert!(outer.contains(inner.position()));
+            assert!(inner.x + inner.width <= outer.x + outer.width);
+            assert!(inner.y + inner.height <= outer.y + outer.height);
+        }
+        assert!(panel.cards[..i]
+            .iter()
+            .all(|other| other.rect.intersection(&card.rect).is_none()));
+        let point = card.rect.center();
+        let _ = app.update(Message::ListDragMove(point.x, point.y));
+        assert_eq!(app.drag.as_ref().unwrap().list_hover, Some(card.screen));
+        let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.));
+        let mut ui = UserInterface::build(app.view(), size, Cache::default(), &mut renderer);
+        let mut messages = Vec::new();
+        let _ = ui.update(
+            &[iced::Event::Mouse(mouse::Event::ButtonReleased(
+                Button::Left,
+            ))],
+            mouse::Cursor::Available(point),
+            &mut renderer,
+            &mut clipboard::Null,
+            &mut messages,
+        );
+        let expected = app.screens[card.screen].target();
+        assert!(
+            messages.iter().any(
+                |message| matches!(message, Message::ListDropTarget(target) if *target == expected)
+            ),
+            "{name} {card:?} {messages:?}"
+        );
+    }
+    let point = panel.cards[hover].rect.center();
+    let _ = app.update(Message::ListDragMove(point.x, point.y));
+    assert_eq!(app.drag.as_ref().unwrap().list_hover, Some(hover));
     draw(
         app,
         size,
@@ -193,14 +224,26 @@ fn list_drag_panel_screenshot_matrix() {
     for (name, size, scale, language, dark, screens, hover) in cases {
         let mut app = fixtures(screens);
         app.language = language;
+        app.view = ViewSelector::new(language, app.view.mode(), app.view.theme());
         app.system_dark = dark;
-        app.layout_viewport = size;
-        assert_eq!(app.list_drag_panel.is_none(), true);
+        let mut bounds = crate::app::input::ListBounds::default();
+        let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.));
+        UserInterface::build(app.view(), size, Cache::default(), &mut renderer)
+            .operate(&renderer, &mut bounds);
+        app.list_bounds = bounds.0;
+        assert!(app.list_drag_panel.is_none());
         assert_eq!(
-            list_drag::layout(app.list_area(), &app.screens).cards.len(),
+            list_drag::layout(app.list_bounds, &app.screens).cards.len(),
             hover + 1
         );
         panel_shot(&mut app, size, scale, name, hover);
+        if app.screens.len() == 8 {
+            let small = Size::new(480., 320.);
+            UserInterface::build(app.view(), small, Cache::default(), &mut renderer)
+                .operate(&renderer, &mut bounds);
+            app.list_bounds = bounds.0;
+            panel_shot(&mut app, small, scale, "small-8screen-en-dark", hover);
+        }
     }
 }
 

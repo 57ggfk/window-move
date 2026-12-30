@@ -146,9 +146,12 @@ impl App {
             })
             .collect();
         self.arrange_preview = None;
-        match crate::win32::execute_batch(&moves, &self.screens) {
+        match crate::win32::execute_batch(&moves, &self.screens, &self.windows, &self.ignore_rules)
+        {
             Ok(execution) => {
-                self.last_move = Some(execution.undo);
+                if !execution.undo.entries.is_empty() {
+                    self.last_move = Some(execution.undo);
+                }
                 if let Some(failure) = execution.failure {
                     let failed_index = fresh
                         .participants

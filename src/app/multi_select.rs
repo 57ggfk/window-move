@@ -344,9 +344,12 @@ impl App {
             })
             .collect();
         self.multi_select.preview = None;
-        match crate::win32::execute_batch(&moves, &self.screens) {
+        match crate::win32::execute_batch(&moves, &self.screens, &self.windows, &self.ignore_rules)
+        {
             Ok(execution) => {
-                self.last_move = Some(execution.undo);
+                if !execution.undo.entries.is_empty() {
+                    self.last_move = Some(execution.undo);
+                }
                 let failed_index = execution.failure.as_ref().and_then(|failure| {
                     preview
                         .windows

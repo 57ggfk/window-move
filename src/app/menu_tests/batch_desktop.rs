@@ -140,6 +140,7 @@ fn desktop_shift_range_and_dragging_a_selected_row_keep_the_batch() {
     let _ = app.update(Message::ListRangeSelect(rows[2], true, false));
     assert_eq!(app.selected_handles(), expected);
 
+    app.list_bounds = iced::Rectangle::with_size(Size::new(840., 650.));
     let _ = app.update(Message::ListDragStart(rows[1], 100., 100.));
     assert_eq!(app.selected_handles(), expected);
     let _ = app.update(Message::ListDragMove(140., 100.));

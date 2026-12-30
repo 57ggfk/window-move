@@ -7,15 +7,6 @@ use iced::widget::{column, container, image, mouse_area, row, scrollable, text, 
 use iced::{Alignment, Element, Length};
 
 impl App {
-    pub(super) fn list_area(&self) -> iced::Rectangle {
-        let content_width = (self.layout_viewport.width - 236.0).max(0.0);
-        let content_height = (self.layout_viewport.height - 64.0).max(0.0);
-        iced::Rectangle::new(
-            iced::Point::ORIGIN,
-            iced::Size::new(content_width, content_height),
-        )
-    }
-
     pub(super) fn list_view(&self) -> Element<'_, Message> {
         let list = scrollable(
             self.base_grouped_list()
@@ -45,16 +36,13 @@ impl App {
                 self.selected == Some(win.hwnd) || self.multi_select().is_selected(win.hwnd)
             })
             .collect();
-        let window_rects: Vec<crate::model::Rect> = sources.iter().map(|win| win.rect).collect();
         stack
             .push(super::list_drag::view(
                 panel,
                 &self.screens,
-                sources.as_slice(),
+                sources,
                 hover,
-                self.multi_select().count().max(1),
                 self.language,
-                &window_rects,
             ))
             .into()
     }

@@ -186,7 +186,7 @@ impl WindowMenu {
 }
 
 impl App {
-    fn menu_entries(&self, batch_hide: bool) -> Vec<dropdown_menu::Entry<MenuItem>> {
+    fn menu_entries(&self, batch: bool) -> Vec<dropdown_menu::Entry<MenuItem>> {
         use dropdown_menu::{item, separator, submenu};
         let cursor = crate::win32::cursor_position()
             .ok()
@@ -212,15 +212,17 @@ impl App {
                 screen_entries,
             ));
         }
-        for (label, command) in ACTIONS {
-            let close = command == Command::Action(WindowAction::Close);
-            if close {
-                entries.push(separator());
+        if !batch {
+            for (label, command) in ACTIONS {
+                let close = command == Command::Action(WindowAction::Close);
+                if close {
+                    entries.push(separator());
+                }
+                entries.push(item(MenuItem::Command(command), self.tr(label)).destructive(close));
             }
-            entries.push(item(MenuItem::Command(command), self.tr(label)).destructive(close));
         }
         entries.push(separator());
-        if batch_hide {
+        if batch {
             entries.push(
                 item(
                     MenuItem::HideSelected,
@@ -274,15 +276,15 @@ impl App {
                     self.status = self.tr("target_stale").into();
                     return Task::none();
                 };
-                let batch_hide = self.is_batch_selection()
+                let batch = self.is_batch_selection()
                     && self.multi_select.selected.is_selected(target.hwnd);
-                if !batch_hide {
+                if !batch {
                     self.select_window(target.hwnd, false);
                 }
                 self.menu.opened_at = index;
                 self.status.clear();
                 self.menu.generation += 1;
-                self.menu.state = context_menu::State::new(self.menu_entries(batch_hide));
+                self.menu.state = context_menu::State::new(self.menu_entries(batch));
                 self.menu.state.update(event);
             }
             Event::Menu(_) => {
@@ -316,6 +318,18 @@ impl App {
                     return self.ignore_target(target, true);
                 }
                 if let Some(dropdown_menu::Output::Activated(MenuItem::Command(command))) = output {
+                    if let Command::MoveToScreen(screen) = command {
+                        if self.is_batch_selection() {
+                            self.cancel_arrange();
+                            if let Some(index) = screen.index_in(&self.screens) {
+                                self.preview_batch_move(index);
+                            } else {
+                                self.menu.cancel();
+                                self.status = self.tr("batch_screen_invalid").into();
+                            }
+                            return Task::none();
+                        }
+                    }
                     return self.run_command(target, command);
                 }
                 if !self.menu.state.is_open() {

@@ -311,6 +311,51 @@ fn toolbar_point(app: &App, item: usize, fraction: f32) -> Point {
 }
 
 #[test]
+#[ignore = "requires a private Windows desktop with disposable fixtures"]
+fn desktop_hidden_card_double_click_restores_the_same_window() {
+    let _settings = crate::app::menu_tests::IsolatedSettings::new();
+    let (mut app, [hwnd]) = desktop_list();
+    let target = app
+        .windows
+        .iter()
+        .find(|win| win.hwnd == hwnd)
+        .unwrap()
+        .target();
+    let before = win32::window_placement(hwnd).unwrap();
+    app.hide_targets(&[target]).unwrap();
+    let _ = app.update(Message::ShowHiddenPanel(true));
+    let mut cache = Cache::default();
+    let first = click(&mut app, &mut cache, 780., 226.);
+    assert_eq!(app.hidden_selected_targets(), [hwnd], "{first:?}");
+    let second = click(&mut app, &mut cache, 780., 226.);
+    assert!(app.hidden.is_empty(), "{second:?}");
+    assert_eq!(win32::window_placement(hwnd), Some(before));
+    destroy_fixture(hwnd);
+}
+
+#[test]
+fn hidden_panel_consumes_clicks_and_escape_before_the_windows_below() {
+    let mut app = scenario();
+    app.query = "Fixture".into();
+    app.hidden_panel = true;
+    let mut cache = Cache::default();
+    let point = Point::new(780., 220.);
+    let pressed = send(
+        &mut app,
+        &mut cache,
+        point,
+        &[iced::Event::Mouse(ButtonPressed(Button::Right))],
+    );
+    assert!(!app.menu.state.is_open(), "{pressed:?}");
+    assert_eq!(app.selected, Some(11));
+    let _ = app.handle_shortcut(shortcuts::Shortcut::Next, true);
+    assert_eq!(app.selected, Some(11));
+    let _ = app.handle_shortcut(shortcuts::Shortcut::Escape, true);
+    assert!(!app.hidden_panel);
+    assert_eq!(app.query, "Fixture");
+}
+
+#[test]
 fn toolbar_actions_do_not_jump_when_switching_panels() {
     let mut app = scenario();
     let mut cache = Cache::default();
@@ -322,6 +367,36 @@ fn toolbar_actions_do_not_jump_when_switching_panels() {
     assert!(app.settings.is_none());
     click(&mut app, &mut cache, offscreen.x, offscreen.y);
     assert!(app.offscreen_panel);
+}
+
+#[test]
+fn right_click_cancels_an_active_picker_without_opening_the_row_menu() {
+    let mut app = scenario();
+    let mut cache = Cache::default();
+    let point = Point::new(162., 108.);
+    let position = Point::new(200., 110.);
+    send(
+        &mut app,
+        &mut cache,
+        point,
+        &[iced::Event::Mouse(ButtonPressed(Button::Left))],
+    );
+    send(
+        &mut app,
+        &mut cache,
+        position,
+        &[iced::Event::Mouse(mouse::Event::CursorMoved { position })],
+    );
+    assert!(app.list_drag_panel.is_some());
+    send(
+        &mut app,
+        &mut cache,
+        position,
+        &[iced::Event::Mouse(ButtonPressed(Button::Right))],
+    );
+    assert!(app.drag.is_none());
+    assert!(app.list_drag_panel.is_none());
+    assert!(!app.menu.state.is_open());
 }
 
 #[test]
@@ -356,6 +431,9 @@ fn list_press_tracks_the_real_pointer_and_release_without_an_overlay() {
     );
     assert!(app.drag.as_ref().unwrap().moved);
     draw(&app, Size::new(1080., 760.), 1., "drag");
+    let panel = app.list_drag_panel.as_ref().expect("two displays");
+    assert_eq!(panel.cards.len(), 2, "first drag in a fresh list view");
+    assert!(panel.area.x > 0. && panel.area.y > 0., "{panel:?}");
     send(
         &mut app,
         &mut cache,
@@ -365,6 +443,7 @@ fn list_press_tracks_the_real_pointer_and_release_without_an_overlay() {
         ))],
     );
     assert!(app.drag.is_none());
+    assert!(app.list_drag_panel.is_none());
     assert!(app.status.is_empty());
 }
 

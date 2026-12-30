@@ -127,6 +127,7 @@ impl App {
         }
         if self.is_batch_selection() && self.multi_select.selected.is_selected(hwnd) {
             self.template_menu.cancel();
+            self.arrange_preview = None;
             self.multi_select.preview = None;
             self.selected = Some(hwnd);
             self.status.clear();
@@ -161,9 +162,7 @@ impl App {
             return;
         }
         if self.screens.len() > 1 && self.list_drag_panel.is_none() {
-            let area = self.list_area();
-            let screens = self.screens.clone();
-            self.list_drag_panel = Some(super::list_drag::layout(area, &screens));
+            self.list_drag_panel = Some(super::list_drag::layout(self.list_bounds, &self.screens));
         }
         let Some(panel) = self
             .list_drag_panel
@@ -175,7 +174,7 @@ impl App {
         let hover = super::list_drag::hit_screen(panel, iced::Point::new(x, y));
         let target = hover
             .and_then(|index| self.screens.get(index))
-            .map(super::list_drag::target_from_screen);
+            .map(crate::model::Screen::target);
         if let Some(drag) = self.drag.as_mut().filter(|drag| drag.list) {
             drag.list_hover = hover;
             drag.list_target = target;
@@ -198,37 +197,19 @@ impl App {
         else {
             return Task::none();
         };
-        let valid = drag.list_target.is_some_and(|target| {
-            target == screen
-                && self
-                    .screens
-                    .iter()
-                    .any(|s| super::list_drag::target_from_screen(s) == screen)
-        });
-        let legacy = drag.list_target.is_none()
-            && self.screens.len() <= 1
-            && self
-                .screens
-                .iter()
-                .any(|s| super::list_drag::target_from_screen(s) == screen);
-        self.drag = None;
-        self.list_drag_panel = None;
-        if !valid && !legacy {
+        self.list_drag_end();
+        let Some(index) = screen.index_in(&self.screens) else {
+            return Task::none();
+        };
+        let direct = self.screens.len() == 1 && drag.list_target.is_none();
+        if !direct && drag.list_target != Some(screen) {
             return Task::none();
         }
-        let target = drag.window;
         if self.is_batch_selection() {
-            if let Some(index) = self
-                .screens
-                .iter()
-                .position(|s| super::list_drag::target_from_screen(s) == screen)
-            {
-                self.preview_batch_move(index);
-            }
+            self.preview_batch_move(index);
             return Task::none();
         }
-        self.drag = None;
-        self.run_command(target, super::commands::Command::MoveToScreen(screen))
+        self.run_command(drag.window, super::commands::Command::MoveToScreen(screen))
     }
 
     pub(super) fn drag_start(&mut self, hwnd: usize, cx: f32, cy: f32, viewport: Size) {
@@ -339,6 +320,7 @@ impl App {
     }
 
     pub(super) fn drag_end(&mut self) -> Task<Message> {
+        self.list_drag_panel = None;
         if let Some(drag) = self.drag.take() {
             if let (Some(before), Some(after)) = (drag.before, drag.after) {
                 if before.changed(after) {
