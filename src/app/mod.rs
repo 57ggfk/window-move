@@ -16,6 +16,7 @@ mod multi_select;
 mod preview;
 #[cfg(test)]
 mod range_select_tests;
+mod recorder;
 mod shortcuts;
 mod strip;
 mod system_theme;
@@ -126,13 +127,8 @@ enum Message {
     ManagerReady(usize),
     SystemThemeChanged(SystemThemeMessage),
     ThemeChanged(toggle_group::Event<ThemeMode>),
-    HotKeyInput(String),
-    ForegroundHotKeyInput(String),
-    HideForegroundHotKeyInput(String),
+    Recorder(recorder::Event),
     IgnoreInput(String),
-    SaveHotKey,
-    SaveForegroundHotKey,
-    SaveHideForegroundHotKey,
     SaveIgnoreRules,
     ClearIgnoreRules,
     RemoveIgnoreRule(IgnoreRule),
@@ -230,10 +226,11 @@ struct App {
     manager_hwnd: usize,
     manager_state: lifecycle::ManagerState,
     hotkeys: crate::win32::Bindings,
-    hotkey_errors: [Option<(String, std::io::Error)>; 3],
-    hotkey_setting: String,
-    foreground_hotkey_setting: String,
-    hide_foreground_hotkey_setting: String,
+    hotkey_errors: [Option<std::io::Error>; 3],
+    configured: [Option<crate::global_hotkey::HotKey>; 3],
+    recording: Option<recorder::Action>,
+    hotkey_focus: Option<recorder::Control>,
+    hotkey_modifiers: iced::keyboard::Modifiers,
     ignore_input: String,
     ignore_rules: Vec<IgnoreRule>,
     privacy_mode: PrivacyMode,
@@ -264,15 +261,11 @@ impl App {
         let mut app = Self {
             display_scale: 1.0,
             manager_topmost: true,
-            hotkey_setting: settings
-                .toggle
-                .map_or_else(|| "off".into(), |key| key.to_storage()),
-            foreground_hotkey_setting: settings
-                .move_foreground
-                .map_or_else(|| "off".into(), |key| key.to_storage()),
-            hide_foreground_hotkey_setting: settings
-                .hide_foreground
-                .map_or_else(|| "off".into(), |key| key.to_storage()),
+            configured: [
+                settings.toggle,
+                settings.move_foreground,
+                settings.hide_foreground,
+            ],
             ignore_input: settings.ignore_rules.join(";"),
             ignore_rules: parse_rules(&settings.ignore_rules.join(";")),
             privacy_mode: settings.privacy_mode,

@@ -23,6 +23,11 @@ const WM_ACTIVATE_MANAGER: u32 = WM_USER + 1;
 const WM_SETTINGCHANGE: u32 = 0x001A;
 const WM_CLOSE: u32 = 0x0010;
 const MANAGER_CLOSE_SUBCLASS_ID: usize = 0x574D43;
+// The message-only window and iced updates run on the same UI thread.
+thread_local! {
+    static HOTKEY_GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 const HOTKEY_CLASS: &str = "WindowMoveHotkey";
 static HOTKEY_EVENTS: LazyLock<super::NativeEvents<HotKeyEvent>> =
     LazyLock::new(super::NativeEvents::new);
@@ -123,6 +128,7 @@ unsafe extern "system" fn hotkey_proc(
         WM_HOTKEY => {
             HOTKEY_EVENTS.send(HotKeyEvent::Pressed {
                 id: wparam as i32,
+                generation: HOTKEY_GENERATION.get(),
                 foreground: foreground_window_target(),
                 cursor: cursor_position().ok(),
             });
@@ -230,6 +236,43 @@ impl Bindings {
         }
     }
 
+    pub fn keys(&self) -> [Option<HotKey>; 3] {
+        [self.toggle, self.move_foreground, self.hide_foreground]
+    }
+
+    pub fn generation(&self) -> u64 {
+        HOTKEY_GENERATION.get()
+    }
+
+    pub fn start_recording(&self) {
+        HOTKEY_GENERATION.set(self.generation().wrapping_add(1));
+    }
+
+    pub fn finish_recording(&self) {
+        use windows::Win32::{
+            Foundation::HWND,
+            UI::WindowsAndMessaging::{PeekMessageW, PostQuitMessage, MSG, PM_REMOVE, WM_QUIT},
+        };
+        // Retire messages already forwarded to iced and discard only pending
+        // WM_HOTKEYs for this HWND. A separate activation request survives.
+        HOTKEY_GENERATION.set(self.generation().wrapping_add(1));
+        if self.hwnd != 0 {
+            let mut msg = MSG::default();
+            let window = HWND(self.hwnd as _);
+            unsafe {
+                while PeekMessageW(&mut msg, Some(window), WM_HOTKEY, WM_HOTKEY, PM_REMOVE)
+                    .as_bool()
+                {
+                    // WM_QUIT is returned even when outside the filter range.
+                    if msg.message == WM_QUIT {
+                        PostQuitMessage(msg.wParam.0 as i32);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
     // Keep all old registrations until both registration and persistence succeed.
     // Reuse a chord when restoring defaults swaps the actions.
     pub fn replace(
@@ -250,7 +293,7 @@ impl Bindings {
                 ));
             }
         }
-        let old = [self.toggle, self.move_foreground, self.hide_foreground];
+        let old = self.keys();
         let mut staged = Vec::new();
         let result = new
             .into_iter()
@@ -431,6 +474,53 @@ mod tests {
             );
         }
         assert!(stream.next().now_or_never().is_none());
+    }
+
+    #[test]
+    #[ignore = "requires a private Windows desktop"]
+    fn shortcut_native_recording_preserves_win_binding_and_retires_queued_presses() {
+        use super::super::ffi::{PostMessageW, SendMessageW};
+        use iced::futures::{FutureExt, StreamExt};
+        use windows::Win32::{
+            Foundation::HWND,
+            UI::WindowsAndMessaging::{PeekMessageW, MSG, PM_REMOVE},
+        };
+        let primary = GlobalHotKey::new().unwrap();
+        assert!(primary.is_primary());
+        let hwnd = primary.hwnd();
+        let mut bindings = Bindings::new(hwnd);
+        let win = HotKey::parse("ctrl+shift+win+f8").unwrap();
+        bindings.replace(Some(win), None, None, || Ok(())).unwrap();
+        let mut stream = HOTKEY_EVENTS.stream();
+        bindings.start_recording();
+        let generation = bindings.generation();
+        let id = win.registration_id() as usize;
+        unsafe {
+            SendMessageW(hwnd, WM_HOTKEY, id, 0);
+            assert_ne!(PostMessageW(hwnd, WM_HOTKEY, id, 0), 0);
+            assert_ne!(PostMessageW(hwnd, WM_ACTIVATE_MANAGER, 0, 0), 0);
+        }
+        bindings.finish_recording();
+        assert_ne!(bindings.generation(), generation);
+        assert!(
+            matches!(stream.next().now_or_never().flatten(), Some(HotKeyEvent::Pressed { id: chord, generation: stamp, .. }) if chord == win.registration_id() && stamp == generation)
+        );
+        let mut msg = MSG::default();
+        let window = HWND(hwnd as _);
+        unsafe {
+            assert!(
+                !PeekMessageW(&mut msg, Some(window), WM_HOTKEY, WM_HOTKEY, PM_REMOVE).as_bool()
+            );
+            assert!(PeekMessageW(
+                &mut msg,
+                Some(window),
+                WM_ACTIVATE_MANAGER,
+                WM_ACTIVATE_MANAGER,
+                PM_REMOVE
+            )
+            .as_bool());
+            assert_eq!(RegisterHotKey(0, 55, win.flags(), u32::from(win.key)), 0);
+        }
     }
 
     #[test]

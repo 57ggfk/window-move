@@ -144,6 +144,7 @@ fn choice_persistence_and_menu_invalidation() {
     let initial = Settings::parse(legacy);
     let mut app = App::new(&["layout".into()]);
     assert_eq!(app.view.theme(), ThemeMode::Dark);
+    assert_eq!(app.configured, [None, initial.move_foreground, None]);
     assert_eq!(app.language, Language::ZhTw);
     assert_eq!(app.privacy_mode, PrivacyMode::Hidden);
     assert_eq!(app.preview_source(), preview::Source::Hidden);
@@ -252,7 +253,14 @@ fn choice_persistence_and_menu_invalidation() {
     // touching the user's Windows startup entry.
     let defaults = Settings::default();
     settings::save(&defaults).unwrap();
+    app.recording = Some(recorder::Action::Toggle);
+    app.hotkey_errors[1] = Some(std::io::Error::other("busy"));
     let _ = app.apply_defaults(&defaults);
+    assert_eq!(
+        app.configured,
+        [defaults.toggle, defaults.move_foreground, None]
+    );
+    assert!(app.recording.is_none() && app.hotkey_errors.iter().all(Option::is_none));
     assert_eq!(app.privacy_mode, PrivacyMode::Normal);
     assert_eq!(app.preview_source(), preview::Source::Normal);
     assert_eq!(app.thumb, ThumbnailMode::Large);
@@ -381,6 +389,108 @@ fn diagnostics_keep_cli_text_and_fill_in_the_active_language() {
         ));
         assert!(app.status.contains("12029"));
         assert!(!app.status.contains('{'));
+    }
+}
+
+#[test]
+fn recorder_click_and_chord_share_a_batch() {
+    use super::super::batch::press;
+    use iced::advanced::widget::{operation::focusable::Focusable, Id, Operation};
+    #[derive(Default)]
+    struct RecordButton(Option<Point>);
+    impl Operation for RecordButton {
+        fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn Operation)) {
+            visit(self);
+        }
+        fn focusable(&mut self, id: Option<&Id>, bounds: iced::Rectangle, _: &mut dyn Focusable) {
+            if id == Some(&Id::new("toggle-binding")) {
+                self.0 = Some(bounds.center());
+            }
+        }
+    }
+    let mut app = fixture(LanguageMode::English, ThemeMode::Dark);
+    app.settings = Some(view::Section::ForegroundHotKey);
+    let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.));
+    let mut ui = UserInterface::build(
+        app.view(),
+        Size::new(1080., 760.),
+        Cache::default(),
+        &mut renderer,
+    );
+    let mut button = RecordButton::default();
+    ui.operate(&renderer, &mut button);
+    let position = button.0.unwrap();
+    let mut messages = Vec::new();
+    let _ = ui.update(
+        &[
+            iced::Event::Mouse(mouse::Event::CursorMoved { position }),
+            iced::Event::Mouse(ButtonPressed(Button::Left)),
+            iced::Event::Mouse(mouse::Event::ButtonReleased(Button::Left)),
+            press(Key::Character("f".into()), Modifiers::CTRL, None),
+        ],
+        mouse::Cursor::Available(position),
+        &mut renderer,
+        &mut clipboard::Null,
+        &mut messages,
+    );
+    drop(ui);
+    for message in &messages {
+        let _ = app.update(message.clone());
+    }
+    assert!(app.status.contains("Ctrl + F"), "{messages:?}");
+    assert_eq!(
+        app.hotkey_focus,
+        Some(recorder::Control::Record(recorder::Action::Toggle))
+    );
+}
+
+#[test]
+#[ignore = "renders synthetic recorder controls with tiny-skia"]
+fn render_recorder_fixtures() {
+    use iced::advanced::widget::operation::focusable;
+    for (mode, lang) in [
+        (LanguageMode::SimplifiedChinese, "cn"),
+        (LanguageMode::TraditionalChinese, "tw"),
+        (LanguageMode::English, "en"),
+    ] {
+        for (theme, tone) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
+            for size in [Size::new(1080., 760.), Size::new(480., 320.)] {
+                let mut app = fixture(mode, theme);
+                app.settings = Some(view::Section::ForegroundHotKey);
+                app.configured[0] =
+                    crate::global_hotkey::HotKey::parse("ctrl+alt+shift+win+backspace");
+                app.hotkey_errors[0] = Some(std::io::Error::from_raw_os_error(1409));
+                for scale in [1., 1.25, 1.5, 2.] {
+                    let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.));
+                    let mut ui =
+                        UserInterface::build(app.view(), size, Cache::default(), &mut renderer);
+                    ui.operate(&renderer, &mut focusable::focus("toggle-clear".into()));
+                    let mut messages = Vec::new();
+                    let _ = ui.update(
+                        &[
+                            key(Named::Tab),
+                            key(Named::Enter),
+                            iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(
+                                Modifiers::CTRL | Modifiers::LOGO,
+                            )),
+                        ],
+                        mouse::Cursor::Unavailable,
+                        &mut renderer,
+                        &mut clipboard::Null,
+                        &mut messages,
+                    );
+                    let cache = ui.into_cache();
+                    for message in messages {
+                        let _ = app.update(message);
+                    }
+                    assert_eq!(app.recording, Some(recorder::Action::Move));
+                    assert_eq!(app.hotkey_caps(recorder::Action::Move), ["Ctrl", "Win"]);
+                    let name = format!("recorder-{lang}-{tone}-{scale}");
+                    draw_with_cache(&app, size, scale, &name, cache);
+                    app.cancel_recording();
+                }
+            }
+        }
     }
 }
 

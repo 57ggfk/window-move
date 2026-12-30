@@ -112,15 +112,18 @@ impl App {
             text(message)
         } else if !self.status.is_empty() {
             text(&self.status)
+        } else if self.recording.is_some() {
+            text(self.tr("hotkey_help"))
         } else if self.hotkey_errors.iter().any(Option::is_some) {
-            let warnings = ["toggle_hotkey", "foreground_hotkey", "hide_foreground"]
-                .iter()
-                .zip(&self.hotkey_errors)
-                .filter_map(|(key, failure)| {
-                    let (binding, error) = failure.as_ref()?;
+            let warnings = super::recorder::Action::ALL
+                .into_iter()
+                .filter_map(|action| {
+                    let index = action as usize;
+                    let error = self.hotkey_errors[index].as_ref()?;
                     Some(format!(
-                        "{} {binding} · {} ({})",
-                        self.tr(key),
+                        "{} {} · {} ({})",
+                        self.tr(action.label()),
+                        self.hotkey_label(self.configured[index]),
                         self.tr("hotkey_unavailable"),
                         crate::i18n::errors::describe(self.language, error)
                     ))
@@ -548,28 +551,7 @@ impl App {
     }
 
     fn settings_panel(&self) -> Element<'_, Message> {
-        let binding = input(self.tr("toggle_hint"), &self.hotkey_setting)
-            .id("toggle-binding")
-            .on_input(Message::HotKeyInput)
-            .on_submit(Message::SaveHotKey)
-            .shortcuts(
-                Shortcuts::none().with(iced_cube::primitives::input::Shortcut::EscapeUnfocus),
-            );
-        let foreground = input(self.tr("foreground_hint"), &self.foreground_hotkey_setting)
-            .id("foreground-binding")
-            .on_input(Message::ForegroundHotKeyInput)
-            .on_submit(Message::SaveForegroundHotKey)
-            .shortcuts(
-                Shortcuts::none().with(iced_cube::primitives::input::Shortcut::EscapeUnfocus),
-            );
-        let hide_foreground = input(
-            self.tr("hide_foreground_hint"),
-            &self.hide_foreground_hotkey_setting,
-        )
-        .id("hide-foreground-binding")
-        .on_input(Message::HideForegroundHotKeyInput)
-        .on_submit(Message::SaveHideForegroundHotKey)
-        .shortcuts(Shortcuts::none().with(iced_cube::primitives::input::Shortcut::EscapeUnfocus));
+        use super::recorder::Action;
         let ignore = input(
             "program:editor.exe; title:secret; window:app.exe|title",
             &self.ignore_input,
@@ -622,16 +604,9 @@ impl App {
         let settings = column![
             self.appearance_settings(),
             iced_cube::separator(),
-            text(self.tr("toggle_hotkey")),
-            binding,
-            action(self.tr("save_hotkey")).on_press(Message::SaveHotKey),
-            text(self.tr("foreground_hotkey")),
-            foreground,
-            action(self.tr("save_foreground_hotkey")).on_press(Message::SaveForegroundHotKey),
-            text(self.tr("hide_foreground")),
-            hide_foreground,
-            action(self.tr("save_hide_foreground_hotkey"))
-                .on_press(Message::SaveHideForegroundHotKey),
+            self.hotkey_row(Action::Toggle),
+            self.hotkey_row(Action::Move),
+            self.hotkey_row(Action::Hide),
             switch(self.startup_mode == crate::settings::StartupMode::Auto)
                 .label(if self.startup_mode == crate::settings::StartupMode::Auto {
                     self.tr("autostart_on")
