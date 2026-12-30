@@ -169,7 +169,7 @@ pub struct WindowInfo {
     pub topmost: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct WindowTarget {
     pub hwnd: HWND,
     pub pid: u32,

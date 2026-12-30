@@ -6,6 +6,15 @@ use iced::{Size, Task};
 
 impl App {
     pub(super) fn update(&mut self, message: Message) -> Task<Message> {
+        let task = self.update_message(message);
+        // Releases, cancellations and failed moves can all end a gesture.
+        if self.z_order_deferred && self.drag.is_none() && !self.hidden() {
+            self.sync_z_order();
+        }
+        task
+    }
+
+    fn update_message(&mut self, message: Message) -> Task<Message> {
         // The previous desktop subscription and the widget tree can still have
         // queued messages after the manager has been hidden.
         if self.hidden()
@@ -532,6 +541,7 @@ impl App {
                     }
                     return self.capture_previews();
                 }
+                self.read_z_order();
             }
             Message::DesktopWindowListChanged => {
                 let notice = self.take_restore_notice();
@@ -541,18 +551,11 @@ impl App {
                 }
                 return self.capture_previews();
             }
-            Message::DesktopWindowPlacement(hwnd, placement) => {
-                if !self
-                    .drag
-                    .as_ref()
-                    .is_some_and(|drag| drag.hwnd == hwnd && !drag.minimized)
-                {
-                    // A queued observation can predate a synchronous drop or undo.
-                    let current = crate::win32::window_placement(hwnd);
-                    if current == placement {
-                        return self.sync_window(hwnd, placement);
-                    }
-                }
+            Message::DesktopChanged {
+                placements,
+                reordered,
+            } => {
+                return self.desktop_changed(placements, reordered);
             }
             Message::PreviewReady(hwnd, generation, preview) => {
                 self.previews.accept(hwnd, generation, preview);

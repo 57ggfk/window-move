@@ -74,7 +74,7 @@ fn minimized_items_are_never_cards_even_when_selected_or_filling_the_screen() {
     item.state = WindowState::Minimized;
     let windows = [item];
     let geo = scrolled_layout(&screens, &windows, LayoutDirection::Auto, 0, 640., 480.).0;
-    assert!(layout_draw_order(&windows, "Editor", Some(12)).is_empty());
+    assert!(layout_draw_order(&windows, &[]).is_empty());
     assert_eq!(hit_test(&geo, windows.iter(), 80., 80.), None);
 }
 
@@ -260,16 +260,37 @@ fn query_matches_program_title_handle_and_screen() {
 }
 
 #[test]
-fn layout_orders_matches_last_and_dims_unmatched() {
+fn incomplete_z_order_retains_survivors_and_treats_recycled_handles_as_new() {
+    let mut windows = vec![
+        win(1, "new", 0, 0, 0, 100, 80),
+        win(2, "second", 0, 0, 0, 100, 80),
+        win(3, "third", 0, 0, 0, 100, 80),
+    ];
+    let previous = [
+        windows[0].target(),
+        windows[2].target(),
+        windows[1].target(),
+    ];
+    windows[0].pid += 1;
+    let ordered = layout_front_to_back(&windows, &previous);
+    assert_eq!(
+        ordered.iter().map(|win| win.hwnd).collect::<Vec<_>>(),
+        [3, 2, 1]
+    );
+    assert_eq!(windows[0].hwnd, 1);
+}
+
+#[test]
+fn layout_dims_unmatched_without_raising_matches() {
     let windows = vec![
         win(1, "background", 0, 0, 0, 100, 80),
         win(2, "needle", 0, 0, 0, 100, 80),
     ];
-    let ordered = layout_draw_order(&windows, "needle", None);
+    let ordered = layout_draw_order(&windows, &[windows[0].target(), windows[1].target()]);
     assert_eq!(ordered.len(), 2);
-    assert_eq!(ordered.last().unwrap().hwnd, 2);
-    assert_eq!(layout_dim_alpha(ordered[0], "needle"), 72);
-    assert_eq!(layout_dim_alpha(ordered[1], "needle"), 255);
+    assert_eq!(ordered.last().unwrap().hwnd, 1);
+    assert_eq!(layout_dim_alpha(ordered[0], "needle"), 255);
+    assert_eq!(layout_dim_alpha(ordered[1], "needle"), 72);
 }
 
 #[test]
@@ -830,7 +851,7 @@ fn maximized_clamp_preserves_taskbar_space_in_all_four_directions() {
 }
 
 #[test]
-fn hit_order_prefers_selection_and_excludes_right_and_bottom_edges() {
+fn hit_order_follows_system_and_excludes_right_and_bottom_edges() {
     let screens = [screen(0, 0, 500, 300, true)];
     let windows = [
         win(1, "selected", 0, 10, 10, 100, 80),
@@ -838,14 +859,14 @@ fn hit_order_prefers_selection_and_excludes_right_and_bottom_edges() {
     ];
     let (geometry, _, _) =
         scrolled_layout(&screens, &windows, LayoutDirection::Auto, 0, 540.0, 340.0);
-    let hit = |selected, left, top| {
-        let ordered = layout_draw_order(&windows, "match", selected);
+    let hit = |left, top| {
+        let ordered = layout_draw_order(&windows, &[windows[1].target(), windows[0].target()]);
         hit_test(&geometry, ordered.into_iter(), left, top)
     };
-    assert_eq!(hit(None, 30.0, 30.0), Some(2));
-    assert_eq!(hit(Some(1), 129.5, 109.5), Some(1));
-    assert_eq!(hit(Some(1), 130.0, 50.0), None);
-    assert_eq!(hit(Some(1), 50.0, 110.0), None);
+    assert_eq!(hit(30.0, 30.0), Some(2));
+    assert_eq!(hit(129.5, 109.5), Some(2));
+    assert_eq!(hit(130.0, 50.0), None);
+    assert_eq!(hit(50.0, 110.0), None);
 }
 
 #[test]

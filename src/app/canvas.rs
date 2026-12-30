@@ -3,10 +3,17 @@ use super::{App, Drag, Message};
 use crate::layout::strip::Strip;
 use crate::layout::{
     hit_test, layout_card_rect, layout_card_stroke, layout_dim_alpha, layout_draw_order,
-    layout_scrollbar, scrolled_layout, LayoutAxis, LayoutDirection, LayoutGeometry,
+    layout_scrollbar, scrolled_layout, LayoutDirection, LayoutGeometry, LayoutScrollbar,
 };
-use crate::model::{Rect, Screen, WindowInfo, WindowState};
+use crate::model::{Rect, Screen, WindowInfo, WindowState, WindowTarget};
 use crate::theme::ScrollbarState;
+use iced::advanced::{
+    graphics::cache::{Cached, Group},
+    graphics::geometry::Renderer as _,
+    layout, mouse, renderer,
+    widget::{tree, Tree},
+    Clipboard, Layout, Renderer as _, Shell, Widget,
+};
 use iced::widget::canvas;
 use iced::{Element, Length, Point, Rectangle, Size};
 use iced_cube::{context_menu, dropdown_menu};
@@ -112,7 +119,7 @@ impl App {
             iced::widget::Space::new()
                 .width(Length::Fill)
                 .height(Length::Fill),
-            canvas(program).width(Length::Fill).height(Length::Fill),
+            Element::new(program),
         ]
         .clip(true);
         for row in rows {
@@ -127,6 +134,7 @@ impl App {
             language: self.language,
             screens: self.screens.clone(),
             windows: self.windows.clone(),
+            z_order: self.z_order.clone(),
             selected: self.selected,
             selected_set: self.multi_select.selected.handles().collect(),
             query: self.query.clone(),
@@ -150,6 +158,7 @@ pub(super) struct LayoutCanvas {
     language: crate::i18n::Language,
     screens: Vec<Screen>,
     windows: Vec<WindowInfo>,
+    z_order: Vec<WindowTarget>,
     selected: Option<usize>,
     selected_set: std::collections::HashSet<usize>,
     query: String,
@@ -182,12 +191,82 @@ impl ScrollDrag {
     }
 }
 
-impl canvas::Program<Message> for LayoutCanvas {
-    type State = LayoutCanvasState;
+// Canvas submits every returned geometry to one renderer layer. A single
+// input widget with explicit layers keeps each card above the preceding image.
+impl Widget<Message, iced::Theme, iced::Renderer> for LayoutCanvas {
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fill)
+    }
+
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<LayoutCanvasState>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(LayoutCanvasState::default())
+    }
+
+    fn layout(
+        &mut self,
+        _: &mut Tree,
+        _: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        layout::atomic(limits, Length::Fill, Length::Fill)
+    }
 
     fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &iced::Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _: &iced::Renderer,
+        _: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        _: &Rectangle,
+    ) {
+        let state = tree.state.downcast_mut::<LayoutCanvasState>();
+        if let Some(action) = self.handle_event(state, event, layout.bounds(), cursor) {
+            let (message, redraw, status) = action.into_inner();
+            shell.request_redraw_at(redraw);
+            if let Some(message) = message {
+                shell.publish(message);
+            }
+            if status == iced::event::Status::Captured {
+                shell.capture_event();
+            }
+        }
+    }
+
+    fn draw(
         &self,
-        state: &mut Self::State,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        _: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        let Some(clip) = bounds.intersection(viewport) else {
+            return;
+        };
+        let state = tree.state.downcast_ref::<LayoutCanvasState>();
+        let translation = iced::Vector::new(bounds.x, bounds.y);
+        for geometry in self.layers(state, renderer, theme, bounds, cursor) {
+            renderer.with_layer(clip, |renderer| {
+                renderer.with_translation(translation, |renderer| renderer.draw_geometry(geometry));
+            });
+        }
+    }
+}
+
+impl LayoutCanvas {
+    pub(super) fn handle_event(
+        &self,
+        state: &mut LayoutCanvasState,
         event: &iced::Event,
         bounds: Rectangle,
         cursor: iced::mouse::Cursor,
@@ -368,9 +447,9 @@ impl canvas::Program<Message> for LayoutCanvas {
         action.or_else(|| redraw.then(|| canvas::Action::request_redraw()))
     }
 
-    fn draw(
+    fn layers(
         &self,
-        state: &Self::State,
+        state: &LayoutCanvasState,
         renderer: &iced::Renderer,
         theme: &iced::Theme,
         bounds: Rectangle,
@@ -400,15 +479,20 @@ impl canvas::Program<Message> for LayoutCanvas {
                 ScrollbarState::Active
             }
         });
-        let version = self.cache_key(bounds, geo.axis, clamped_scroll, scrollbar_state);
-        let mut version_cell = state.version.borrow_mut();
-        let needs_rebuild = version_cell.as_ref() != Some(&version);
-        if needs_rebuild {
-            state.cache.clear();
-            *version_cell = Some(version);
+        let version = self.cache_key(bounds, &geo, scrollbar.zip(scrollbar_state));
+        let mut cache = state.cache.borrow_mut();
+        if cache.version.as_ref() == Some(&version) {
+            return cache.frames.iter().map(Cached::load).collect();
         }
-        let draw = |frame: &mut canvas::Frame| {
-            let palette = self.palette;
+        cache.frames.clear();
+        let group = Group::unique();
+        let mut push_layer = |draw: &dyn Fn(&mut canvas::Frame)| {
+            let mut frame = canvas::Frame::new(renderer, bounds.size());
+            draw(&mut frame);
+            cache.frames.push(frame.into_geometry().cache(group, None));
+        };
+        let palette = self.palette;
+        push_layer(&|frame| {
             for (idx, s) in self.screens.iter().enumerate() {
                 let rect = geo.screen_rects.get(idx).copied().unwrap_or_default();
                 let size = Size::new(
@@ -443,84 +527,26 @@ impl canvas::Program<Message> for LayoutCanvas {
                     ..Default::default()
                 });
             }
-            for win in self.draw_order() {
-                let card = layout_card_rect(win, &geo);
-                if card.width() <= 0 || card.height() <= 0 {
-                    continue;
+        });
+        for card in &version.cards {
+            push_layer(&|frame| self.paint_card(frame, card));
+            // tiny-skia paints primitives before images in the same layer.
+            push_layer(&|frame| {
+                if card.alpha < 255 {
+                    paint_card_stroke(frame, card.rect, palette.dimmed_text, 0.5);
                 }
-                let alpha = layout_dim_alpha(win, &self.query) as f32 / 255.0;
-                let is_selected = self.selected == Some(win.hwnd);
-                let in_batch = self.selected_set.contains(&win.hwnd);
-                let card_bg = palette.card_bg;
-                let selected_bg = palette.selected_bg;
-                let dimmed_text = palette.dimmed_text;
-                let is_dragging = self
-                    .drag
-                    .as_ref()
-                    .is_some_and(|d| d.hwnd == win.hwnd && d.moved);
-                let fill = if is_selected || in_batch {
-                    iced::Color::from_rgba(
-                        selected_bg.r,
-                        selected_bg.g,
-                        selected_bg.b,
-                        (selected_bg.a * alpha).min(1.0),
-                    )
-                } else {
-                    iced::Color::from_rgba(
-                        card_bg.r,
-                        card_bg.g,
-                        card_bg.b,
-                        (card_bg.a * alpha).min(1.0),
-                    )
-                };
-                let top_left = Point::new(card.left as f32, card.top as f32);
-                let size = Size::new(card.width() as f32, card.height() as f32);
-                frame.fill_rectangle(top_left, size, fill);
-                let handle = self
-                    .source
-                    .image(self.previews.get(&win.hwnd), super::ViewMode::Layout);
-                let available =
-                    Size::new((size.width - 2.0).max(0.0), (size.height - 2.0).max(0.0));
-                let fitted = fitted_size(handle, available);
-                let preview_size = Size::new(
-                    (fitted.width - 1.0).max(0.0),
-                    (fitted.height - 1.0).max(0.0),
-                );
-                if available.width >= 1.0
-                    && available.height >= 1.0
-                    && preview_size.width >= 1.0
-                    && preview_size.height >= 1.0
-                {
-                    let origin = Point::new(
-                        top_left.x + (size.width - fitted.width) / 2.0 + 0.5,
-                        top_left.y + (size.height - fitted.height) / 2.0 + 0.5,
-                    );
-                    let preview = Rectangle::new(origin, preview_size);
-                    frame.draw_image(preview, canvas::Image::new(handle).opacity(alpha));
-                    if win.topmost {
-                        let edge = PUSHPIN_EDGE.min(preview.width).min(preview.height);
-                        frame.draw_svg(
-                            Rectangle::new(
-                                Point::new(preview.x + preview.width - edge, preview.y),
-                                Size::new(edge, edge),
-                            ),
-                            &pushpin(),
-                        );
-                    }
-                }
-                if alpha < 1.0 {
-                    paint_card_stroke(frame, card, dimmed_text, 0.5);
-                }
-                let (stroke_color, stroke_width) = if is_dragging {
+                let (stroke_color, stroke_width) = if card.dragging {
                     (palette.drag_border, 2.5)
-                } else if is_selected || in_batch {
+                } else if card.selected {
                     (palette.selected_border, 2.0)
                 } else {
                     (palette.card_border, 1.0)
                 };
-                paint_card_stroke(frame, card, stroke_color, stroke_width);
-            }
-            if let (Some(bar), Some(visual)) = (scrollbar, scrollbar_state) {
+                paint_card_stroke(frame, card.rect, stroke_color, stroke_width);
+            });
+        }
+        if let (Some(bar), Some(visual)) = (scrollbar, scrollbar_state) {
+            push_layer(&|frame| {
                 let (track_color, thumb_color) = crate::theme::scrollbar_colors(theme, visual);
                 let radius = iced::border::Radius::from(crate::layout::SCROLLBAR_RADIUS);
                 for (rect, color) in [(bar.track, track_color), (bar.thumb, thumb_color)] {
@@ -531,31 +557,81 @@ impl canvas::Program<Message> for LayoutCanvas {
                     );
                     frame.fill(&path, color);
                 }
-            }
+            });
+        }
+        cache.version = Some(version);
+        cache.frames.iter().map(Cached::load).collect()
+    }
+
+    fn paint_card(&self, frame: &mut canvas::Frame, card: &CardKey) {
+        let palette = self.palette;
+        let alpha = card.alpha as f32 / 255.0;
+        let mut fill = if card.selected {
+            palette.selected_bg
+        } else {
+            palette.card_bg
         };
-        let geom = state.cache.draw(renderer, bounds.size(), draw);
-        vec![geom]
+        fill.a *= alpha;
+        let top_left = Point::new(card.rect.left as f32, card.rect.top as f32);
+        let size = Size::new(card.rect.width() as f32, card.rect.height() as f32);
+        frame.fill_rectangle(top_left, size, fill);
+        let handle = self.source.image(
+            self.previews.get(&card.target.hwnd),
+            super::ViewMode::Layout,
+        );
+        let available = Size::new((size.width - 2.0).max(0.0), (size.height - 2.0).max(0.0));
+        let fitted = fitted_size(handle, available);
+        let preview_size = Size::new(
+            (fitted.width - 1.0).max(0.0),
+            (fitted.height - 1.0).max(0.0),
+        );
+        if available.width >= 1.0
+            && available.height >= 1.0
+            && preview_size.width >= 1.0
+            && preview_size.height >= 1.0
+        {
+            let origin = Point::new(
+                top_left.x + (size.width - fitted.width) / 2.0 + 0.5,
+                top_left.y + (size.height - fitted.height) / 2.0 + 0.5,
+            );
+            let preview = Rectangle::new(origin, preview_size);
+            frame.draw_image(preview, canvas::Image::new(handle).opacity(alpha));
+            if card.topmost {
+                let edge = PUSHPIN_EDGE.min(preview.width).min(preview.height);
+                frame.draw_svg(
+                    Rectangle::new(
+                        Point::new(preview.x + preview.width - edge, preview.y),
+                        Size::new(edge, edge),
+                    ),
+                    &pushpin(),
+                );
+            }
+        }
     }
 }
 
 #[derive(PartialEq)]
 struct CanvasKey {
     language: crate::i18n::Language,
-    width: u32,
-    height: u32,
-    axis: LayoutAxis,
+    size: Size,
+    scale: f32,
     screens: Vec<Screen>,
-    window_count: usize,
+    screen_rects: Vec<Rect>,
     dark: bool,
-    selected: Option<usize>,
-    selected_set: std::collections::HashSet<usize>,
-    query: String,
-    drag: Option<(usize, bool)>,
-    scroll: i32,
-    scrollbar: Option<ScrollbarState>,
+    scrollbar: Option<(LayoutScrollbar, ScrollbarState)>,
     preview_revision: u64,
     source: Source,
-    windows: Vec<(usize, Rect, usize, bool, WindowState)>,
+    cards: Vec<CardKey>,
+}
+
+#[derive(PartialEq)]
+struct CardKey {
+    target: WindowTarget,
+    rect: Rect,
+    alpha: u8,
+    selected: bool,
+    dragging: bool,
+    topmost: bool,
 }
 
 #[derive(Default)]
@@ -563,52 +639,63 @@ pub(super) struct LayoutCanvasState {
     pressed: bool,
     scroll_drag: Option<ScrollDrag>,
     scroll_hover: bool,
-    cache: canvas::Cache,
-    version: std::cell::RefCell<Option<CanvasKey>>,
+    cache: std::cell::RefCell<LayerCache>,
+}
+
+#[derive(Default)]
+struct LayerCache {
+    frames: Vec<<canvas::Geometry as Cached>::Cache>,
+    version: Option<CanvasKey>,
 }
 
 impl LayoutCanvas {
     fn cache_key(
         &self,
         bounds: Rectangle,
-        axis: LayoutAxis,
-        scroll: i32,
-        scrollbar: Option<ScrollbarState>,
+        geo: &LayoutGeometry,
+        scrollbar: Option<(LayoutScrollbar, ScrollbarState)>,
     ) -> CanvasKey {
+        // Order is part of the key even when the images and positions are identical.
+        let mut cards = Vec::new();
+        for win in self.draw_order() {
+            let rect = layout_card_rect(win, geo);
+            if rect.width() <= 0
+                || rect.height() <= 0
+                || rect.bottom <= 0
+                || rect.right <= 0
+                || rect.left as f32 >= bounds.width
+                || rect.top as f32 >= bounds.height
+            {
+                continue;
+            }
+            cards.push(CardKey {
+                target: win.target(),
+                rect,
+                alpha: layout_dim_alpha(win, &self.query),
+                selected: self.selected == Some(win.hwnd) || self.selected_set.contains(&win.hwnd),
+                dragging: self
+                    .drag
+                    .as_ref()
+                    .is_some_and(|d| d.hwnd == win.hwnd && d.moved),
+                topmost: win.topmost,
+            });
+        }
         CanvasKey {
             language: self.language,
-            width: bounds.width as u32,
-            height: bounds.height as u32,
-            axis,
+            size: bounds.size(),
+            scale: self.scale,
             screens: self.screens.clone(),
-            window_count: self.windows.len(),
+            screen_rects: geo.screen_rects.clone(),
             dark: self.palette.screen_bg.r < 0.5,
-            selected: self.selected,
-            selected_set: self.selected_set.clone(),
-            query: self.query.clone(),
-            drag: self.drag.as_ref().map(|drag| (drag.hwnd, drag.moved)),
-            scroll,
             scrollbar,
             preview_revision: self.preview_revision,
             source: self.source,
-            windows: self
-                .windows
-                .iter()
-                .map(|window| {
-                    (
-                        window.hwnd,
-                        window.rect,
-                        window.screen,
-                        window.topmost,
-                        window.state,
-                    )
-                })
-                .collect(),
+            cards,
         }
     }
 
     pub(super) fn draw_order(&self) -> Vec<&WindowInfo> {
-        layout_draw_order(&self.windows, &self.query, self.selected)
+        layout_draw_order(&self.windows, &self.z_order)
     }
 
     fn strip_at(&self, x: f32, y: f32) -> Option<&Strip> {

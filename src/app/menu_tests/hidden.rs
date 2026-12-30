@@ -252,7 +252,9 @@ fn show_moved(hwnd: usize) -> crate::model::WindowPlacement {
     win32::window_placement(hwnd).unwrap()
 }
 
-fn next_watch_event(watcher: &mut iced::futures::channel::mpsc::Receiver<Message>) -> Message {
+pub(super) fn next_watch_event(
+    watcher: &mut iced::futures::channel::mpsc::Receiver<Message>,
+) -> Message {
     use std::time::{Duration, Instant};
     use windows::Win32::UI::WindowsAndMessaging::{PeekMessageW, MSG, PM_NOREMOVE};
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -322,7 +324,7 @@ fn desktop_hidden_immediate_rehide_delayed_show_and_tray_restore() {
     let _ = app.update(Message::HiddenPress(current));
     app.ignore_rules = crate::ignore::parse_rules("title:MenuFixture0");
     assert!(!tray::hidden_changed());
-    let mut watcher = WatchDesktop::new(app.ignore_rules.clone()).run();
+    let mut watcher = WatchDesktop::new(&app).run();
     assert!(matches!(
         next_watch_event(&mut watcher),
         Message::DesktopScreensChanged(_)

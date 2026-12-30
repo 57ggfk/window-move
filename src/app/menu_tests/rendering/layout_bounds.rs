@@ -58,8 +58,17 @@ fn add_maximized(app: &mut App, rect: Rect, preview: (u32, u32)) {
 }
 
 fn render_layout(app: &App, size: Size, scale: f32) -> (Size<u32>, Vec<u8>) {
+    render_cached(app, size, scale, &mut Cache::default())
+}
+
+fn render_cached(app: &App, size: Size, scale: f32, cache: &mut Cache) -> (Size<u32>, Vec<u8>) {
     let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.0));
-    let mut ui = UserInterface::build(app.layout_view(), size, Cache::default(), &mut renderer);
+    let mut ui = UserInterface::build(
+        app.layout_view(),
+        size,
+        std::mem::take(cache),
+        &mut renderer,
+    );
     let theme = app.palette().iced_theme();
     ui.draw(
         &mut renderer,
@@ -71,6 +80,7 @@ fn render_layout(app: &App, size: Size, scale: f32) -> (Size<u32>, Vec<u8>) {
     );
     let pixels = Size::new((size.width * scale) as u32, (size.height * scale) as u32);
     let rgba = renderer.screenshot(pixels, scale, theme.palette().background);
+    *cache = ui.into_cache();
     (pixels, rgba)
 }
 
@@ -100,6 +110,120 @@ fn diff_bounds(rgba: &[u8], baseline: &[u8], pixels: Size<u32>) -> Option<(u32, 
 fn pixel(rgba: &[u8], pixels: Size<u32>, x: u32, y: u32) -> [u8; 4] {
     let offset = ((y * pixels.width + x) * 4) as usize;
     rgba[offset..offset + 4].try_into().unwrap()
+}
+
+fn overlapping_cards(dark: bool) -> App {
+    let mut app = bounds_app(dark);
+    app.view
+        .group
+        .update(toggle_group::Event::Toggle(ViewMode::Layout));
+    for (hwnd, left, color) in [
+        (1, 0, [200, 20, 30, 255]),
+        (2, 50, [30, 180, 40, 255]),
+        (3, 100, [20, 70, 210, 255]),
+    ] {
+        app.windows.push(WindowInfo {
+            hwnd,
+            pid: 100,
+            title: format!("Card {hwnd}"),
+            program: "fixture.exe".into(),
+            screen: 0,
+            rect: Rect {
+                left,
+                top: 40,
+                right: left + 300,
+                bottom: 240,
+            },
+            state: WindowState::Normal,
+            topmost: true,
+        });
+        let handle = iced::widget::image::Handle::from_rgba(300, 200, color.repeat(300 * 200));
+        app.previews.frames.insert(
+            hwnd,
+            Preview {
+                source: Source::Normal,
+                list: handle.clone(),
+                layout: handle,
+                captured: true,
+            },
+        );
+    }
+    app.z_order = app.windows.iter().rev().map(WindowInfo::target).collect();
+    app
+}
+
+#[test]
+fn three_overlapping_cards_compose_in_system_order() {
+    use crate::app::menu_tests::layout_menu::send_messages;
+    for dark in [false, true] {
+        let mut app = overlapping_cards(dark);
+        let size = app.layout_viewport;
+        let mut cache = Cache::default();
+        let mut input_cache = Cache::default();
+        let point = Point::new(200., 150.);
+        let generation = app.previews.generation;
+        let original = app.windows.clone();
+        let [a, b, c] = std::array::from_fn(|i| app.windows[i].target());
+        let blue = [20, 70, 210, 255];
+        for (order, color) in [
+            ([c, b, a], blue),
+            ([b, c, a], [30, 180, 40, 255]),
+            ([a, b, c], [200, 20, 30, 255]),
+        ] {
+            app.selected = None;
+            app.set_z_order(order.to_vec());
+            let (pixels, rgba) = render_cached(&app, size, 1., &mut cache);
+            assert_eq!(pixel(&rgba, pixels, 200, 150), color);
+            let left = 20 + (order[0].hwnd as u32 - 1) * 50;
+            assert_eq!(
+                pixel(&rgba, pixels, left, 150),
+                app.palette().card_border.into_rgba8()
+            );
+            let red_pin = (63..78).any(|y| {
+                (left + 282..left + 298).any(|x| {
+                    let [r, g, b, _] = pixel(&rgba, pixels, x, y);
+                    r.saturating_sub(g.max(b)) > 45 && [r, g, b, 255] != color
+                })
+            });
+            assert!(red_pin, "front pin should be visible");
+            if order[0] == c {
+                // The middle card's pin and right edge are both behind the blue image.
+                for x in 352..370 {
+                    assert_eq!(pixel(&rgba, pixels, x, 69), blue);
+                }
+            }
+            let press = |button| iced::Event::Mouse(ButtonPressed(button));
+            send_messages(&mut app, &mut input_cache, point, &[press(Button::Left)]);
+            assert_eq!(app.drag.as_ref().unwrap().hwnd, order[0].hwnd);
+            let _ = app.update(Message::DragEnd);
+            send_messages(&mut app, &mut input_cache, point, &[press(Button::Right)]);
+            assert!(app.menu.state.is_open_on(&order[0]));
+            app.menu.cancel();
+            assert_eq!(app.windows, original);
+            assert_eq!(app.previews.generation, generation);
+        }
+    }
+}
+
+#[test]
+fn transparent_margins_show_the_front_card_fill_over_the_back_image() {
+    for dark in [false, true] {
+        let mut app = overlapping_cards(dark);
+        let frame = app.previews.frames.get_mut(&3).unwrap();
+        frame.layout =
+            iced::widget::image::Handle::from_rgba(80, 200, [20, 70, 210, 255].repeat(80 * 200));
+        for scale in [1., 1.25, 1.5, 2.] {
+            let (pixels, rgba) = render_layout(&app, app.layout_viewport, scale);
+            let at = |x: f32| pixel(&rgba, pixels, (x * scale) as u32, (150. * scale) as u32);
+            assert_eq!(at(100.), [30, 180, 40, 255]);
+            assert_eq!(at(270.), [20, 70, 210, 255]);
+            let fill = app.palette().card_bg;
+            for (i, channel) in [fill.r, fill.g, fill.b].into_iter().enumerate() {
+                let expected = channel * 255. * fill.a + at(100.)[i] as f32 * (1. - fill.a);
+                assert!(at(180.)[i].abs_diff(expected.round() as u8) <= 2);
+            }
+        }
+    }
 }
 
 #[test]

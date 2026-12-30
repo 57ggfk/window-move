@@ -189,7 +189,10 @@ enum Message {
     WindowId(Option<iced::window::Id>),
     DesktopScreensChanged(Vec<crate::model::Screen>),
     DesktopWindowListChanged,
-    DesktopWindowPlacement(usize, Option<WindowPlacement>),
+    DesktopChanged {
+        placements: Vec<(WindowTarget, Option<WindowPlacement>)>,
+        reordered: bool,
+    },
     PreviewReady(usize, u64, Preview),
 }
 
@@ -199,6 +202,9 @@ struct App {
     blurred: bool,
     screens: Vec<Screen>,
     windows: Vec<WindowInfo>,
+    z_order: Vec<WindowTarget>,
+    z_order_deferred: bool,
+    recheck_order: std::sync::Arc<std::sync::atomic::AtomicBool>,
     view: ViewSelector,
     menu: WindowMenu,
     template_menu: menu::TemplateMenu,
@@ -372,6 +378,7 @@ impl App {
         self.previews.clear();
         self.windows
             .retain(|win| !is_ignored(win, &self.ignore_rules));
+        self.sync_z_order();
         self.selected = self
             .selected
             .filter(|hwnd| self.windows.iter().any(|win| win.hwnd == *hwnd));
@@ -465,7 +472,7 @@ impl App {
                 iced::Subscription::none()
             } else {
                 iced::Subscription::run_with(
-                    tracking::WatchDesktop::new(self.ignore_rules.clone()),
+                    tracking::WatchDesktop::new(self),
                     tracking::WatchDesktop::run,
                 )
             },

@@ -377,6 +377,7 @@ impl App {
                         .filter(|_| crate::win32::is_current(item.target));
                     task = iced::Task::batch([task, self.sync_window(item.target.hwnd, placement)]);
                 }
+                self.sync_z_order();
                 task
             }
             Err(error) => {

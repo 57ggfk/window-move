@@ -6,6 +6,7 @@ use super::ffi::{
 };
 use crate::ignore::{is_ignored, IgnoreRule};
 use crate::model::{Screen, WindowInfo, WindowPlacement, WindowState, WindowTarget, HWND};
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::mem;
 use std::os::windows::ffi::OsStringExt;
@@ -13,6 +14,75 @@ use std::path::PathBuf;
 
 pub fn is_current(target: WindowTarget) -> bool {
     unsafe { IsWindowVisible(target.hwnd) != 0 && window_pid(target.hwnd) == Some(target.pid) }
+}
+
+/// GetTopWindow starts at the front. EnumWindows supplies membership only.
+pub(crate) fn window_z_order(windows: &[WindowInfo]) -> Option<Vec<WindowTarget>> {
+    const GW_HWNDNEXT: u32 = 2;
+    let mut previous = 0;
+    let chain = std::iter::from_fn(|| {
+        previous = unsafe {
+            if previous == 0 {
+                super::ffi::GetTopWindow(0)
+            } else {
+                super::ffi::GetWindow(previous, GW_HWNDNEXT)
+            }
+        };
+        (previous != 0).then_some(previous)
+    });
+    filtered_z_order(windows.iter().map(WindowInfo::target), chain, is_current)
+}
+
+fn filtered_z_order(
+    targets: impl Iterator<Item = WindowTarget>,
+    chain: impl Iterator<Item = HWND>,
+    current: impl Fn(WindowTarget) -> bool,
+) -> Option<Vec<WindowTarget>> {
+    // Destruction or reparenting while walking the desktop can break the chain.
+    const MAX_STEPS: usize = 16_384;
+    let mut pending = HashMap::new();
+    for target in targets {
+        if pending.insert(target.hwnd, target).is_some() {
+            return None;
+        }
+    }
+    let mut order = Vec::with_capacity(pending.len());
+    if pending.is_empty() {
+        return Some(order);
+    }
+    let mut seen = HashSet::new();
+    for hwnd in chain.take(MAX_STEPS) {
+        if hwnd == 0 || !seen.insert(hwnd) {
+            break;
+        }
+        if let Some(target) = pending.remove(&hwnd) {
+            if !current(target) {
+                return None;
+            }
+            order.push(target);
+            if pending.is_empty() {
+                return Some(order);
+            }
+        }
+    }
+    None
+}
+
+#[test]
+fn z_chain_rejects_cycles_truncation_and_reuse() {
+    let a = WindowTarget { hwnd: 1, pid: 7 };
+    let b = WindowTarget { hwnd: 2, pid: 8 };
+    let sample =
+        |chain: &[usize]| filtered_z_order([a, b].into_iter(), chain.iter().copied(), |_| true);
+    assert_eq!(sample(&[8, 2, 11, 1]), Some(vec![b, a]));
+    assert_eq!(sample(&[1, 0, 2]), None);
+    assert_eq!(sample(&[1, 3, 1, 2]), None);
+    assert_eq!(sample(&[2]), None);
+    assert_eq!(
+        filtered_z_order([a, b].into_iter(), [1, 2].into_iter(), |t| t.pid == 7),
+        None
+    );
+    assert_eq!(filtered_z_order([a].into_iter(), 2.., |_| true), None);
 }
 
 /// A document can be renamed between a desktop snapshot and an action.
