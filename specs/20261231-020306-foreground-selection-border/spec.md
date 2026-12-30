@@ -20,6 +20,15 @@
 5. **渲染与缓存**：前景状态进入 `CanvasKey`；前台、选择、几何变化都能使描边层刷新。描边层只画边框，不改 `hit_test`、菜单目标或拖动手柄。不得修改事项 52 的真实 Z 序、搜索淡化和纯换序不重抓逻辑，除非为接入此独立层所必需。
 6. **边界**：若实现需要改动基础合成/渲染层而非在现有分层能力上增加独立层，停止并报告协调器转 Astra。
 
+## 实现落点（合并事项 50 后）
+
+- `src/win32/single_instance.rs:450–461`：`is_foreground` 保持“非最小化且 `GetForegroundWindow() == hwnd`”；`foreground_window_target` 复用该检查并补 `IsWindowVisible`，返回含 PID 的 `Option<WindowTarget>`。
+- `src/app/mod.rs:197,210`：新增 `Message::ForegroundChanged(Option<WindowTarget>)` 与 `App.foreground`。
+- `src/app/tracking.rs:43–81,142–183`：`DesktopSnapshot::observe_with_foreground` 独立比较前台；`WatchDesktop::run` 在顺序/位置不变时也发送轻量 `ForegroundChanged`，基线/窗口列表消息已携带前台时不重复发送；`:202,226–228,366` 在基线、`sync_foreground` 与 `refresh` 同步真实前台。
+- `src/app/update.rs:117–130,562`：`Focus`/`Blur` 立即同步真实前台；`ForegroundChanged` 只更新状态，不触发刷新或抓图。
+- `src/app/commands.rs:227,255`：`activate_card` 与 `perform_action` 完成后同步真实前台。
+- `src/app/canvas.rs:143,168,553–563,703,773,778–797`：`LayoutCanvas`/`CanvasKey` 携带前台；`foreground_card` 仅允许主选中、单选、非最小化、`WindowTarget`（HWND+PID）等于前台；独立层在所有卡片层之后、滚动条/最小化条带/菜单之前提交，复用 `paint_card_stroke` 内描；拖动时沿用 `drag_border` 2.5，拖动其他卡片时让拖动框优先。
+
 ## 验收
 
 - 使用真实 Tiny Skia 渲染两张相交实色图片，逐边检查前景选中卡片的完整边框连续性、交叠内部颜色和命中仍为前窗；覆盖深/浅色与多个缩放比例。
