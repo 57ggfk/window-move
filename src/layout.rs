@@ -3,6 +3,7 @@
 pub(crate) mod strip;
 use crate::model::{Rect, Screen, WindowInfo, WindowState};
 use crate::search::window_matches_query;
+use iced::{Point, Rectangle, Size};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum LayoutDirection {
@@ -201,6 +202,81 @@ pub fn scrolled_layout(
         }
     }
     (geo, clamped, max_scroll)
+}
+
+/// Width of the layout view scrollbar, matching iced's default scrollable rail.
+pub const SCROLLBAR_WIDTH: f32 = 10.0;
+/// Corner radius of the rail and thumb, matching iced's default scrollable border.
+pub const SCROLLBAR_RADIUS: f32 = 2.0;
+/// Minimum thumb height so it stays easy to grab.
+pub const SCROLLBAR_MIN_THUMB: f32 = 30.0;
+
+/// Vertical layout scrollbar geometry in canvas coordinates, shared by drawing
+/// and hit testing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LayoutScrollbar {
+    pub track: Rectangle,
+    pub thumb: Rectangle,
+    pub max_scroll: i32,
+}
+
+impl LayoutScrollbar {
+    /// Whether `point` (canvas coordinates) is on the interactive rail.
+    pub fn hit(&self, point: Point) -> bool {
+        self.track.contains(point)
+    }
+
+    /// Grab ratio inside the thumb; pressing the empty rail centers the thumb.
+    pub fn grab_at(&self, point: Point) -> f32 {
+        if self.thumb.contains(point) {
+            ((point.y - self.thumb.y) / self.thumb.height).clamp(0.0, 1.0)
+        } else {
+            0.5
+        }
+    }
+
+    /// Absolute scroll offset for a pointer at canvas `y` while dragging with
+    /// `grab`. Without thumb travel the current offset is kept (no division).
+    pub fn scroll_offset(&self, y: f32, grab: f32, current: i32) -> i32 {
+        let travel = self.track.height - self.thumb.height;
+        if travel <= 0.0 || self.max_scroll <= 0 {
+            return current.clamp(0, self.max_scroll.max(0));
+        }
+        let ratio = (y - self.track.y - self.thumb.height * grab.clamp(0.0, 1.0)) / travel;
+        let offset = (ratio.clamp(0.0, 1.0) * self.max_scroll as f32).round() as i32;
+        offset.clamp(0, self.max_scroll)
+    }
+}
+
+/// Compute the layout vertical scrollbar when the content overflows `max_scroll`.
+pub fn layout_scrollbar(
+    width: f32,
+    height: f32,
+    scroll: i32,
+    max_scroll: i32,
+) -> Option<LayoutScrollbar> {
+    if max_scroll <= 0 || width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    let track = Rectangle::new(
+        Point::new((width - SCROLLBAR_WIDTH).max(0.0), 0.0),
+        Size::new(SCROLLBAR_WIDTH.min(width), height),
+    );
+    let content_height = track.height + max_scroll as f32;
+    let thumb_height = (track.height * track.height / content_height)
+        .clamp(SCROLLBAR_MIN_THUMB.min(track.height), track.height);
+    let travel = track.height - thumb_height;
+    let clamped = scroll.clamp(0, max_scroll) as f32;
+    let thumb_offset = travel * (clamped / max_scroll as f32);
+    let thumb = Rectangle::new(
+        Point::new(track.x, track.y + thumb_offset),
+        Size::new(track.width, thumb_height),
+    );
+    Some(LayoutScrollbar {
+        track,
+        thumb,
+        max_scroll,
+    })
 }
 
 pub fn hit_test<'a>(
