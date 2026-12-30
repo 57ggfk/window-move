@@ -50,6 +50,26 @@ pub(super) struct MonitorInfo {
 }
 
 #[repr(C)]
+pub(super) struct IconInfo {
+    pub(super) icon: i32,
+    pub(super) x_hotspot: u32,
+    pub(super) y_hotspot: u32,
+    pub(super) mask: usize,
+    pub(super) color: usize,
+}
+
+#[repr(C)]
+pub(super) struct Bitmap {
+    pub(super) kind: i32,
+    pub(super) width: i32,
+    pub(super) height: i32,
+    pub(super) width_bytes: i32,
+    pub(super) planes: u16,
+    pub(super) bits_pixel: u16,
+    pub(super) bits: *mut c_void,
+}
+
+#[repr(C)]
 pub(super) struct WndClassW {
     pub(super) style: u32,
     pub(super) wnd_proc: Option<unsafe extern "system" fn(HWND, u32, usize, isize) -> isize>,
@@ -174,6 +194,7 @@ extern "system" {
         brush: *mut c_void,
         flags: u32,
     ) -> i32;
+    pub(super) fn GetIconInfo(icon: usize, info: *mut IconInfo) -> i32;
     pub(super) fn DestroyIcon(icon: usize) -> i32;
 }
 
@@ -201,6 +222,7 @@ extern "system" {
     ) -> *mut c_void;
     pub(super) fn SelectObject(dc: HDC, object: *mut c_void) -> *mut c_void;
     pub(super) fn DeleteObject(object: *mut c_void) -> i32;
+    pub(super) fn GetObjectW(object: *mut c_void, size: i32, buffer: *mut c_void) -> i32;
     pub(super) fn DeleteDC(dc: HDC) -> i32;
     pub(super) fn GetStockObject(index: i32) -> *mut c_void;
     pub(super) fn GdiFlush() -> i32;

@@ -6,12 +6,72 @@ use crate::model::{Rect, WindowInfo, WindowState, LIST_PREVIEW_WIDTH};
 use crate::win32;
 use iced::widget::image;
 use iced::Task;
+use placeholder::private_preview;
 pub(super) use placeholder::pushpin;
-use placeholder::{fallback_icon, notepad_placeholder, pending_preview, private_preview};
+pub(super) use placeholder::{
+    draw_window_placeholder, fallback_icon, IconPlacement, PlaceholderCanvas,
+};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-pub(super) const PUSHPIN_EDGE: f32 = 16.0;
+pub(super) fn list_icon_placement(mode: ThumbnailMode) -> IconPlacement {
+    IconPlacement::Centered {
+        edge: match mode {
+            ThumbnailMode::Large => 32.0,
+            ThumbnailMode::Small => 24.0,
+            ThumbnailMode::Compact => 32.0,
+        },
+    }
+}
+
+pub(super) fn list_pin_edge(mode: ThumbnailMode) -> f32 {
+    match mode {
+        ThumbnailMode::Large => 18.0,
+        ThumbnailMode::Small => 16.0,
+        ThumbnailMode::Compact => 10.0,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LayoutCardTier {
+    Small,
+    Medium,
+    Large,
+}
+
+pub(super) fn layout_card_tier(size: iced::Size) -> LayoutCardTier {
+    if size.width < 160.0 || size.height < 100.0 {
+        LayoutCardTier::Small
+    } else if size.width >= 280.0 && size.height >= 180.0 {
+        LayoutCardTier::Large
+    } else {
+        LayoutCardTier::Medium
+    }
+}
+
+pub(super) fn layout_icon_placement(size: iced::Size) -> IconPlacement {
+    match layout_card_tier(size) {
+        LayoutCardTier::Small => IconPlacement::Centered { edge: 24.0 },
+        LayoutCardTier::Medium => IconPlacement::TopLeft {
+            edge: 20.0,
+            inset: 5.0,
+            top: 3.0,
+        },
+        LayoutCardTier::Large => IconPlacement::TopLeft {
+            edge: 24.0,
+            inset: 6.0,
+            top: 3.0,
+        },
+    }
+}
+
+pub(super) fn layout_pin_edge(size: iced::Size) -> f32 {
+    match layout_card_tier(size) {
+        LayoutCardTier::Small => 16.0,
+        LayoutCardTier::Medium => 20.0,
+        LayoutCardTier::Large => 24.0,
+    }
+}
 
 pub(super) fn fitted_size(handle: &image::Handle, available: iced::Size) -> iced::Size {
     match handle {
@@ -72,6 +132,12 @@ pub(super) enum Source {
     Icon,
 }
 
+#[derive(Debug, PartialEq)]
+pub(super) enum Picture<'a> {
+    Image(&'a image::Handle),
+    Placeholder { icon: Option<&'a image::Handle> },
+}
+
 impl Source {
     pub(super) fn for_window(self, win: &WindowInfo) -> Self {
         if win.state == WindowState::Minimized {
@@ -81,24 +147,43 @@ impl Source {
         }
     }
 
-    pub(super) fn image(self, preview: Option<&Preview>, view: ViewMode) -> &image::Handle {
-        if let Some(frame) = preview.filter(|frame| frame.source == self) {
-            return match view {
-                ViewMode::List => &frame.list,
-                ViewMode::Layout => &frame.layout,
-            };
-        }
+    pub(super) fn picture<'a>(self, preview: Option<&'a Preview>, view: ViewMode) -> Picture<'a> {
+        let frame = preview.filter(|frame| frame.source == self);
         match self {
-            Self::Normal => pending_preview(),
-            Self::Glass | Self::Hidden => private_preview(),
-            Self::Icon => fallback_icon(),
+            Self::Normal => match frame {
+                Some(frame) if frame.captured => Picture::Image(match view {
+                    ViewMode::List => &frame.list,
+                    ViewMode::Layout => &frame.layout,
+                }),
+                Some(frame) => Picture::Placeholder {
+                    icon: frame.icon.as_ref(),
+                },
+                None => Picture::Placeholder { icon: None },
+            },
+            Self::Icon => Picture::Placeholder {
+                icon: frame.and_then(|frame| frame.icon.as_ref()),
+            },
+            Self::Glass | Self::Hidden => Picture::Image(match frame {
+                Some(frame) => match view {
+                    ViewMode::List => &frame.list,
+                    ViewMode::Layout => &frame.layout,
+                },
+                None => private_preview(),
+            }),
         }
+    }
+
+    pub(super) fn icon<'a>(self, preview: Option<&'a Preview>) -> Option<&'a image::Handle> {
+        (self == Self::Icon)
+            .then(|| preview.filter(|frame| frame.source == Self::Icon))
+            .flatten()
+            .and_then(|frame| frame.icon.as_ref())
     }
 }
 
 // The same thumbnail tier may cover a different window or aspect ratio
 // after a list refresh. Pure translations on one screen can reuse pixels.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PreviewSource {
     Icon(u32),
     Frame {
@@ -123,12 +208,20 @@ impl PreviewSource {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RequestKind {
+    Frame,
+    IconOnly,
+}
+
 pub(super) struct PreviewRequest {
     pub(super) source: Source,
     pub(super) generation: u64,
     window: PreviewSource,
     active: Arc<()>,
     width: i32,
+    icon_width: i32,
+    kind: RequestKind,
     upgrade: bool,
 }
 
@@ -138,15 +231,30 @@ pub(super) struct Preview {
     pub(super) list: image::Handle,
     pub(super) layout: image::Handle,
     pub(super) captured: bool,
+    pub(super) icon: Option<image::Handle>,
 }
 
 impl Preview {
     fn shared(source: Source, handle: image::Handle, captured: bool) -> Self {
+        let icon = (source == Source::Icon).then(|| handle.clone());
         Self {
             source,
             list: handle.clone(),
             layout: handle,
             captured,
+            icon,
+        }
+    }
+
+    fn icon(source: Source, icon: Option<image::Handle>) -> Self {
+        static EMPTY: std::sync::OnceLock<image::Handle> = std::sync::OnceLock::new();
+        let empty = EMPTY.get_or_init(|| image::Handle::from_rgba(1, 1, vec![0; 4]));
+        Self {
+            source,
+            list: empty.clone(),
+            layout: empty.clone(),
+            captured: false,
+            icon,
         }
     }
 
@@ -155,14 +263,14 @@ impl Preview {
         rules: &[IgnoreRule],
         source: Source,
         width: i32,
+        icon_width: i32,
         active: impl Fn() -> bool,
     ) -> Self {
         let mode = match source {
             Source::Icon => {
                 let icon = win32::window_icon(win.hwnd, width)
-                    .map(|pixels| image::Handle::from_rgba(width as u32, width as u32, pixels))
-                    .unwrap_or_else(|| fallback_icon().clone());
-                return Self::shared(source, icon, false);
+                    .map(|icon| image::Handle::from_rgba(icon.width, icon.height, icon.pixels));
+                return Self::icon(source, icon);
             }
             Source::Hidden => return Self::shared(source, private_preview().clone(), false),
             Source::Glass => PrivacyMode::Glass,
@@ -183,21 +291,15 @@ impl Preview {
         if source == Source::Glass || !active() {
             return Self::shared(source, private_preview().clone(), false);
         }
-        let rect = win.rect;
-        let icon = win32::window_icon(win.hwnd, win32::ICON_SIZE);
-        let list = notepad_placeholder(240, 136, icon.as_deref());
-        let layout = {
-            let ratio = rect.width().max(1) as f32 / rect.height().max(1) as f32;
-            let width = (160.0 * ratio).round().clamp(128.0, 560.0) as usize;
-            let height = (width as f32 / ratio).round().clamp(96.0, 384.0) as usize;
-            notepad_placeholder(width, height, icon.as_deref())
-        };
-        Self {
-            source,
-            list,
-            layout,
-            captured: false,
-        }
+        let icon = win32::window_icon(win.hwnd, icon_width)
+            .map(|icon| image::Handle::from_rgba(icon.width, icon.height, icon.pixels));
+        Self::icon(source, icon)
+    }
+
+    fn icon_only(win: &WindowInfo, source: Source, width: i32) -> Self {
+        let icon = win32::window_icon(win.hwnd, width)
+            .map(|icon| image::Handle::from_rgba(icon.width, icon.height, icon.pixels));
+        Self::icon(source, icon)
     }
 }
 
@@ -248,24 +350,25 @@ impl PreviewCache {
         }
     }
 
-    pub(super) fn accept(&mut self, hwnd: usize, generation: u64, preview: Preview) {
+    pub(super) fn accept(&mut self, hwnd: usize, generation: u64, preview: Preview) -> bool {
         let Some(request) = self.requests.get(&hwnd) else {
-            return;
+            return false;
         };
         if request.generation != generation || request.source != preview.source {
-            return;
+            return false;
         }
         if preview.captured && request.source != self.source {
-            return;
+            return false;
         }
         if !preview.captured
             && request.upgrade
             && self.frames.get(&hwnd).is_some_and(|item| item.captured)
         {
-            return;
+            return false;
         }
         self.frames.insert(hwnd, preview);
         self.revision += 1;
+        true
     }
 }
 
@@ -282,10 +385,41 @@ impl App {
     }
 
     pub(super) fn capture_previews(&mut self) -> Task<Message> {
-        self.request_previews(None)
+        self.request_previews_with(None, false)
     }
 
     pub(super) fn request_previews(&mut self, target: Option<usize>) -> Task<Message> {
+        self.request_previews_with(target, false)
+    }
+
+    pub(super) fn refresh_icons(&mut self) -> Task<Message> {
+        self.request_previews_with(None, true)
+    }
+
+    fn icon_request_width(
+        &self,
+        win: &WindowInfo,
+        source: Source,
+        geometry: Option<&crate::layout::LayoutGeometry>,
+    ) -> i32 {
+        let edge = match source {
+            Source::Icon if self.view.mode() == ViewMode::Layout => 22.0,
+            Source::Icon => list_icon_placement(self.thumb).edge(),
+            Source::Normal => match self.view.mode() {
+                ViewMode::List => list_icon_placement(self.thumb).edge(),
+                ViewMode::Layout => geometry.map_or(24.0, |geometry| {
+                    let card = crate::layout::layout_card_rect(win, geometry);
+                    let size =
+                        iced::Size::new(card.width().max(0) as f32, card.height().max(0) as f32);
+                    layout_icon_placement(size).edge()
+                }),
+            },
+            Source::Glass | Source::Hidden => 0.0,
+        };
+        (edge * self.display_scale).round().clamp(16.0, 128.0) as i32
+    }
+
+    fn request_previews_with(&mut self, target: Option<usize>, icons_only: bool) -> Task<Message> {
         if self.hidden() {
             return Task::none();
         }
@@ -338,21 +472,59 @@ impl App {
                 .as_ref()
                 .and_then(|geo| geo.scales.get(win.screen))
                 .map(|scale| scale * self.display_scale);
-            let width = match source {
-                Source::Icon => (win32::ICON_SIZE as f32 * self.display_scale)
-                    .round()
-                    .clamp(32., 128.) as i32,
+            let icon_width = self.icon_request_width(win, source, geometry.as_ref());
+            let capture_width = match source {
+                Source::Icon => icon_width,
                 Source::Normal => preview_width(rect, scale),
-                _ => 0,
+                Source::Glass | Source::Hidden => 0,
             };
-            if (target.is_none() || source == Source::Icon)
+            let failed_normal = source == Source::Normal
                 && self
                     .previews
-                    .requests
+                    .frames
                     .get(&hwnd)
-                    .is_some_and(|request| request.window == window && request.width >= width)
-            {
-                continue;
+                    .is_some_and(|frame| frame.source == Source::Normal && !frame.captured);
+            let kind = if icons_only {
+                if source == Source::Icon {
+                    RequestKind::Frame
+                } else if failed_normal {
+                    RequestKind::IconOnly
+                } else {
+                    continue;
+                }
+            } else if failed_normal && target.is_none() {
+                RequestKind::IconOnly
+            } else {
+                RequestKind::Frame
+            };
+            let width = match kind {
+                RequestKind::Frame => capture_width,
+                RequestKind::IconOnly => icon_width,
+            };
+            if target.is_none() || source == Source::Icon || kind == RequestKind::IconOnly {
+                let cached = self.previews.requests.get(&hwnd).is_some_and(|request| {
+                    let width_covered = request.width >= width;
+                    let icon_covered = match kind {
+                        RequestKind::IconOnly => request.icon_width >= icon_width,
+                        RequestKind::Frame if source == Source::Icon => width_covered,
+                        RequestKind::Frame => {
+                            width_covered
+                                && (request.icon_width >= icon_width
+                                    || self
+                                        .previews
+                                        .frames
+                                        .get(&hwnd)
+                                        .is_some_and(|frame| frame.captured))
+                        }
+                    };
+                    request.window == window
+                        && request.kind == kind
+                        && width_covered
+                        && icon_covered
+                });
+                if cached {
+                    continue;
+                }
             }
             if source == Source::Glass
                 || self
@@ -369,6 +541,8 @@ impl App {
                 window,
                 active: Arc::new(()),
                 width,
+                icon_width,
+                kind,
                 upgrade: target.is_none() && self.previews.frames.contains_key(&hwnd),
             };
             // Clearing or replacing the request cancels even jobs that have
@@ -390,7 +564,12 @@ impl App {
                     if !active() {
                         return None;
                     }
-                    let frame = Preview::capture(&win, &rules, source, width, active);
+                    let frame = match kind {
+                        RequestKind::Frame => {
+                            Preview::capture(&win, &rules, source, width, icon_width, &active)
+                        }
+                        RequestKind::IconOnly => Preview::icon_only(&win, source, width),
+                    };
                     active().then_some(Message::PreviewReady(hwnd, generation, frame))
                 })
                 .and_then(Task::done),
@@ -409,6 +588,7 @@ fn failed_upgrade_and_late_result_cannot_replace_a_valid_frame() {
         list: handle.clone(),
         layout: handle,
         captured: true,
+        icon: None,
     };
     cache.frames.insert(42, frame.clone());
     cache.requests.insert(
@@ -424,6 +604,8 @@ fn failed_upgrade_and_late_result_cannot_replace_a_valid_frame() {
             active: Arc::new(()),
             generation: 3,
             width: 640,
+            icon_width: 32,
+            kind: RequestKind::Frame,
             upgrade: true,
         },
     );
@@ -471,6 +653,7 @@ fn privacy_mode_clears_cache_and_rejects_late_previews() {
             list: handle.clone(),
             layout: handle,
             captured: true,
+            icon: None,
         },
     );
     let _ = app.capture_previews();
@@ -485,7 +668,438 @@ fn privacy_mode_clears_cache_and_rejects_late_previews() {
             list: image::Handle::from_rgba(1, 1, vec![0; 4]),
             layout: image::Handle::from_rgba(1, 1, vec![0; 4]),
             captured: true,
+            icon: None,
         },
     );
     assert!(app.previews.frames.is_empty());
+}
+
+fn preview_window(
+    hwnd: usize,
+    pid: u32,
+    rect: Rect,
+    state: WindowState,
+) -> crate::model::WindowInfo {
+    crate::model::WindowInfo {
+        hwnd,
+        pid,
+        title: format!("Fixture {hwnd}"),
+        program: "fixture".into(),
+        screen: 0,
+        rect,
+        state,
+        topmost: false,
+    }
+}
+
+fn preview_test_app(windows: Vec<crate::model::WindowInfo>) -> App {
+    App {
+        screens: vec![crate::model::Screen {
+            monitor: 1,
+            rect: Rect {
+                left: 0,
+                top: 0,
+                right: 1600,
+                bottom: 1000,
+            },
+            primary: true,
+            work_rect: None,
+            dpi: 96,
+        }],
+        windows,
+        ..App::default()
+    }
+}
+
+fn completed_request(
+    win: &crate::model::WindowInfo,
+    source: Source,
+    width: i32,
+    icon_width: i32,
+    generation: u64,
+) -> PreviewRequest {
+    PreviewRequest {
+        source,
+        generation,
+        window: PreviewSource::new(win, source),
+        active: Arc::new(()),
+        width,
+        icon_width,
+        kind: RequestKind::Frame,
+        upgrade: false,
+    }
+}
+
+fn failed_preview() -> Preview {
+    let empty = image::Handle::from_rgba(1, 1, vec![0; 4]);
+    let icon = image::Handle::from_rgba(2, 2, vec![255; 16]);
+    Preview {
+        source: Source::Normal,
+        list: empty.clone(),
+        layout: empty,
+        captured: false,
+        icon: Some(icon),
+    }
+}
+
+fn captured_preview() -> Preview {
+    let handle = image::Handle::from_rgba(4, 4, vec![255; 64]);
+    Preview {
+        source: Source::Normal,
+        list: handle.clone(),
+        layout: handle,
+        captured: true,
+        icon: None,
+    }
+}
+
+fn icon_preview() -> Preview {
+    let icon = image::Handle::from_rgba(2, 2, vec![255; 16]);
+    Preview {
+        source: Source::Icon,
+        list: icon.clone(),
+        layout: icon.clone(),
+        captured: false,
+        icon: Some(icon),
+    }
+}
+
+#[test]
+fn icon_placement_thresholds_match_the_confirmed_mockups() {
+    for (mode, edge, pin) in [
+        (ThumbnailMode::Large, 32.0, 18.0),
+        (ThumbnailMode::Small, 24.0, 16.0),
+        (ThumbnailMode::Compact, 32.0, 10.0),
+    ] {
+        assert_eq!(list_icon_placement(mode), IconPlacement::Centered { edge });
+        assert_eq!(list_pin_edge(mode), pin);
+    }
+    assert_eq!(
+        layout_card_tier(iced::Size::new(120.0, 76.0)),
+        LayoutCardTier::Small
+    );
+    assert_eq!(
+        layout_card_tier(iced::Size::new(200.0, 126.0)),
+        LayoutCardTier::Medium
+    );
+    assert_eq!(
+        layout_card_tier(iced::Size::new(320.0, 200.0)),
+        LayoutCardTier::Large
+    );
+    assert_eq!(
+        layout_card_tier(iced::Size::new(159.9, 100.0)),
+        LayoutCardTier::Small
+    );
+    assert_eq!(
+        layout_card_tier(iced::Size::new(160.0, 99.9)),
+        LayoutCardTier::Small
+    );
+    assert_eq!(
+        layout_card_tier(iced::Size::new(160.0, 100.0)),
+        LayoutCardTier::Medium
+    );
+    assert_eq!(
+        layout_card_tier(iced::Size::new(279.9, 180.0)),
+        LayoutCardTier::Medium
+    );
+    assert_eq!(
+        layout_card_tier(iced::Size::new(280.0, 179.9)),
+        LayoutCardTier::Medium
+    );
+    assert_eq!(
+        layout_card_tier(iced::Size::new(280.0, 180.0)),
+        LayoutCardTier::Large
+    );
+    assert_eq!(
+        layout_icon_placement(iced::Size::new(120.0, 76.0)),
+        IconPlacement::Centered { edge: 24.0 }
+    );
+    assert_eq!(
+        layout_icon_placement(iced::Size::new(200.0, 126.0)),
+        IconPlacement::TopLeft {
+            edge: 20.0,
+            inset: 5.0,
+            top: 3.0,
+        }
+    );
+    assert_eq!(
+        layout_icon_placement(iced::Size::new(320.0, 200.0)),
+        IconPlacement::TopLeft {
+            edge: 24.0,
+            inset: 6.0,
+            top: 3.0,
+        }
+    );
+    assert_eq!(layout_pin_edge(iced::Size::new(120.0, 76.0)), 16.0);
+    assert_eq!(layout_pin_edge(iced::Size::new(200.0, 126.0)), 20.0);
+    assert_eq!(layout_pin_edge(iced::Size::new(320.0, 200.0)), 24.0);
+}
+
+#[test]
+fn icon_request_width_tracks_scale_and_card_tier() {
+    let rect = Rect {
+        left: 0,
+        top: 0,
+        right: 640,
+        bottom: 400,
+    };
+    let mut app = preview_test_app(vec![preview_window(11, 101, rect, WindowState::Normal)]);
+    let win = app.windows[0].clone();
+    for (scale, large, small, compact) in [
+        (1.0, 32, 24, 32),
+        (1.25, 40, 30, 40),
+        (1.5, 48, 36, 48),
+        (2.0, 64, 48, 64),
+    ] {
+        app.display_scale = scale;
+        app.thumb = ThumbnailMode::Large;
+        assert_eq!(app.icon_request_width(&win, Source::Normal, None), large);
+        assert_eq!(app.icon_request_width(&win, Source::Icon, None), large);
+        app.thumb = ThumbnailMode::Small;
+        assert_eq!(app.icon_request_width(&win, Source::Normal, None), small);
+        assert_eq!(app.icon_request_width(&win, Source::Icon, None), small);
+        app.thumb = ThumbnailMode::Compact;
+        assert_eq!(app.icon_request_width(&win, Source::Icon, None), compact);
+    }
+
+    app.thumb = ThumbnailMode::Large;
+    app.display_scale = 1.0;
+    app.view
+        .group
+        .update(super::toggle_group::Event::Toggle(ViewMode::Layout));
+    app.layout_viewport = iced::Size::new(840.0, 540.0);
+    let geometry = app.layout_geo().0;
+    for (card_size, edge) in [((240, 152), 24), ((400, 252), 20), ((640, 400), 24)] {
+        let card_win = preview_window(
+            99,
+            999,
+            Rect {
+                left: 0,
+                top: 0,
+                right: card_size.0,
+                bottom: card_size.1,
+            },
+            WindowState::Normal,
+        );
+        let card = crate::layout::layout_card_rect(&card_win, &geometry);
+        assert_eq!(
+            (card.width(), card.height()),
+            (card_size.0 / 2, card_size.1 / 2)
+        );
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            app.display_scale = scale;
+            assert_eq!(
+                app.icon_request_width(&card_win, Source::Normal, Some(&geometry)),
+                (edge as f32 * scale).round() as i32
+            );
+        }
+    }
+    app.display_scale = 2.0;
+    assert_eq!(
+        app.icon_request_width(&win, Source::Icon, Some(&geometry)),
+        44
+    );
+}
+
+#[test]
+fn refresh_icons_only_requests_failed_minimized_and_compact_icons() {
+    let rect = Rect {
+        left: 0,
+        top: 0,
+        right: 640,
+        bottom: 400,
+    };
+    let mut app = preview_test_app(vec![
+        preview_window(11, 101, rect, WindowState::Normal),
+        preview_window(22, 102, rect, WindowState::Normal),
+        preview_window(33, 103, rect, WindowState::Minimized),
+    ]);
+    app.thumb = ThumbnailMode::Large;
+    app.display_scale = 1.0;
+    for win in &app.windows {
+        let source = Source::Normal.for_window(win);
+        let (width, icon_width) = if source == Source::Icon {
+            (32, 32)
+        } else {
+            (preview_width(win.rect, None), 32)
+        };
+        app.previews.requests.insert(
+            win.hwnd,
+            completed_request(win, source, width, icon_width, 7),
+        );
+    }
+    app.previews.frames.insert(11, failed_preview());
+    app.previews.frames.insert(22, captured_preview());
+    app.previews.frames.insert(33, icon_preview());
+
+    let work = app.update(Message::DisplayScale(1.5));
+    assert!(work.units() > 0);
+    let failed = &app.previews.requests[&11];
+    assert_eq!(failed.kind, RequestKind::IconOnly);
+    assert_eq!(failed.source, Source::Normal);
+    assert_eq!((failed.width, failed.icon_width), (48, 48));
+    let captured = &app.previews.requests[&22];
+    assert_eq!(captured.kind, RequestKind::Frame);
+    assert_eq!(captured.generation, 7);
+    assert_eq!(captured.width, preview_width(rect, None));
+    let minimized = &app.previews.requests[&33];
+    assert_eq!(minimized.kind, RequestKind::Frame);
+    assert_eq!(minimized.source, Source::Icon);
+    assert_eq!(minimized.window, PreviewSource::Icon(103));
+    assert_eq!((minimized.width, minimized.icon_width), (48, 48));
+
+    let generation = failed.generation;
+    let repeat = app.capture_previews();
+    assert_eq!(repeat.units(), 0);
+    assert_eq!(app.previews.requests[&11].generation, generation);
+    assert_eq!(app.previews.requests[&11].kind, RequestKind::IconOnly);
+
+    app.thumb = ThumbnailMode::Compact;
+    app.previews.source = Source::Icon;
+    for win in &app.windows {
+        app.previews
+            .requests
+            .insert(win.hwnd, completed_request(win, Source::Icon, 48, 48, 9));
+        app.previews.frames.insert(win.hwnd, icon_preview());
+    }
+    let compact = app.update(Message::DisplayScale(2.0));
+    assert!(compact.units() > 0);
+    for win in &app.windows {
+        let request = &app.previews.requests[&win.hwnd];
+        assert_eq!(request.source, Source::Icon);
+        assert_eq!(request.kind, RequestKind::Frame);
+        assert_eq!(request.window, PreviewSource::Icon(win.pid));
+        assert_eq!((request.width, request.icon_width), (64, 64));
+    }
+}
+
+#[test]
+fn layout_scale_refreshes_captured_frames_and_keeps_failed_icons_only() {
+    let small = Rect {
+        left: 0,
+        top: 0,
+        right: 240,
+        bottom: 152,
+    };
+    let large = Rect {
+        left: 0,
+        top: 0,
+        right: 1280,
+        bottom: 800,
+    };
+    let mut app = preview_test_app(vec![
+        preview_window(11, 101, small, WindowState::Normal),
+        preview_window(22, 102, large, WindowState::Normal),
+    ]);
+    app.view
+        .group
+        .update(super::toggle_group::Event::Toggle(ViewMode::Layout));
+    app.layout_viewport = iced::Size::new(840.0, 540.0);
+    app.display_scale = 1.0;
+    let geometry = app.layout_geo().0;
+    let scale = geometry.scales[0];
+    app.previews.requests.insert(
+        11,
+        completed_request(
+            &app.windows[0],
+            Source::Normal,
+            preview_width(small, Some(scale)),
+            24,
+            3,
+        ),
+    );
+    app.previews.requests.insert(
+        22,
+        completed_request(
+            &app.windows[1],
+            Source::Normal,
+            preview_width(large, Some(scale)),
+            24,
+            3,
+        ),
+    );
+    app.previews.frames.insert(11, failed_preview());
+    app.previews.frames.insert(22, captured_preview());
+
+    let work = app.update(Message::DisplayScale(2.0));
+    assert!(work.units() > 0);
+    let failed = &app.previews.requests[&11];
+    assert_eq!(failed.kind, RequestKind::IconOnly);
+    assert_eq!(failed.source, Source::Normal);
+    assert_eq!((failed.width, failed.icon_width), (48, 48));
+    let captured = &app.previews.requests[&22];
+    assert_eq!(captured.kind, RequestKind::Frame);
+    assert_eq!(captured.source, Source::Normal);
+    assert_eq!(captured.width, preview_width(large, Some(scale * 2.0)));
+    assert!(captured.width > preview_width(large, Some(scale)));
+}
+
+#[test]
+fn picture_selection_separates_waiting_failure_icons_and_private_frames() {
+    let empty = image::Handle::from_rgba(1, 1, vec![0; 4]);
+    let icon = image::Handle::from_rgba(2, 2, vec![255; 16]);
+    assert_eq!(
+        Source::Normal.picture(None, ViewMode::List),
+        Picture::Placeholder { icon: None }
+    );
+    assert_eq!(
+        Source::Normal.picture(None, ViewMode::Layout),
+        Picture::Placeholder { icon: None }
+    );
+    let failed = Preview {
+        source: Source::Normal,
+        list: empty.clone(),
+        layout: empty.clone(),
+        captured: false,
+        icon: Some(icon.clone()),
+    };
+    for view in [ViewMode::List, ViewMode::Layout] {
+        assert_eq!(
+            Source::Normal.picture(Some(&failed), view),
+            Picture::Placeholder { icon: Some(&icon) }
+        );
+    }
+    let captured = Preview {
+        source: Source::Normal,
+        list: image::Handle::from_rgba(4, 4, vec![255; 64]),
+        layout: image::Handle::from_rgba(4, 4, vec![255; 64]),
+        captured: true,
+        icon: None,
+    };
+    assert_eq!(
+        Source::Normal.picture(Some(&captured), ViewMode::List),
+        Picture::Image(&captured.list)
+    );
+    assert_eq!(
+        Source::Normal.picture(Some(&captured), ViewMode::Layout),
+        Picture::Image(&captured.layout)
+    );
+    assert_eq!(
+        Source::Icon.picture(Some(&captured), ViewMode::List),
+        Picture::Placeholder { icon: None }
+    );
+    assert_eq!(
+        Source::Icon.picture(Some(&failed), ViewMode::List),
+        Picture::Placeholder { icon: None }
+    );
+    let icon_frame = Preview {
+        source: Source::Icon,
+        list: empty.clone(),
+        layout: empty,
+        captured: false,
+        icon: Some(icon.clone()),
+    };
+    assert_eq!(
+        Source::Icon.picture(Some(&icon_frame), ViewMode::List),
+        Picture::Placeholder { icon: Some(&icon) }
+    );
+    assert_eq!(Source::Icon.icon(Some(&icon_frame)), Some(&icon));
+    assert_eq!(Source::Icon.icon(Some(&captured)), None);
+    assert_eq!(Source::Normal.icon(Some(&icon_frame)), None);
+    let glass = Source::Glass.picture(Some(&captured), ViewMode::List);
+    assert!(matches!(glass, Picture::Image(_)));
+    assert_ne!(glass, Picture::Image(&captured.list));
+    let hidden = Source::Hidden.picture(Some(&captured), ViewMode::Layout);
+    assert!(matches!(hidden, Picture::Image(_)));
+    assert_ne!(hidden, Picture::Image(&captured.layout));
 }

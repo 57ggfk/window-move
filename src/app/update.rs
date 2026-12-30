@@ -410,12 +410,11 @@ impl App {
             Message::DisplayScale(scale) => {
                 self.display_scale = scale;
                 self.list_drag_end();
-                if self.view.mode() == ViewMode::Layout
-                    || self.thumb == super::ThumbnailMode::Compact
-                {
-                    self.menu.cancel();
+                self.menu.cancel();
+                if self.view.mode() == ViewMode::Layout {
                     return self.capture_previews();
                 }
+                return self.refresh_icons();
             }
             Message::Query(q) => {
                 self.menu.cancel();

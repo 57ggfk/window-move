@@ -1,7 +1,8 @@
 use super::ffi::{
-    BitmapInfoHeader, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, DestroyIcon,
-    DrawIconEx, ExtractIconExW, GdiFlush, GetClassLongPtrW, GetStockObject, PrintWindow,
-    SelectObject, SendMessageTimeoutW, SetBrushOrgEx, SetStretchBltMode, StretchBlt, HDC,
+    Bitmap as NativeBitmap, BitmapInfoHeader, CreateCompatibleDC, CreateDIBSection, DeleteDC,
+    DeleteObject, DestroyIcon, DrawIconEx, ExtractIconExW, GdiFlush, GetClassLongPtrW, GetIconInfo,
+    GetObjectW, GetStockObject, IconInfo, PrintWindow, SelectObject, SendMessageTimeoutW,
+    SetBrushOrgEx, SetStretchBltMode, StretchBlt, HDC,
 };
 use super::windows::{is_managed, process_path, window_pid};
 use crate::ignore::IgnoreRule;
@@ -39,6 +40,13 @@ struct Surface {
     bits: *mut u8,
     width: i32,
     height: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IconImage {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
 }
 
 impl Surface {
@@ -247,8 +255,50 @@ pub(super) fn draw_client(hwnd: HWND) -> Option<(u32, u32, Vec<u8>)> {
     Some((rect.width() as u32, rect.height() as u32, pixels))
 }
 
-fn draw_icon(icon: usize, size: i32) -> Option<Vec<u8>> {
+fn native_icon_size(icon: usize) -> Option<i32> {
+    let mut info: IconInfo = unsafe { mem::zeroed() };
+    if unsafe { GetIconInfo(icon, &mut info) } == 0 {
+        return None;
+    }
+    let bitmap = if info.color != 0 {
+        info.color
+    } else {
+        info.mask
+    };
+    let mut native: NativeBitmap = unsafe { mem::zeroed() };
+    let read = bitmap != 0
+        && unsafe {
+            GetObjectW(
+                bitmap as *mut c_void,
+                mem::size_of::<NativeBitmap>() as i32,
+                &mut native as *mut NativeBitmap as *mut c_void,
+            )
+        } != 0;
+    let size = read.then(|| {
+        let height = if info.color != 0 {
+            native.height
+        } else {
+            native.height / 2
+        };
+        native.width.min(height)
+    });
+    unsafe {
+        if info.mask != 0 {
+            DeleteObject(info.mask as *mut c_void);
+        }
+        if info.color != 0 {
+            DeleteObject(info.color as *mut c_void);
+        }
+    }
+    size.filter(|side| *side > 0)
+}
+
+fn draw_icon(icon: usize, size: i32) -> Option<IconImage> {
     if icon == 0 {
+        return None;
+    }
+    let size = native_icon_size(icon).map_or(size, |native| size.min(native));
+    if size <= 0 {
         return None;
     }
     let surface = Surface::new(size, size)?;
@@ -284,10 +334,17 @@ fn draw_icon(icon: usize, size: i32) -> Option<Vec<u8>> {
             }
         }
     }
-    pixels.chunks_exact(4).any(|p| p[3] != 0).then_some(pixels)
+    pixels
+        .chunks_exact(4)
+        .any(|p| p[3] != 0)
+        .then_some(IconImage {
+            width: size as u32,
+            height: size as u32,
+            pixels,
+        })
 }
 
-pub fn window_icon(hwnd: HWND, size: i32) -> Option<Vec<u8>> {
+pub fn window_icon(hwnd: HWND, size: i32) -> Option<IconImage> {
     unsafe {
         let mut icon = 0;
         let dpi = (96 * size / ICON_SIZE) as isize;
@@ -328,6 +385,156 @@ pub fn window_icon(hwnd: HWND, size: i32) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::PathBuf;
+
+    fn push_u16(bytes: &mut Vec<u8>, value: u16) {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn push_u32(bytes: &mut Vec<u8>, value: u32) {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn push_i32(bytes: &mut Vec<u8>, value: i32) {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn write_icon_fixture(size: usize) -> PathBuf {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let mask_stride = size.div_ceil(32) * 4;
+        let pixels = size * size * 4;
+        let mask = mask_stride * size;
+        let image_size = 40 + pixels + mask;
+        let mut bytes = Vec::with_capacity(22 + image_size);
+        push_u16(&mut bytes, 0);
+        push_u16(&mut bytes, 1);
+        push_u16(&mut bytes, 1);
+        bytes.push(size as u8);
+        bytes.push(size as u8);
+        bytes.extend_from_slice(&[0, 0]);
+        push_u16(&mut bytes, 1);
+        push_u16(&mut bytes, 32);
+        push_u32(&mut bytes, image_size as u32);
+        push_u32(&mut bytes, 22);
+
+        push_u32(&mut bytes, 40);
+        push_i32(&mut bytes, size as i32);
+        push_i32(&mut bytes, (size * 2) as i32);
+        push_u16(&mut bytes, 1);
+        push_u16(&mut bytes, 32);
+        push_u32(&mut bytes, 0);
+        push_u32(&mut bytes, (pixels + mask) as u32);
+        push_i32(&mut bytes, 0);
+        push_i32(&mut bytes, 0);
+        push_u32(&mut bytes, 0);
+        push_u32(&mut bytes, 0);
+
+        let transparent = |x: usize, y: usize| {
+            let edge = (size / 8).max(1);
+            x < edge || y < edge || x >= size - edge || y >= size - edge
+        };
+        let ring = |x: usize, y: usize| {
+            let edge = (size / 8).max(1);
+            let outer = edge + (size / 8).max(2);
+            x < outer || y < outer || x >= size - outer || y >= size - outer
+        };
+        let mut mask_rows = vec![vec![0u8; mask_stride]; size];
+        for dib_row in 0..size {
+            let y = size - 1 - dib_row;
+            for x in 0..size {
+                let color = if transparent(x, y) {
+                    mask_rows[dib_row][x / 8] |= 1 << (7 - (x % 8));
+                    [0, 0, 0, 0]
+                } else if ring(x, y) {
+                    [255, 220, 0, 128]
+                } else {
+                    [0, 120, 255, 255]
+                };
+                bytes.extend_from_slice(&color);
+            }
+        }
+        for row in mask_rows {
+            bytes.extend_from_slice(&row);
+        }
+        let index = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "window-move-icon-fixture-{}-{index}-{size}.ico",
+            std::process::id()
+        ));
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    pub(super) fn load_icon_fixture(size: usize) -> (usize, PathBuf) {
+        let path = write_icon_fixture(size);
+        let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+        wide.push(0);
+        let icon = unsafe {
+            super::super::ffi::LoadImageW(
+                0,
+                wide.as_ptr(),
+                1,
+                size as i32,
+                size as i32,
+                0x0000_0010,
+            )
+        };
+        assert_ne!(icon, 0, "failed to load synthetic ICO {path:?}");
+        (icon, path)
+    }
+
+    fn pixel(pixels: &[u8], side: usize, x: usize, y: usize) -> &[u8] {
+        let offset = (y * side + x) * 4;
+        &pixels[offset..offset + 4]
+    }
+
+    #[test]
+    fn synthetic_colored_icons_preserve_transparency_and_native_size() {
+        for source in [16usize, 32] {
+            let (icon, path) = load_icon_fixture(source);
+            for requested in [16usize, 32, 64, 128] {
+                let rendered = draw_icon(icon, requested as i32)
+                    .unwrap_or_else(|| panic!("missing {requested}px render of {source}px icon"));
+                let side = requested.min(source);
+                assert_eq!(
+                    rendered.pixels.len(),
+                    side * side * 4,
+                    "{source}px source hard-upscaled for a {requested}px request"
+                );
+                assert_eq!(
+                    (rendered.width, rendered.height),
+                    (side as u32, side as u32)
+                );
+                for (x, y) in [(0, 0), (side - 1, 0), (0, side - 1), (side - 1, side - 1)] {
+                    assert_eq!(
+                        pixel(&rendered.pixels, side, x, y)[3],
+                        0,
+                        "transparent corner became opaque at {source}->{requested}"
+                    );
+                }
+                let center = pixel(&rendered.pixels, side, side / 2, side / 2);
+                assert_eq!(center[3], 255);
+                assert!(center[0] > 220 && center[1] > 80 && center[2] < 20);
+                if requested == source {
+                    let edge = (source / 8).max(1) + (source / 8).max(2) - 1;
+                    let colored = pixel(&rendered.pixels, side, side / 2, edge);
+                    assert!(
+                        (80..=190).contains(&colored[3]),
+                        "semi-transparent cyan edge lost alpha at {source}px: {colored:?}"
+                    );
+                    assert!(
+                        colored[1] > colored[0] + 60 && colored[2] > colored[0] + 80,
+                        "semi-transparent cyan edge shifted hue at {source}px: {colored:?}"
+                    );
+                }
+            }
+            unsafe {
+                super::super::ffi::DestroyIcon(icon);
+            }
+            let _ = std::fs::remove_file(path);
+        }
+    }
 
     #[test]
     fn glass_keeps_broad_colors_and_black_content_but_discards_fine_detail() {

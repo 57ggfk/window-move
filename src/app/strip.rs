@@ -3,7 +3,7 @@ use crate::layout::layout_dim_alpha;
 use crate::layout::strip::{Strip, HEIGHT, LABEL, SLOT};
 use crate::model::{ScreenTarget, WindowInfo, WindowState, WindowTarget};
 use crate::win32;
-use iced::widget::{container, image, pin, text, tooltip, Row, Space};
+use iced::widget::{container, image, pin, svg, text, tooltip, Row, Space};
 use iced::{Alignment, Border, Element, Length, Point, Task};
 
 impl App {
@@ -206,9 +206,15 @@ impl App {
         let palette = self.palette();
         let selected =
             self.selected == Some(win.hwnd) || self.multi_select.selected.is_selected(win.hwnd);
-        let handle = super::preview::Source::Icon
-            .image(self.previews.frames.get(&win.hwnd), super::ViewMode::Layout);
-        let icon = image(handle).opacity(alpha).width(22).height(22);
+        let icon: Element<'_, Message> =
+            match super::preview::Source::Icon.icon(self.previews.frames.get(&win.hwnd)) {
+                Some(handle) => image(handle).opacity(alpha).width(22).height(22).into(),
+                None => svg(super::preview::fallback_icon().clone())
+                    .opacity(alpha)
+                    .width(22)
+                    .height(22)
+                    .into(),
+            };
         let slot = container(icon)
             .center_x(SLOT as f32)
             .center_y(SLOT as f32)
