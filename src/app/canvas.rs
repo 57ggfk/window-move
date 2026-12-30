@@ -2,10 +2,11 @@ use super::preview::{fitted_size, pushpin, Preview, Source, PUSHPIN_EDGE};
 use super::{App, Drag, Message};
 use crate::layout::strip::Strip;
 use crate::layout::{
-    hit_test, layout_card_rect, layout_dim_alpha, layout_draw_order, scrolled_layout, LayoutAxis,
-    LayoutDirection, LayoutGeometry,
+    hit_test, layout_card_rect, layout_dim_alpha, layout_draw_order, layout_scrollbar,
+    scrolled_layout, LayoutAxis, LayoutDirection, LayoutGeometry,
 };
 use crate::model::{Rect, Screen, WindowInfo, WindowState};
+use crate::theme::ScrollbarState;
 use iced::widget::canvas;
 use iced::{Element, Length, Point, Rectangle, Size};
 use iced_cube::{context_menu, dropdown_menu};
@@ -34,6 +35,14 @@ impl App {
             self.layout_viewport.height,
         )
         .2
+    }
+
+    pub(super) fn scroll_layout_to(&mut self, offset: i32) {
+        let scroll = offset.clamp(0, self.layout_max_scroll());
+        if scroll != self.layout_scroll {
+            self.layout_scroll = scroll;
+            self.menu.cancel();
+        }
     }
 
     pub(super) fn layout_view(&self) -> Element<'_, Message> {
@@ -75,6 +84,7 @@ impl App {
             preview_revision: self.previews.revision,
             source: self.preview_source(),
             scroll: self.layout_scroll,
+            scale: self.display_scale,
             viewport: self.layout_viewport,
             drag: self.drag.clone(),
             menu_generation: self.menu.generation,
@@ -97,9 +107,27 @@ pub(super) struct LayoutCanvas {
     preview_revision: u64,
     source: Source,
     scroll: i32,
+    scale: f32,
     viewport: Size,
     drag: Option<Drag>,
     menu_generation: u64,
+}
+
+#[derive(Clone, Copy)]
+struct ScrollDrag {
+    grab: f32,
+    viewport: Size,
+    direction: LayoutDirection,
+    scale: f32,
+}
+
+impl ScrollDrag {
+    fn is_current(&self, canvas: &LayoutCanvas, bounds: Rectangle, overflowing: bool) -> bool {
+        overflowing
+            && self.direction == canvas.direction
+            && self.scale == canvas.scale
+            && (self.viewport.width, self.viewport.height) == (bounds.width, bounds.height)
+    }
 }
 
 impl canvas::Program<Message> for LayoutCanvas {
@@ -112,118 +140,187 @@ impl canvas::Program<Message> for LayoutCanvas {
         bounds: Rectangle,
         cursor: iced::mouse::Cursor,
     ) -> Option<canvas::Action<Message>> {
+        let mut redraw = false;
         if matches!(event, iced::Event::Window(iced::window::Event::Unfocused)) {
             state.pressed = false;
+            redraw |= state.scroll_drag.take().is_some();
         }
         if (bounds.width, bounds.height) != (self.viewport.width, self.viewport.height) {
+            state.scroll_drag = None;
+            state.scroll_hover = false;
             return Some(canvas::Action::publish(Message::LayoutResized(
                 bounds.size(),
             )));
         }
+        let (_, _, max_scroll) = scrolled_layout(
+            &self.screens,
+            &self.windows,
+            self.direction,
+            self.scroll,
+            bounds.width,
+            bounds.height,
+        );
+        let bar = layout_scrollbar(bounds.width, bounds.height, self.scroll, max_scroll);
+        if state
+            .scroll_drag
+            .is_some_and(|drag| !drag.is_current(self, bounds, bar.is_some()))
+        {
+            state.scroll_drag = None;
+            redraw = true;
+        }
+        let over_scrollbar = |point: Point| {
+            self.strip_at(point.x, point.y).is_none() && bar.is_some_and(|bar| bar.hit(point))
+        };
+        let hovered = cursor.position_in(bounds).is_some_and(over_scrollbar);
+        if state.scroll_hover != hovered {
+            state.scroll_hover = hovered;
+            redraw = true;
+        }
         let local = |p: Point| Point::new(p.x - bounds.x, p.y - bounds.y);
-        match event {
+        let action = match event {
             iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Right)) => {
-                let position = cursor.position_in(bounds)?;
-                let target = self
-                    .hit(position.x, position.y, bounds)
-                    .and_then(|hwnd| self.windows.iter().find(|win| win.hwnd == hwnd))
-                    .map(WindowInfo::target);
-                let event = match target {
-                    Some(target) => context_menu::Event::Open(target, position),
-                    None => context_menu::Event::Menu(dropdown_menu::Event::Close),
-                };
-                return Some(
+                cursor.position_in(bounds).map(|position| {
+                    let event = if over_scrollbar(position) {
+                        context_menu::Event::Menu(dropdown_menu::Event::Close)
+                    } else {
+                        let target = self
+                            .hit(position.x, position.y, bounds)
+                            .and_then(|hwnd| self.windows.iter().find(|win| win.hwnd == hwnd))
+                            .map(WindowInfo::target);
+                        match target {
+                            Some(target) => context_menu::Event::Open(target, position),
+                            None => context_menu::Event::Menu(dropdown_menu::Event::Close),
+                        }
+                    };
                     canvas::Action::publish(Message::Menu(self.menu_generation, event))
-                        .and_capture(),
-                );
+                        .and_capture()
+                })
             }
             iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)) => {
-                let position = cursor.position_in(bounds)?;
-                let hwnd = self.hit(position.x, position.y, bounds)?;
-                // A fast click can deliver release before App sees DragStart.
-                state.pressed = true;
-                if let Some(win) = self
-                    .windows
-                    .iter()
-                    .find(|w| w.hwnd == hwnd && w.state == WindowState::Minimized)
-                {
-                    return Some(
-                        canvas::Action::publish(Message::StripPress(win.target(), position))
-                            .and_capture(),
-                    );
-                }
-                return Some(
-                    canvas::Action::publish(Message::DragStart(
-                        hwnd,
-                        position.x,
-                        position.y,
-                        bounds.width,
-                        bounds.height,
-                    ))
-                    .and_capture(),
-                );
-            }
-            iced::Event::Mouse(iced::mouse::Event::CursorMoved { .. }) => {
-                if self.drag.is_some() || state.pressed {
-                    if let Some(pos) = cursor.position().map(local) {
+                cursor.position_in(bounds).and_then(|position| {
+                    if state.scroll_drag.is_some() {
+                        return None;
+                    }
+                    if self.drag.is_none()
+                        && !state.pressed
+                        && self.strip_at(position.x, position.y).is_none()
+                    {
+                        if let Some(bar) = bar.filter(|bar| bar.hit(position)) {
+                            let grab = bar.grab_at(position);
+                            state.scroll_drag = Some(ScrollDrag {
+                                grab,
+                                viewport: bounds.size(),
+                                direction: self.direction,
+                                scale: self.scale,
+                            });
+                            state.pressed = false;
+                            let offset = bar.scroll_offset(position.y, grab, self.scroll);
+                            return Some(
+                                canvas::Action::publish(Message::LayoutScrollTo(offset))
+                                    .and_capture(),
+                            );
+                        }
+                    }
+                    let hwnd = self.hit(position.x, position.y, bounds)?;
+                    // A fast click can deliver release before App sees DragStart.
+                    state.pressed = true;
+                    if let Some(win) = self
+                        .windows
+                        .iter()
+                        .find(|w| w.hwnd == hwnd && w.state == WindowState::Minimized)
+                    {
                         return Some(
-                            canvas::Action::publish(Message::DragMove(
-                                pos.x,
-                                pos.y,
-                                bounds.width,
-                                bounds.height,
-                            ))
-                            .and_capture(),
+                            canvas::Action::publish(Message::StripPress(win.target(), position))
+                                .and_capture(),
                         );
                     }
+                    Some(
+                        canvas::Action::publish(Message::DragStart(
+                            hwnd,
+                            position.x,
+                            position.y,
+                            bounds.width,
+                            bounds.height,
+                        ))
+                        .and_capture(),
+                    )
+                })
+            }
+            iced::Event::Mouse(iced::mouse::Event::CursorMoved { .. }) => {
+                if let Some(drag) = state.scroll_drag {
+                    bar.and_then(|bar| {
+                        cursor.position().map(local).map(|pos| {
+                            let offset = bar.scroll_offset(pos.y, drag.grab, self.scroll);
+                            canvas::Action::publish(Message::LayoutScrollTo(offset)).and_capture()
+                        })
+                    })
+                } else if self.drag.is_some() || state.pressed {
+                    cursor.position().map(local).map(|pos| {
+                        canvas::Action::publish(Message::DragMove(
+                            pos.x,
+                            pos.y,
+                            bounds.width,
+                            bounds.height,
+                        ))
+                        .and_capture()
+                    })
+                } else {
+                    None
                 }
             }
             iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => {
-                if std::mem::take(&mut state.pressed) || self.drag.is_some() {
+                if state.scroll_drag.take().is_some() {
+                    state.pressed = false;
+                    Some(canvas::Action::request_redraw().and_capture())
+                } else if std::mem::take(&mut state.pressed) || self.drag.is_some() {
                     let end = cursor
                         .position()
                         .map(local)
                         .map_or(Message::DragEnd, Message::CardReleased);
-                    return Some(canvas::Action::publish(end).and_capture());
+                    Some(canvas::Action::publish(end).and_capture())
+                } else {
+                    None
                 }
             }
             iced::Event::Mouse(iced::mouse::Event::WheelScrolled { delta }) => {
-                let point = cursor.position_in(bounds)?;
-                let (dx, dy) = match delta {
-                    iced::mouse::ScrollDelta::Lines { x, y } => (*x * 60., *y * 60.),
-                    iced::mouse::ScrollDelta::Pixels { x, y } => (*x, *y),
-                };
-                if let Some(row) = self
-                    .strip_at(point.x, point.y)
-                    .filter(|r| r.overflow > 0 && self.drag.is_none())
-                {
-                    let motion = if dx.abs() > dy.abs() { dx } else { dy };
-                    if motion != 0. {
-                        let step = if motion < 0. { 1 } else { -1 };
-                        let target = self.screens[row.screen].target();
+                cursor.position_in(bounds).and_then(|point| {
+                    let (dx, dy) = match delta {
+                        iced::mouse::ScrollDelta::Lines { x, y } => (*x * 60., *y * 60.),
+                        iced::mouse::ScrollDelta::Pixels { x, y } => (*x, *y),
+                    };
+                    if let Some(row) = self
+                        .strip_at(point.x, point.y)
+                        .filter(|r| r.overflow > 0 && self.drag.is_none())
+                    {
+                        let motion = if dx.abs() > dy.abs() { dx } else { dy };
+                        if motion != 0. {
+                            let step = if motion < 0. { 1 } else { -1 };
+                            let target = self.screens[row.screen].target();
+                            return Some(
+                                canvas::Action::publish(Message::StripScroll(target, step))
+                                    .and_capture(),
+                            );
+                        }
+                    }
+                    if dy.abs() >= 1.0 {
                         return Some(
-                            canvas::Action::publish(Message::StripScroll(target, step))
+                            canvas::Action::publish(Message::LayoutScroll((-dy).round() as i32))
                                 .and_capture(),
                         );
                     }
-                }
-                if dy.abs() >= 1.0 {
-                    return Some(
-                        canvas::Action::publish(Message::LayoutScroll((-dy).round() as i32))
-                            .and_capture(),
-                    );
-                }
+                    None
+                })
             }
-            _ => {}
-        }
-        None
+            _ => None,
+        };
+        action.or_else(|| redraw.then(|| canvas::Action::request_redraw()))
     }
 
     fn draw(
         &self,
         state: &Self::State,
         renderer: &iced::Renderer,
-        _theme: &iced::Theme,
+        theme: &iced::Theme,
         bounds: Rectangle,
         cursor: iced::mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
@@ -235,7 +332,23 @@ impl canvas::Program<Message> for LayoutCanvas {
             bounds.width,
             bounds.height,
         );
-        let version = self.cache_key(bounds, geo.axis, clamped_scroll);
+        let scrollbar = layout_scrollbar(bounds.width, bounds.height, clamped_scroll, max_scroll);
+        let dragging = state
+            .scroll_drag
+            .is_some_and(|drag| drag.is_current(self, bounds, scrollbar.is_some()));
+        let scrollbar_state = scrollbar.map(|bar| {
+            if dragging {
+                ScrollbarState::Dragged
+            } else if cursor
+                .position_in(bounds)
+                .is_some_and(|point| self.strip_at(point.x, point.y).is_none() && bar.hit(point))
+            {
+                ScrollbarState::Hovered
+            } else {
+                ScrollbarState::Active
+            }
+        });
+        let version = self.cache_key(bounds, geo.axis, clamped_scroll, scrollbar_state);
         let mut version_cell = state.version.borrow_mut();
         let needs_rebuild = version_cell.as_ref() != Some(&version);
         if needs_rebuild {
@@ -359,25 +472,19 @@ impl canvas::Program<Message> for LayoutCanvas {
                         .with_width(stroke_width),
                 );
             }
-            if max_scroll > 0 {
-                let track_x = bounds.width - 10.0;
-                let track_h = bounds.height;
-                frame.fill_rectangle(
-                    Point::new(track_x, 0.0),
-                    Size::new(6.0, track_h),
-                    palette.scroll_track,
-                );
-                let content_h = track_h + max_scroll as f32;
-                let thumb_h = (track_h * track_h / content_h).clamp(30.0_f32.min(track_h), track_h);
-                let thumb_y = (track_h - thumb_h) * (clamped_scroll as f32 / max_scroll as f32);
-                frame.fill_rectangle(
-                    Point::new(track_x, thumb_y),
-                    Size::new(6.0, thumb_h),
-                    palette.scroll_thumb,
-                );
+            if let (Some(bar), Some(visual)) = (scrollbar, scrollbar_state) {
+                let (track_color, thumb_color) = crate::theme::scrollbar_colors(theme, visual);
+                let radius = iced::border::Radius::from(crate::layout::SCROLLBAR_RADIUS);
+                for (rect, color) in [(bar.track, track_color), (bar.thumb, thumb_color)] {
+                    let path = canvas::Path::rounded_rectangle(
+                        Point::new(rect.x, rect.y),
+                        Size::new(rect.width, rect.height),
+                        radius,
+                    );
+                    frame.fill(&path, color);
+                }
             }
         };
-        let _ = cursor;
         let geom = state.cache.draw(renderer, bounds.size(), draw);
         vec![geom]
     }
@@ -397,6 +504,7 @@ struct CanvasKey {
     query: String,
     drag: Option<(usize, bool)>,
     scroll: i32,
+    scrollbar: Option<ScrollbarState>,
     preview_revision: u64,
     source: Source,
     windows: Vec<(usize, Rect, usize, bool, WindowState)>,
@@ -405,12 +513,20 @@ struct CanvasKey {
 #[derive(Default)]
 pub(super) struct LayoutCanvasState {
     pressed: bool,
+    scroll_drag: Option<ScrollDrag>,
+    scroll_hover: bool,
     cache: canvas::Cache,
     version: std::cell::RefCell<Option<CanvasKey>>,
 }
 
 impl LayoutCanvas {
-    fn cache_key(&self, bounds: Rectangle, axis: LayoutAxis, scroll: i32) -> CanvasKey {
+    fn cache_key(
+        &self,
+        bounds: Rectangle,
+        axis: LayoutAxis,
+        scroll: i32,
+        scrollbar: Option<ScrollbarState>,
+    ) -> CanvasKey {
         CanvasKey {
             language: self.language,
             width: bounds.width as u32,
@@ -424,6 +540,7 @@ impl LayoutCanvas {
             query: self.query.clone(),
             drag: self.drag.as_ref().map(|drag| (drag.hwnd, drag.moved)),
             scroll,
+            scrollbar,
             preview_revision: self.preview_revision,
             source: self.source,
             windows: self
@@ -458,7 +575,7 @@ impl LayoutCanvas {
                 .hit(x.floor() as i32, y.floor() as i32)
                 .map(|index| self.windows[index].hwnd);
         }
-        let (geo, _, _) = scrolled_layout(
+        let (geo, _, max_scroll) = scrolled_layout(
             &self.screens,
             &self.windows,
             self.direction,
@@ -466,6 +583,11 @@ impl LayoutCanvas {
             bounds.width,
             bounds.height,
         );
+        if layout_scrollbar(bounds.width, bounds.height, self.scroll, max_scroll)
+            .is_some_and(|bar| bar.hit(Point::new(x, y)))
+        {
+            return None;
+        }
         hit_test(&geo, self.draw_order().into_iter(), x, y)
     }
 }

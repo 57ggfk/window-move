@@ -30,7 +30,12 @@ fn pointer(app: &App, index: usize, x: f32, y: f32) -> Point {
     Point::new(card.left as f32 + x, card.top as f32 + y)
 }
 
-fn send(app: &mut App, cache: &mut Cache, point: Point, events: &[iced::Event]) {
+fn send_messages(
+    app: &mut App,
+    cache: &mut Cache,
+    point: Point,
+    events: &[iced::Event],
+) -> Vec<Message> {
     let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.0));
     let view = app.route_input(app.layout_view());
     let mut ui = UserInterface::build(
@@ -48,12 +53,17 @@ fn send(app: &mut App, cache: &mut Cache, point: Point, events: &[iced::Event]) 
         &mut messages,
     );
     *cache = ui.into_cache();
-    for message in messages {
-        let _ = match message {
+    for message in &messages {
+        let _ = match message.clone() {
             Message::Shortcut(key) => app.handle_shortcut(key, true),
             other => app.update(other),
         };
     }
+    messages
+}
+
+fn send(app: &mut App, cache: &mut Cache, point: Point, events: &[iced::Event]) {
+    let _ = send_messages(app, cache, point, events);
 }
 
 fn press(button: Button) -> iced::Event {
@@ -75,6 +85,7 @@ fn key_event(named: iced::keyboard::key::Named) -> iced::Event {
     })
 }
 
+mod scrollbar;
 mod strip;
 
 #[test]

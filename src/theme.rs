@@ -1,10 +1,61 @@
 use crate::settings::ThemeMode;
+use iced::widget::scrollable;
 use iced::Color;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResolvedTheme {
     Light,
     Dark,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrollbarState {
+    Active,
+    Hovered,
+    Dragged,
+}
+
+impl ScrollbarState {
+    fn status(self) -> scrollable::Status {
+        match self {
+            Self::Active => scrollable::Status::Active {
+                is_horizontal_scrollbar_disabled: true,
+                is_vertical_scrollbar_disabled: false,
+            },
+            Self::Hovered => scrollable::Status::Hovered {
+                is_horizontal_scrollbar_hovered: false,
+                is_vertical_scrollbar_hovered: true,
+                is_horizontal_scrollbar_disabled: true,
+                is_vertical_scrollbar_disabled: false,
+            },
+            Self::Dragged => scrollable::Status::Dragged {
+                is_horizontal_scrollbar_dragged: false,
+                is_vertical_scrollbar_dragged: true,
+                is_horizontal_scrollbar_disabled: true,
+                is_vertical_scrollbar_disabled: false,
+            },
+        }
+    }
+}
+
+/// Track and thumb colors from the same iced scrollable style the sidebar uses.
+pub fn scrollbar_colors(theme: &iced::Theme, state: ScrollbarState) -> (Color, Color) {
+    let style = scrollable::default(theme, state.status());
+    let rail = style.vertical_rail;
+    let track = rail
+        .background
+        .as_ref()
+        .map(solid_color)
+        .unwrap_or(Color::TRANSPARENT);
+    let thumb = solid_color(&rail.scroller.background);
+    (track, thumb)
+}
+
+fn solid_color(background: &iced::Background) -> Color {
+    match background {
+        iced::Background::Color(color) => *color,
+        iced::Background::Gradient(_) => Color::TRANSPARENT,
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -18,8 +69,6 @@ pub struct ThemePalette {
     pub selected_border: Color,
     pub drag_border: Color,
     pub dimmed_text: Color,
-    pub scroll_track: Color,
-    pub scroll_thumb: Color,
 }
 
 impl ThemePalette {
@@ -40,8 +89,6 @@ impl ThemePalette {
                 selected_border: Color::from_rgb(0.42, 0.68, 1.0),
                 drag_border: Color::from_rgb(0.48, 0.76, 1.0),
                 dimmed_text: Color::from_rgba(0.72, 0.78, 0.88, 0.50),
-                scroll_track: Color::from_rgba(0.60, 0.70, 0.85, 0.18),
-                scroll_thumb: Color::from_rgba(0.55, 0.68, 0.88, 0.70),
             }
         } else {
             Self {
@@ -54,8 +101,6 @@ impl ThemePalette {
                 selected_border: Color::from_rgb(0.12, 0.38, 0.88),
                 drag_border: Color::from_rgb(0.15, 0.42, 0.90),
                 dimmed_text: Color::from_rgba(0.20, 0.25, 0.35, 0.45),
-                scroll_track: Color::from_rgba(0.20, 0.25, 0.35, 0.12),
-                scroll_thumb: Color::from_rgba(0.30, 0.40, 0.55, 0.75),
             }
         };
         (
@@ -113,9 +158,29 @@ mod tests {
         assert_ne!(light.selected_bg, dark.selected_bg);
         assert_ne!(light.selected_border, dark.selected_border);
         assert_ne!(light.drag_border, dark.drag_border);
-        assert_ne!(light.scroll_track, dark.scroll_track);
-        assert_ne!(light.scroll_thumb, dark.scroll_thumb);
         assert_eq!(light.iced_theme(), iced::Theme::Light);
         assert_eq!(dark.iced_theme(), iced::Theme::Dark);
+    }
+
+    #[test]
+    fn scrollbar_colors_match_iced_scrollable_states() {
+        for theme in [iced::Theme::Light, iced::Theme::Dark] {
+            let palette = theme.extended_palette();
+            let cases = [
+                (ScrollbarState::Active, palette.background.strongest.color),
+                (ScrollbarState::Hovered, palette.primary.strong.color),
+                (ScrollbarState::Dragged, palette.primary.base.color),
+            ];
+            for (state, expected) in cases {
+                let (track, thumb) = scrollbar_colors(&theme, state);
+                assert_eq!(track, palette.background.weak.color);
+                assert_eq!(thumb, expected);
+            }
+        }
+        let (_, active) = scrollbar_colors(&iced::Theme::Light, ScrollbarState::Active);
+        let (_, hovered) = scrollbar_colors(&iced::Theme::Light, ScrollbarState::Hovered);
+        let (_, dragged) = scrollbar_colors(&iced::Theme::Light, ScrollbarState::Dragged);
+        assert_ne!(active, hovered);
+        assert_ne!(hovered, dragged);
     }
 }

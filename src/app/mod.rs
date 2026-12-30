@@ -166,6 +166,7 @@ enum Message {
     ShiftPressed(bool),
     ListScrolled(f32),
     LayoutScroll(i32),
+    LayoutScrollTo(i32),
     StripScroll(crate::model::ScreenTarget, i32),
     StripPress(WindowTarget, iced::Point),
     LayoutResized(iced::Size),
