@@ -674,6 +674,7 @@ fn privacy_mode_clears_cache_and_rejects_late_previews() {
     assert!(app.previews.frames.is_empty());
 }
 
+#[cfg(test)]
 fn preview_window(
     hwnd: usize,
     pid: u32,
@@ -692,6 +693,7 @@ fn preview_window(
     }
 }
 
+#[cfg(test)]
 fn preview_test_app(windows: Vec<crate::model::WindowInfo>) -> App {
     App {
         screens: vec![crate::model::Screen {
@@ -711,6 +713,7 @@ fn preview_test_app(windows: Vec<crate::model::WindowInfo>) -> App {
     }
 }
 
+#[cfg(test)]
 fn completed_request(
     win: &crate::model::WindowInfo,
     source: Source,
@@ -730,6 +733,7 @@ fn completed_request(
     }
 }
 
+#[cfg(test)]
 fn failed_preview() -> Preview {
     let empty = image::Handle::from_rgba(1, 1, vec![0; 4]);
     let icon = image::Handle::from_rgba(2, 2, vec![255; 16]);
@@ -742,6 +746,7 @@ fn failed_preview() -> Preview {
     }
 }
 
+#[cfg(test)]
 fn captured_preview() -> Preview {
     let handle = image::Handle::from_rgba(4, 4, vec![255; 64]);
     Preview {
@@ -753,6 +758,7 @@ fn captured_preview() -> Preview {
     }
 }
 
+#[cfg(test)]
 fn icon_preview() -> Preview {
     let icon = image::Handle::from_rgba(2, 2, vec![255; 16]);
     Preview {

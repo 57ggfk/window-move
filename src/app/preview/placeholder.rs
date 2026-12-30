@@ -411,6 +411,7 @@ fn placeholder_colors_are_theme_derived_and_fallback_is_cached() {
     assert!(std::ptr::eq(fallback_icon(), fallback_icon()));
 }
 
+#[cfg(test)]
 fn transparent_icon(side: u32, border: u32, color: [u8; 4]) -> image::Handle {
     let mut pixels = vec![0u8; (side * side * 4) as usize];
     for y in border..side.saturating_sub(border) {
@@ -422,6 +423,7 @@ fn transparent_icon(side: u32, border: u32, color: [u8; 4]) -> image::Handle {
     image::Handle::from_rgba(side, side, pixels)
 }
 
+#[cfg(test)]
 fn render_placeholder(
     palette: ThemePalette,
     icon: Option<image::Handle>,
@@ -463,11 +465,13 @@ fn render_placeholder(
     (physical, rgba)
 }
 
+#[cfg(test)]
 fn pixel(rgba: &[u8], size: Size<u32>, x: u32, y: u32) -> [u8; 3] {
     let offset = ((y * size.width + x) * 4) as usize;
     [rgba[offset], rgba[offset + 1], rgba[offset + 2]]
 }
 
+#[cfg(test)]
 fn color_bounds(
     rgba: &[u8],
     size: Size<u32>,
@@ -490,14 +494,17 @@ fn color_bounds(
     bounds
 }
 
+#[cfg(test)]
 fn magenta(pixel: [u8; 3]) -> bool {
     pixel[0] > 200 && pixel[1] < 80 && pixel[2] > 200
 }
 
+#[cfg(test)]
 fn fallback_blue(pixel: [u8; 3]) -> bool {
     pixel[0] < 150 && pixel[1] > 80 && pixel[2] > 190
 }
 
+#[cfg(test)]
 fn luma(pixel: [u8; 3]) -> u32 {
     u32::from(pixel[0]) * 30 + u32::from(pixel[1]) * 59 + u32::from(pixel[2]) * 11
 }
