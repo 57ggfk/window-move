@@ -188,13 +188,16 @@ impl Drop for Surface {
 }
 
 pub(crate) fn may_capture(win: &WindowInfo, rules: &[IgnoreRule]) -> bool {
+    is_managed(win, rules) && capture_allowed(win.hwnd)
+}
+
+// The desktop watcher already enumerates managed targets under the current
+// ignore rules. Probe affinity without fetching every window title twice.
+pub(crate) fn capture_allowed(hwnd: HWND) -> bool {
     use windows::Win32::{Foundation, UI::WindowsAndMessaging::GetWindowDisplayAffinity};
-    if !is_managed(win, rules) {
-        return false;
-    }
     let mut affinity = 0;
     unsafe {
-        GetWindowDisplayAffinity(Foundation::HWND(win.hwnd as _), &mut affinity).is_ok()
+        GetWindowDisplayAffinity(Foundation::HWND(hwnd as _), &mut affinity).is_ok()
             && affinity == 0
     }
 }

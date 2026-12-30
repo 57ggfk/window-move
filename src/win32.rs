@@ -33,7 +33,7 @@ pub(crate) use actions::{
 pub(crate) use batch::{execute_batch, BatchMove};
 #[cfg(test)]
 pub(crate) use capture::PRINTS;
-pub(crate) use capture::{capture_window, may_capture, window_icon, ICON_SIZE};
+pub(crate) use capture::{capture_allowed, capture_window, may_capture, window_icon, ICON_SIZE};
 pub(crate) use feedback::{activation_hint, double_click};
 pub(crate) use hidden::{hide_window, restore_batch, restore_hidden};
 pub(crate) use hotkey_layout::character_vk;

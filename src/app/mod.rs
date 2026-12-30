@@ -195,6 +195,7 @@ enum Message {
         reordered: bool,
     },
     PreviewReady(usize, u64, Preview),
+    CheckPreviews(std::time::Instant),
 }
 
 #[derive(Default)]

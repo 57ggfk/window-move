@@ -599,6 +599,16 @@ impl LayoutCanvas {
                         top_left.y + (size.height - fitted.height) / 2.0 + 0.5,
                     );
                     let preview = Rectangle::new(origin, preview_size);
+                    if self.source == Source::Glass {
+                        frame.fill_rectangle(
+                            origin,
+                            preview_size,
+                            iced::Color {
+                                a: alpha,
+                                ..palette.screen_bg
+                            },
+                        );
+                    }
                     frame.draw_image(preview, canvas::Image::new(handle).opacity(alpha));
                     if card.topmost {
                         let edge = layout_pin_edge(size)
@@ -628,6 +638,23 @@ impl LayoutCanvas {
                         self.scale,
                         alpha,
                     );
+                    // Centered small cards have no spare title bar beside the icon.
+                    if let Some(key) = self
+                        .source
+                        .status(self.previews.get(&card.target.hwnd))
+                        .filter(|_| available.width >= 158. && available.height >= 98.)
+                    {
+                        frame.fill_text(canvas::Text {
+                            content: crate::i18n::tr(self.language, key).into(),
+                            position: Point::new(placeholder.x + 34., placeholder.y + 5.),
+                            size: iced::Pixels(11.),
+                            color: iced::Color {
+                                a: alpha,
+                                ..palette.screen_label
+                            },
+                            ..Default::default()
+                        });
+                    }
                     if card.topmost {
                         let edge = layout_pin_edge(size)
                             .min(placeholder.width * 0.5)

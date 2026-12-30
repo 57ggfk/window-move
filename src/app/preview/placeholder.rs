@@ -68,7 +68,7 @@ fn mix(left: Color, right: Color, amount: f32) -> Color {
     )
 }
 
-fn over(background: Color, foreground: Color) -> Color {
+pub(in crate::app) fn over(background: Color, foreground: Color) -> Color {
     let alpha = foreground.a.clamp(0.0, 1.0);
     Color::from_rgba(
         foreground.r * alpha + background.r * (1.0 - alpha),

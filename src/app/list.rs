@@ -207,8 +207,22 @@ impl App {
                 .width(Length::Fill)
                 .style(move |_theme: &iced::Theme| {
                     let mut style = container::rounded_box(_theme);
+                    // A stable surface under translucent previews also invalidates
+                    // the whole rounded row when privacy changes the thumbnail layer.
+                    let private = matches!(
+                        source,
+                        super::preview::Source::Glass | super::preview::Source::Hidden
+                    );
+                    if private {
+                        style.background = Some(palette.screen_bg.into());
+                    }
                     if selected {
-                        style.background = Some(palette.selected_bg.into());
+                        let background = if private {
+                            super::preview::over(palette.screen_bg, palette.selected_bg)
+                        } else {
+                            palette.selected_bg
+                        };
+                        style.background = Some(background.into());
                         style.border = iced::Border {
                             color: palette.selected_border,
                             width: 2.0,

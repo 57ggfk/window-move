@@ -70,6 +70,7 @@ impl DesktopSnapshot {
 pub(super) struct WatchDesktop {
     rules: Vec<crate::ignore::IgnoreRule>,
     recheck: Arc<AtomicBool>,
+    check_previews: Arc<AtomicBool>,
 }
 
 // A retry is consumed by the existing watcher, without restarting its polling loop.
@@ -84,6 +85,7 @@ impl WatchDesktop {
         Self {
             rules: app.ignore_rules.clone(),
             recheck: app.recheck_order.clone(),
+            check_previews: app.previews.recheck.clone(),
         }
     }
 
@@ -93,8 +95,10 @@ impl WatchDesktop {
         let (mut sender, receiver) = iced::futures::channel::mpsc::channel(DESKTOP_QUEUE);
         let rules = self.rules.clone();
         let recheck = self.recheck.clone();
+        let check_previews = self.check_previews.clone();
         std::thread::spawn(move || {
             let mut snapshot = DesktopSnapshot::default();
+            let mut blocked = std::collections::HashSet::new();
             while !sender.is_closed() {
                 std::thread::sleep(std::time::Duration::from_millis(150));
                 if sender.is_closed() {
@@ -104,8 +108,16 @@ impl WatchDesktop {
                 // which clears the status line, even if enumeration failed or was stable.
                 let hidden_changed = win32::tray::hidden_changed();
                 if let Ok(screens) = win32::enumerate_screens() {
+                    let sampled_at = std::time::Instant::now();
+                    let check = check_previews.swap(false, Ordering::Relaxed);
                     let reconcile = recheck.swap(false, Ordering::Relaxed);
                     let windows = win32::enumerate_windows_excluding(0, &screens, &rules);
+                    // Display affinity can change without any placement or order event.
+                    let denied: std::collections::HashSet<_> = windows
+                        .iter()
+                        .filter(|w| !win32::capture_allowed(w.hwnd))
+                        .map(WindowInfo::target)
+                        .collect();
                     let order = win32::window_z_order(&windows);
                     let placements = windows
                         .iter()
@@ -133,6 +145,12 @@ impl WatchDesktop {
                             break;
                         }
                     }
+                    if (check || !denied.is_subset(&blocked))
+                        && block_on(sender.send(Message::CheckPreviews(sampled_at))).is_err()
+                    {
+                        break;
+                    }
+                    blocked = denied;
                 }
                 if hidden_changed && block_on(sender.send(Message::ReconcileHidden)).is_err() {
                     break;
@@ -234,7 +252,7 @@ impl App {
             if win32::window_placement(target.hwnd) == placement
                 && (placement.is_none() || win32::is_current(target))
             {
-                tasks.push(self.sync_window(target.hwnd, placement));
+                tasks.push(self.apply_placement(target.hwnd, placement, true));
             }
         }
         if reordered {
@@ -245,7 +263,7 @@ impl App {
     }
 
     pub(super) fn refresh(&mut self) {
-        drop(self.drag_end());
+        self.finish_drag();
         self.last_click = None;
         self.menu.cancel();
         self.template_menu.cancel();
@@ -255,8 +273,25 @@ impl App {
             Ok(screens) => {
                 let screens_changed = self.screens != screens;
                 self.screens = screens;
-                self.windows =
+                let windows =
                     win32::enumerate_windows_excluding(0, &self.screens, &self.ignore_rules);
+                // Membership changes can coincide with a translation. A full
+                // observation supersedes the placement delta for that poll.
+                if !screens_changed && self.preview_source() == super::preview::Source::Glass {
+                    let previous: HashMap<_, _> =
+                        self.windows.iter().map(|w| (w.target(), w.rect)).collect();
+                    let now = std::time::Instant::now();
+                    for win in &windows {
+                        if win.state != WindowState::Minimized
+                            && previous
+                                .get(&win.target())
+                                .is_some_and(|rect| *rect != win.rect)
+                        {
+                            self.previews.defer(win, &self.ignore_rules, now);
+                        }
+                    }
+                }
+                self.windows = windows;
                 if screens_changed {
                     self.strip_offsets.clear();
                     self.last_move = None;
@@ -296,6 +331,15 @@ impl App {
         hwnd: usize,
         placement: Option<WindowPlacement>,
     ) -> Task<Message> {
+        self.apply_placement(hwnd, placement, false)
+    }
+
+    fn apply_placement(
+        &mut self,
+        hwnd: usize,
+        placement: Option<WindowPlacement>,
+        external: bool,
+    ) -> Task<Message> {
         let Some(index) = self.windows.iter().position(|win| win.hwnd == hwnd) else {
             return Task::none();
         };
@@ -325,6 +369,7 @@ impl App {
             return Task::none();
         };
         let screen = placement.screen_index(&self.screens);
+        let source = self.preview_source();
         let win = &mut self.windows[index];
         let restored = win.state != placement.state && placement.state == WindowState::Normal;
         let changed =
@@ -357,11 +402,24 @@ impl App {
             self.layout_scroll = self.layout_scroll.min(self.layout_max_scroll());
             self.reveal_strip_items();
         }
-        if changed && !self.drag.as_ref().is_some_and(|drag| drag.hwnd == hwnd) {
-            self.request_previews(Some(hwnd))
-        } else {
-            Task::none()
+        let dragging = self.drag.as_ref().is_some_and(|drag| drag.hwnd == hwnd);
+        if (dragging || (changed && external))
+            && matches!(
+                source.for_window(&self.windows[index]),
+                super::preview::Source::Glass | super::preview::Source::Normal
+            )
+        {
+            self.previews.defer(
+                &self.windows[index],
+                &self.ignore_rules,
+                std::time::Instant::now(),
+            );
+            return Task::none();
         }
+        if changed && !dragging {
+            return self.request_previews(Some(hwnd));
+        }
+        Task::none()
     }
 }
 
@@ -739,6 +797,49 @@ mod preview_tests {
     }
 
     #[test]
+    fn glass_settling_survives_other_windows_and_is_cancelled_by_mode_changes() {
+        let mut app = App {
+            privacy_mode: crate::settings::PrivacyMode::Glass,
+            ..App::default()
+        };
+        app.screens.push(screen(1));
+        let mut moved = placement(800, WindowState::Normal);
+        for hwnd in [41, 42] {
+            app.windows.push(WindowInfo {
+                hwnd,
+                pid: 1,
+                title: "Fixture".into(),
+                program: "Synthetic".into(),
+                screen: 0,
+                rect: moved.rect,
+                state: moved.state,
+                topmost: false,
+            });
+        }
+        let _ = app.capture_previews();
+        let sibling = app.previews.requests[&42].generation;
+        for _ in 0..4 {
+            moved.rect.left += 1;
+            moved.rect.right += 1;
+            assert_eq!(app.apply_placement(41, Some(moved), true).units(), 0);
+            assert_eq!(app.capture_previews().units(), 0);
+            assert_eq!(app.previews.requests[&42].generation, sibling);
+        }
+        app.privacy_mode = crate::settings::PrivacyMode::Hidden;
+        let _ = app.capture_previews();
+        assert_eq!(
+            app.check_previews(std::time::Instant::now() + std::time::Duration::from_secs(2))
+                .units(),
+            0
+        );
+        assert!(app
+            .previews
+            .requests
+            .values()
+            .all(|r| r.source == crate::app::preview::Source::Icon));
+    }
+
+    #[test]
     fn changed_window_replaces_both_images_and_rejects_late_results() {
         let mut app = App::default();
         for hwnd in [1, 2] {
@@ -765,15 +866,17 @@ mod preview_tests {
         };
         let _ = app.capture_previews();
         let first = app.previews.requests[&1].generation;
-        let _ = app.update(Message::PreviewReady(1, first, frame(10)));
+        // Synthetic HWNDs exercise the cache directly. Live delivery and permission
+        // changes are exercised on a private desktop in rendering/previews.rs.
+        assert!(app.previews.accept(1, first, frame(10)));
         let maximized = Some(placement(1920, WindowState::Maximized));
         let _ = app.sync_window(1, maximized);
         let next = app.previews.requests[&1].generation;
         assert_ne!(first, next);
         assert_eq!(app.previews.requests[&2].generation, first);
         let updated = frame(200);
-        let _ = app.update(Message::PreviewReady(1, next, updated.clone()));
-        let _ = app.update(Message::PreviewReady(1, first, frame(20)));
+        assert!(app.previews.accept(1, next, updated.clone()));
+        assert!(!app.previews.accept(1, first, frame(20)));
         assert_eq!(app.previews.frames[&1].list, updated.list);
         assert_eq!(app.previews.frames[&1].layout, updated.layout);
         let _ = app.sync_window(1, maximized);
@@ -781,7 +884,7 @@ mod preview_tests {
         let _ = app.sync_window(1, Some(placement(800, WindowState::Normal)));
         assert_ne!(app.previews.requests[&1].generation, next);
         let _ = app.sync_window(1, None);
-        let _ = app.update(Message::PreviewReady(1, next, updated));
+        assert!(!app.previews.accept(1, next, updated));
         assert!(!app.previews.frames.contains_key(&1));
     }
 }
