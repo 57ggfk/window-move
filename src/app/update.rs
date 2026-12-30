@@ -275,6 +275,7 @@ impl App {
                 self.hidden_panel = false;
                 self.offscreen_panel = open;
             }
+            Message::ReconcileHidden => self.reconcile_hidden(),
             Message::ShowHiddenPanel(open) => {
                 self.menu.cancel();
                 self.template_menu.cancel();
@@ -282,17 +283,23 @@ impl App {
                 self.offscreen_panel = false;
                 self.hidden_panel = open;
                 if open {
+                    self.reconcile_hidden();
                     self.hidden_selected.clear();
                 }
             }
-            Message::HiddenPress(hwnd) => {
-                self.toggle_hidden_selection(hwnd, self.control_pressed || self.shift_pressed);
+            Message::HiddenPress(id) => {
+                if self.hidden.current(id).is_some() {
+                    self.toggle_hidden_selection(
+                        id.hwnd,
+                        self.control_pressed || self.shift_pressed,
+                    );
+                }
             }
-            Message::HiddenDoubleClick(hwnd) => {
-                return self.hidden_restore(&[hwnd], None, true);
+            Message::HiddenDoubleClick(id) => {
+                return self.restore_hidden_ids(&[id], None, true);
             }
-            Message::HiddenRestore(hwnd, activate) => {
-                return self.hidden_restore(&[hwnd], None, activate);
+            Message::HiddenRestore(id, activate) => {
+                return self.restore_hidden_ids(&[id], None, activate);
             }
             Message::HiddenRestoreSelected => {
                 let targets = self.hidden_selected_targets();
@@ -306,8 +313,8 @@ impl App {
                     .collect::<Vec<_>>();
                 return self.hidden_restore(&targets, None, false);
             }
-            Message::HiddenRestoreToScreen(hwnd, screen) => {
-                return self.hidden_restore(&[hwnd], Some(screen), false);
+            Message::HiddenRestoreToScreen(id, screen) => {
+                return self.restore_hidden_ids(&[id], Some(screen), false);
             }
             Message::HiddenRestoreSelectedToScreen(screen) => {
                 let targets = self.hidden_selected_targets();
@@ -728,14 +735,12 @@ impl App {
                     Task::none()
                 }
             }
-            TrayEvent::RestoreHidden(hwnd) => return self.hidden_restore(&[hwnd], None, true),
-            TrayEvent::RestoreAllHidden => {
-                let targets = self
-                    .hidden_entries()
-                    .into_iter()
-                    .map(|entry| entry.hwnd)
-                    .collect::<Vec<_>>();
-                return self.hidden_restore(&targets, None, false);
+            TrayEvent::ReconcileHidden => {
+                self.reconcile_hidden();
+                Task::none()
+            }
+            TrayEvent::RestoreHidden(ids, activate) => {
+                self.restore_hidden_ids(&ids, None, activate)
             }
             TrayEvent::Exit => {
                 self.menu.cancel();

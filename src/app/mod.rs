@@ -148,13 +148,14 @@ enum Message {
     RestoreDefaults,
     SettingsSection(Option<view::Section>),
     ShowOffscreenPanel(bool),
+    ReconcileHidden,
     ShowHiddenPanel(bool),
-    HiddenPress(usize),
-    HiddenDoubleClick(usize),
-    HiddenRestore(usize, bool),
+    HiddenPress(crate::hidden::HiddenId),
+    HiddenDoubleClick(crate::hidden::HiddenId),
+    HiddenRestore(crate::hidden::HiddenId, bool),
     HiddenRestoreSelected,
     HiddenRestoreAll,
-    HiddenRestoreToScreen(usize, usize),
+    HiddenRestoreToScreen(crate::hidden::HiddenId, usize),
     HiddenRestoreSelectedToScreen(usize),
     HiddenRestoreAllToScreen(usize),
     UndoHidden,
@@ -252,8 +253,8 @@ struct App {
     hidden_panel: bool,
     hidden: crate::hidden::HiddenStore,
     hidden_selected: BTreeSet<usize>,
-    last_hidden: Vec<crate::hidden::HiddenWindow>,
-    hidden_flash: bool,
+    last_hidden: Vec<crate::hidden::HiddenId>,
+    hidden_error: Option<hidden::LedgerError>,
     exiting: bool,
 }
 
@@ -289,11 +290,6 @@ impl App {
             },
             update_checking: false,
             system_dark: crate::win32::system_uses_dark(),
-            hidden: crate::hidden::HiddenStore::load(),
-            hidden_panel: false,
-            hidden_selected: BTreeSet::new(),
-            last_hidden: Vec::new(),
-            hidden_flash: false,
             exiting: false,
             thumb: match settings.thumb {
                 crate::settings::ThumbnailMode::Large => ThumbnailMode::Large,
@@ -304,8 +300,6 @@ impl App {
             ..Self::default()
         };
         app.apply_choices(settings.language, settings.theme);
-        app.hidden_panel = app.hidden.begin_session();
-        app.sync_hidden_tray();
         if args.iter().any(|arg| arg == "layout") {
             app.view
                 .group
@@ -317,11 +311,7 @@ impl App {
     fn startup(args: &[String]) -> Self {
         let mut app = Self::new(args);
         app.refresh();
-        if app.hidden_panel && app.status.is_empty() {
-            app.status = app
-                .tr("hidden_crash_notice")
-                .replace("{count}", &app.hidden.len().to_string());
-        }
+        app.start_hidden_session();
         app
     }
 

@@ -108,7 +108,9 @@ impl App {
         } else {
             base
         };
-        let status = if !self.status.is_empty() {
+        let status = if let Some(message) = self.hidden_error_message() {
+            text(message)
+        } else if !self.status.is_empty() {
             text(&self.status)
         } else if self.hotkey_errors.iter().any(Option::is_some) {
             let warnings = ["toggle_hotkey", "foreground_hotkey", "hide_foreground"]
@@ -725,7 +727,7 @@ impl App {
             .on_press_maybe(self.template_target().map(|_| Message::TemplateMenuToggle));
         let hidden_icon: Element<'_, Message> = iced_cube::icon::icon(lucide!(EyeOff), 16.0).into();
         let hidden = iced::widget::button(
-            row![hidden_icon, text(self.hidden.len())]
+            row![hidden_icon, text(self.hidden.active_count())]
                 .spacing(3)
                 .align_y(Alignment::Center),
         )
@@ -885,19 +887,19 @@ impl App {
                 );
                 let card = iced::widget::mouse_area(card)
                     .interaction(iced::mouse::Interaction::Pointer)
-                    .on_press(Message::HiddenPress(entry.hwnd))
-                    .on_double_click(Message::HiddenDoubleClick(entry.hwnd));
+                    .on_press(Message::HiddenPress(entry.id()))
+                    .on_double_click(Message::HiddenDoubleClick(entry.id()));
                 content = content.push(card);
                 content = content.push(
                     row![
                         button(self.tr("hidden_restore"))
                             .size(Size::Sm)
                             .variant(Variant::Outline)
-                            .on_press(Message::HiddenRestore(entry.hwnd, false)),
+                            .on_press(Message::HiddenRestore(entry.id(), false)),
                         button(self.tr("hidden_restore_active"))
                             .size(Size::Sm)
                             .variant(Variant::Outline)
-                            .on_press(Message::HiddenRestore(entry.hwnd, true)),
+                            .on_press(Message::HiddenRestore(entry.id(), true)),
                     ]
                     .spacing(2)
                     .wrap(),
@@ -908,7 +910,7 @@ impl App {
                         button(format!("{}", index + 1))
                             .size(Size::Sm)
                             .variant(Variant::Outline)
-                            .on_press(Message::HiddenRestoreToScreen(entry.hwnd, index))
+                            .on_press(Message::HiddenRestoreToScreen(entry.id(), index))
                             .into(),
                     );
                 }
