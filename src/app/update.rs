@@ -146,8 +146,7 @@ impl App {
             }
             Message::Refresh => {
                 self.refresh();
-                self.previews.clear();
-                return self.capture_previews();
+                return self.refresh_previews();
             }
             Message::ListPress(hwnd) => self.list_press(hwnd),
             Message::ListRangeSelect(hwnd, shift, control) => {
@@ -308,7 +307,7 @@ impl App {
             Message::UndoHidden => return self.undo_hidden(),
             Message::HideSelected => return self.hide_selected(),
             Message::ViewChanged(event) => {
-                drop(self.drag_end());
+                self.finish_drag();
                 self.list_drag_end();
                 self.menu.cancel();
                 self.template_menu.cancel();
@@ -562,8 +561,9 @@ impl App {
             }
             Message::ForegroundChanged(foreground) => self.foreground = foreground,
             Message::PreviewReady(hwnd, generation, preview) => {
-                self.previews.accept(hwnd, generation, preview);
+                return self.preview_ready(hwnd, generation, preview);
             }
+            Message::CheckPreviews(now) => return self.check_previews(now),
             Message::ToggleManagerTopmost => {
                 self.manager_topmost = !self.manager_topmost;
                 if let Some(id) = self.manager_window_id {

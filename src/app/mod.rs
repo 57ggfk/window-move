@@ -196,6 +196,7 @@ enum Message {
     },
     ForegroundChanged(Option<WindowTarget>),
     PreviewReady(usize, u64, Preview),
+    CheckPreviews(std::time::Instant),
 }
 
 #[derive(Default)]

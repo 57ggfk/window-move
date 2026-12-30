@@ -68,7 +68,7 @@ fn mix(left: Color, right: Color, amount: f32) -> Color {
     )
 }
 
-fn over(background: Color, foreground: Color) -> Color {
+pub(in crate::app) fn over(background: Color, foreground: Color) -> Color {
     let alpha = foreground.a.clamp(0.0, 1.0);
     Color::from_rgba(
         foreground.r * alpha + background.r * (1.0 - alpha),
@@ -242,34 +242,6 @@ impl canvas::Program<crate::app::Message> for PlaceholderCanvas {
         );
         vec![frame.into_geometry()]
     }
-}
-
-// Generate a frosted surface once from soft colour fields. It never receives
-// window pixels: privacy mode must work even before the first capture.
-pub(in crate::app) fn private_preview() -> &'static image::Handle {
-    static FROST: std::sync::OnceLock<image::Handle> = std::sync::OnceLock::new();
-    FROST.get_or_init(|| {
-        let mut pixels = Vec::with_capacity(240 * 136 * 4);
-        for y in 0..136 {
-            for x in 0..240 {
-                let glow = |cx: f32, cy: f32| {
-                    let dx = (x as f32 - cx) / 66.;
-                    let dy = (y as f32 - cy) / 48.;
-                    (-(dx * dx + dy * dy) * 0.5).exp()
-                };
-                let sky = glow(34., 94.);
-                let lilac = glow(203., 36.);
-                let grain = ((x * 37 + y * 61 + x * y * 19) % 11) as f32;
-                pixels.extend_from_slice(&[
-                    (112. + 47. * sky + 81. * lilac + grain) as u8,
-                    (142. + 69. * sky + 36. * lilac + grain) as u8,
-                    (186. + 47. * sky + 51. * lilac + grain) as u8,
-                    255,
-                ]);
-            }
-        }
-        image::Handle::from_rgba(240, 136, pixels)
-    })
 }
 
 pub(in crate::app) fn pushpin() -> iced::widget::svg::Handle {
