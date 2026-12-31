@@ -1760,6 +1760,6 @@ fn privacy_and_pin_change_the_rendered_thumbnail_in_both_views() {
     }
 }
 
-mod interaction;
+pub(super) mod interaction;
 mod localization;
 mod previews;

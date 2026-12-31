@@ -1,8 +1,10 @@
 use super::{
+    hidden::Focus as HiddenFocus,
     recorder::{Action, Control, Event as Recorder},
     shortcuts::{self, Shortcut},
     App, Message, ViewMode,
 };
+use crate::hidden::HiddenId;
 use iced::advanced::{
     layout, mouse, overlay, renderer,
     widget::{
@@ -15,6 +17,7 @@ use iced::advanced::{
 use iced::{keyboard, Event, Point, Renderer, Theme, Vector};
 use iced::{Element, Length, Rectangle, Size};
 use iced_cube::{context_menu, dropdown_menu};
+use std::{borrow::Cow, collections::BTreeSet};
 
 impl App {
     pub(super) fn route_input<'a>(&'a self, content: Element<'a, Message>) -> Element<'a, Message> {
@@ -34,6 +37,8 @@ impl App {
             menu_invalidated: false,
             recording: self.recording,
             hotkey_focus: self.hotkey_focus,
+            hidden_focus: self.hidden_focus,
+            hidden_selected: Cow::Borrowed(&self.hidden_selected),
             last_modifiers,
         })
     }
@@ -50,6 +55,8 @@ struct InputLayer<'a> {
     menu_invalidated: bool,
     recording: Option<Action>,
     hotkey_focus: Option<Control>,
+    hidden_focus: HiddenFocus,
+    hidden_selected: Cow<'a, BTreeSet<HiddenId>>,
     last_modifiers: keyboard::Modifiers,
 }
 
@@ -72,6 +79,57 @@ impl Operation for ListBounds {
         if id == Some(&Id::new(shortcuts::LIST)) {
             self.0 = bounds;
         }
+    }
+}
+
+// The sidebar's checkable rows use generation-aware focus, while the toolbar
+// and status bar use iced focus. Present both in one Tab traversal, visiting
+// Back, rows and enabled restore actions in that order within the sidebar.
+struct HiddenTab<'a> {
+    operation: &'a mut dyn Operation,
+    controls: &'a [HiddenFocus],
+    focus: HiddenFocus,
+    panel: Option<Rectangle>,
+}
+
+struct TabStop(bool);
+
+impl Focusable for TabStop {
+    fn is_focused(&self) -> bool {
+        self.0
+    }
+    fn focus(&mut self) {
+        self.0 = true;
+    }
+    fn unfocus(&mut self) {
+        self.0 = false;
+    }
+}
+
+impl Operation for HiddenTab<'_> {
+    fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+        if id == Some(&Id::new("hidden-panel")) {
+            self.panel = Some(bounds);
+        }
+    }
+
+    fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn Operation)) {
+        let Some(bounds) = self.panel.take() else {
+            return visit(self);
+        };
+        let previous = self.focus;
+        self.focus = HiddenFocus::Outside;
+        for &control in self.controls {
+            let mut stop = TabStop(previous == control);
+            self.operation.focusable(None, bounds, &mut stop);
+            if stop.is_focused() {
+                self.focus = control;
+            }
+        }
+    }
+
+    fn focusable(&mut self, id: Option<&Id>, bounds: Rectangle, state: &mut dyn Focusable) {
+        self.operation.focusable(id, bounds, state);
     }
 }
 
@@ -103,6 +161,72 @@ impl Operation for EditorFocus {
 }
 
 impl InputLayer<'_> {
+    // iced delivers the full event batch before App::update. A newly checked
+    // row enables Restore selected for the very next Tab in the same batch.
+    fn track_hidden_press(&mut self, id: HiddenId) {
+        self.hidden_focus = HiddenFocus::Row(id);
+        super::hidden::toggle_row(self.hidden_selected.to_mut(), id);
+    }
+
+    fn route_hidden_key(
+        &mut self,
+        key: &keyboard::Key,
+        repeat: bool,
+        shell: &mut Shell<'_, Message>,
+    ) -> bool {
+        use keyboard::key::Named;
+        let keyboard::Key::Named(named) = key else {
+            return false;
+        };
+        if !self.app.hidden_panel || self.list_drag || self.app.drag.is_some() {
+            return false;
+        }
+        match named {
+            Named::Escape => {}
+            Named::ArrowUp
+            | Named::ArrowDown
+            | Named::Home
+            | Named::End
+            | Named::Space
+            | Named::Enter
+                if self.hidden_focus != HiddenFocus::Outside => {}
+            _ => return false,
+        }
+        if !self.last_modifiers.is_empty()
+            || self.composing
+            || self.menu_invalidated
+            || (repeat && !matches!(named, Named::ArrowUp | Named::ArrowDown))
+        {
+            return true;
+        }
+        match named {
+            Named::Escape => shell.publish(Message::ShowHiddenPanel(false)),
+            Named::Space | Named::Enter => match self.hidden_focus {
+                HiddenFocus::Row(id) => {
+                    self.track_hidden_press(id);
+                    shell.publish(Message::HiddenPress(id));
+                }
+                HiddenFocus::Selected => shell.publish(Message::HiddenRestoreSelected),
+                HiddenFocus::All => shell.publish(Message::HiddenRestoreAll),
+                HiddenFocus::Back => shell.publish(Message::ShowHiddenPanel(false)),
+                HiddenFocus::Outside => return false,
+            },
+            _ => {
+                // Also reveal a focused row scrolled out of view with the wheel.
+                self.hidden_focus = self.app.hidden_row_focus(self.hidden_focus, *named);
+                shell.publish(Message::HiddenFocus(self.hidden_focus));
+            }
+        }
+        true
+    }
+
+    fn sync_hidden_focus(&mut self, focus: HiddenFocus, shell: &mut Shell<'_, Message>) {
+        if self.app.hidden_panel && self.hidden_focus != focus {
+            self.hidden_focus = focus;
+            shell.publish(Message::HiddenFocus(focus));
+        }
+    }
+
     fn focused_control(
         &mut self,
         tree: &mut Tree,
@@ -195,7 +319,6 @@ impl InputLayer<'_> {
 
     fn can_focus_search(&self) -> bool {
         self.app.drag.is_none()
-            && !self.app.hidden_panel
             && self.app.multi_select.preview.is_none()
             && self.app.arrange_preview.is_none()
     }
@@ -396,24 +519,12 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
                 _ => {}
             }
         }
-        if self.app.hidden_panel && matches!(event, Event::Keyboard(_) | Event::InputMethod(_)) {
-            use keyboard::key::Named;
-            if let Event::Keyboard(keyboard::Event::KeyPressed {
-                key: keyboard::Key::Named(key),
-                modifiers,
-                repeat,
-                ..
-            }) = event
-            {
-                let repeats = matches!(key, Named::ArrowUp | Named::ArrowDown | Named::Tab);
-                let plain = modifiers.is_empty()
-                    || (*key == Named::Tab && *modifiers == keyboard::Modifiers::SHIFT);
-                if plain && (!*repeat || repeats) && !self.blurred && !self.composing {
-                    shell.publish(Message::HiddenKey(*key, modifiers.shift()));
-                }
-            }
-            shell.capture_event();
-            return;
+        if matches!(
+            event,
+            Event::Mouse(mouse::Event::ButtonPressed(_))
+                | Event::Touch(iced::touch::Event::FingerPressed { .. })
+        ) {
+            self.sync_hidden_focus(HiddenFocus::Outside, shell);
         }
         if self.menu_open()
             && self.app.view.mode() == ViewMode::Layout
@@ -469,6 +580,7 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
                 // Focus synchronously so the next character in this batch is
                 // delivered to the search editor, not the previous control.
                 if self.can_focus_search() {
+                    self.sync_hidden_focus(HiddenFocus::Outside, shell);
                     self.sync_focus(None, shell);
                     self.operate(
                         tree,
@@ -481,10 +593,16 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
                 shell.capture_event();
                 return;
             }
+            if self.route_hidden_key(key, *repeat, shell) {
+                shell.capture_event();
+                return;
+            }
             if command.is_some() {
                 let mut editor = EditorFocus::default();
                 self.operate(tree, layout, renderer, &mut editor);
-                if !matches!(editor, EditorFocus::None)
+                let in_hidden_list =
+                    self.app.hidden_panel && self.hidden_focus != HiddenFocus::Outside;
+                if (in_hidden_list || !matches!(editor, EditorFocus::None))
                     && matches!(command, Some(Shortcut::UndoMove | Shortcut::MoveToCursor))
                 {
                     shell.capture_event();
@@ -510,12 +628,18 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
         }
         // A MouseArea consumes the press, so nesting a second MouseArea never
         // starts the drag. Use the same hit for selection and the pointer origin.
-        if self.app.view.mode() == ViewMode::List
-            && matches!(
-                event,
-                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
-            )
-        {
+        let left_press = matches!(
+            event,
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+        );
+        let list_press = self.app.view.mode() == ViewMode::List && left_press;
+        let hidden_press = self.app.hidden_panel
+            && (left_press
+                || matches!(
+                    event,
+                    Event::Touch(iced::touch::Event::FingerPressed { .. })
+                ));
+        if list_press || hidden_press {
             let mut messages = Vec::new();
             let mut child = Shell::new(&mut messages);
             self.content.as_widget_mut().update(
@@ -529,9 +653,16 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
                 viewport,
             );
             let started = std::cell::Cell::new(false);
+            let pressed_row = std::cell::Cell::new(None);
             let shift = self.last_modifiers.shift();
             let control = self.last_modifiers.control();
             shell.merge(child, |message| {
+                if let Message::HiddenPress(id) = message {
+                    pressed_row.set(Some(id));
+                }
+                if !list_press {
+                    return message;
+                }
                 if let (Message::ListPress(hwnd), Some(point)) = (&message, cursor.position()) {
                     if shift || control {
                         return Message::ListRangeSelect(*hwnd, shift, control);
@@ -542,6 +673,9 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
                     message
                 }
             });
+            if let Some(id) = pressed_row.get() {
+                self.track_hidden_press(id);
+            }
             if started.get() && self.app.screens.len() > 1 {
                 // Measure the actual scrollable, including the wrapped toolbar and status bar.
                 let mut list = ListBounds::default();
@@ -648,9 +782,27 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
             } else {
                 Box::new(focusable::focus_next())
             };
-            self.operate(tree, layout, renderer, focus.as_mut());
-            if let Outcome::Chain(mut step) = focus.finish() {
-                self.operate(tree, layout, renderer, step.as_mut());
+            let controls = self
+                .app
+                .hidden_panel
+                .then(|| self.app.hidden_controls(!self.hidden_selected.is_empty()));
+            loop {
+                if let Some(controls) = &controls {
+                    let mut tab = HiddenTab {
+                        operation: focus.as_mut(),
+                        controls,
+                        focus: self.hidden_focus,
+                        panel: None,
+                    };
+                    self.operate(tree, layout, renderer, &mut tab);
+                    self.sync_hidden_focus(tab.focus, shell);
+                } else {
+                    self.operate(tree, layout, renderer, focus.as_mut());
+                }
+                let Outcome::Chain(step) = focus.finish() else {
+                    break;
+                };
+                focus = step;
             }
             if self.app.settings.is_some() {
                 let focus = self.focused_control(tree, layout, renderer);

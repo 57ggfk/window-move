@@ -65,6 +65,7 @@ fn desktop_hidden_keyboard_restores_only_checked_rows_then_tray_restores_the_res
     let _ = app.update(Message::ShowHiddenPanel(true));
     let mut sorted = handles;
     sorted.sort_unstable();
+    let mut cache = iced_runtime::user_interface::Cache::default();
     for key in [
         Named::Tab,
         Named::Space,
@@ -73,7 +74,12 @@ fn desktop_hidden_keyboard_restores_only_checked_rows_then_tray_restores_the_res
         Named::Tab,
         Named::Enter,
     ] {
-        let _ = app.update(Message::HiddenKey(key, false));
+        let event = super::batch::press(
+            iced::keyboard::Key::Named(key),
+            iced::keyboard::Modifiers::empty(),
+            None,
+        );
+        super::rendering::interaction::send(&mut app, &mut cache, iced::Point::ORIGIN, &[event]);
     }
     assert!(visible(sorted[0]) && visible(sorted[3]));
     assert!(app.hidden_selected.is_empty());
@@ -95,6 +101,7 @@ fn desktop_hidden_show_preserves_system_state_focus_and_live_placement() {
     let (mut app, [hwnd, sentinel]) = desktop_list();
     let _window = OwnedWindow(hwnd);
     let _sentinel = OwnedWindow(sentinel);
+    let _ = app.update(Message::ShowHiddenPanel(true));
     for (command, expected) in [
         (9, WindowState::Normal),
         (6, WindowState::Minimized),
