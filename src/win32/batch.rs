@@ -3,7 +3,7 @@ use super::{capture_position, enumerate_screens, is_current};
 use crate::batch::{BatchFailure, BatchFailureKind};
 use crate::i18n::errors;
 use crate::model::{Rect, Screen, WindowPlacement, WindowState, WindowTarget};
-use crate::templates::UndoBatch;
+use crate::templates::{work_area, ArrangeSize, LayoutTemplate, UndoBatch};
 use std::io;
 
 /// One planned window: the identity captured at plan time and its rectangle.
@@ -11,10 +11,9 @@ use std::io;
 pub(crate) struct BatchMove {
     pub target: WindowTarget,
     pub rect: Rect,
-    pub template: Option<crate::templates::LayoutTemplate>,
+    pub template: Option<LayoutTemplate>,
     pub screen: usize,
-    pub require_normal: bool,
-    pub expected_monitor: Option<usize>,
+    pub arrangement: Option<ArrangeSize>,
 }
 
 impl BatchMove {
@@ -26,25 +25,45 @@ impl BatchMove {
         if moved.rect != self.rect || moved.state != WindowState::Normal {
             return false;
         }
-        let Some(monitor) = self.expected_monitor else {
+        if self.arrangement.is_none() {
             return true;
-        };
+        }
         let Some(target) = screens.get(self.screen) else {
             return false;
         };
-        if moved.topmost
-            || target.monitor != monitor
-            || !target.rect.contains(self.rect.left, self.rect.top)
-        {
-            return false;
+        let area = work_area(target);
+        !moved.topmost
+            && moved.monitor == target.monitor
+            && area.contains(self.rect.left, self.rect.top)
+            && self.rect.right <= area.right
+            && self.rect.bottom <= area.bottom
+    }
+
+    fn apply_arrangement(
+        &self,
+        before: super::WindowPosition,
+        screen: &Screen,
+    ) -> io::Result<WindowPlacement> {
+        let restored = before.restore_for_arrange()?;
+        let resize = self.changes_size(restored.rect);
+        if resize && !super::windows::is_resizable(self.target.hwnd) {
+            return Err(io::Error::other(errors::ARRANGE_CHANGED));
         }
-        // MonitorFromWindow uses the largest intersection. A correctly positioned
-        // oversized window can therefore belong to the adjacent monitor.
-        moved.monitor == monitor
-            || ((self.rect.right > target.rect.right || self.rect.bottom > target.rect.bottom)
-                && screens
-                    .iter()
-                    .any(|s| s.monitor == moved.monitor && s.rect.intersects(&self.rect)))
+        let moved = set_window_rect(self.target.hwnd, self.rect, resize)?;
+        // Per-monitor-aware applications may apply WM_DPICHANGED's suggested
+        // bounds during the move. Repeat the exact request on the new screen.
+        if restored.monitor != screen.monitor
+            && moved.monitor == screen.monitor
+            && moved.rect != self.rect
+            && moved.state == WindowState::Normal
+            && !moved.topmost
+            && self.arrangement.is_some_and(|size| size.resizable)
+            && is_current(self.target)
+            && super::windows::is_resizable(self.target.hwnd)
+        {
+            return set_window_rect(self.target.hwnd, self.rect, true);
+        }
+        Ok(moved)
     }
 }
 
@@ -81,31 +100,31 @@ pub(crate) fn execute_batch(
     let mut entries = Vec::with_capacity(moves.len());
     for item in moves {
         let Some(window) = managed(item) else {
-            return Err(io::Error::other(if item.expected_monitor.is_some() {
+            return Err(io::Error::other(if item.arrangement.is_some() {
                 errors::ARRANGE_STALE
             } else {
                 errors::STALE_BATCH
             }));
         };
-        let before = capture_position(item.target, &screens)?;
+        let mut before = capture_position(item.target, &screens)?;
         let placement = before.placement();
-        if item.require_normal && placement.state != WindowState::Normal {
-            return Err(io::Error::other(if item.expected_monitor.is_some() {
-                errors::ARRANGE_CHANGED
-            } else {
-                errors::PREVIEW_CHANGED
-            }));
-        }
-        if item.expected_monitor.is_some()
-            && (placement.topmost
+        if let Some(size) = item.arrangement {
+            before.preserve_z_order = placement.state != WindowState::Normal;
+            if placement.state != window.state
+                || placement.topmost
                 || placement.rect != window.rect
-                || (item.changes_size(placement.rect) && !super::is_resizable(item.target.hwnd))
+                || before.normal_rect() != size.normal
+                || (item.changes_size(size.normal)
+                    && !super::windows::is_resizable(item.target.hwnd))
                 || screens.get(window.screen).map(|screen| screen.monitor)
-                    != Some(placement.monitor))
-        {
-            return Err(io::Error::other(errors::ARRANGE_CHANGED));
-        }
-        if let Some(template) = item.template {
+                    != Some(placement.monitor)
+                || screens.get(item.screen).is_none()
+            {
+                return Err(io::Error::other(errors::ARRANGE_CHANGED));
+            }
+        } else if placement.state != WindowState::Normal {
+            return Err(io::Error::other(errors::PREVIEW_CHANGED));
+        } else if let Some(template) = item.template {
             let screen = screens.iter().find(|s| s.monitor == placement.monitor);
             let planned = screen
                 .filter(|screen| Some(*screen) == preview_screens.get(item.screen))
@@ -117,11 +136,22 @@ pub(crate) fn execute_batch(
         entries.push((item.target, before));
     }
 
+    if moves[0].template == Some(LayoutTemplate::Cascade) {
+        let participants: Vec<_> = moves.iter().filter_map(&managed).cloned().collect();
+        let order = super::window_z_order(&participants);
+        if !order.is_some_and(|targets| {
+            targets
+                .iter()
+                .copied()
+                .eq(moves.iter().map(|item| item.target))
+        }) {
+            return Err(io::Error::other(errors::ARRANGE_CHANGED));
+        }
+    }
     let mut failure = None;
     for (index, item) in moves.iter().enumerate() {
         let before = entries[index].1.placement();
-        let resize = item.changes_size(before.rect);
-        let arrangement = item.expected_monitor.is_some();
+        let arrangement = item.arrangement.is_some();
         let error = if managed(item).is_none() {
             Some((
                 BatchFailureKind::InvalidWindow,
@@ -129,7 +159,8 @@ pub(crate) fn execute_batch(
             ))
         } else if arrangement
             && (super::window_placement(item.target.hwnd) != Some(before)
-                || (resize && !super::is_resizable(item.target.hwnd)))
+                || (item.changes_size(entries[index].1.normal_rect())
+                    && !super::windows::is_resizable(item.target.hwnd)))
         {
             Some((
                 BatchFailureKind::InvalidWindow,
@@ -137,7 +168,7 @@ pub(crate) fn execute_batch(
             ))
         } else {
             let result = if arrangement {
-                set_window_rect(item.target.hwnd, item.rect, resize)
+                item.apply_arrangement(entries[index].1, &screens[item.screen])
             } else {
                 move_window_rect(item.target.hwnd, item.rect)
             };
@@ -171,7 +202,7 @@ pub(crate) fn execute_batch(
 }
 
 #[test]
-fn arrange_readback_accepts_exact_overflow_on_an_adjacent_monitor_only() {
+fn arrange_readback_requires_exact_bounds_inside_the_target_work_area() {
     let screens = [1, 2].map(|monitor| Screen {
         monitor,
         primary: monitor == 1,
@@ -187,19 +218,18 @@ fn arrange_readback_accepts_exact_overflow_on_an_adjacent_monitor_only() {
     let item = BatchMove {
         target: WindowTarget { hwnd: 1, pid: 1 },
         rect: Rect {
-            left: -200,
+            left: -720,
             top: 8,
-            right: 500,
-            bottom: 708,
+            right: -20,
+            bottom: 508,
         },
         template: None,
         screen: 0,
-        require_normal: true,
-        expected_monitor: Some(1),
+        arrangement: Some(ArrangeSize::flexible(screens[0].rect)),
     };
     let moved = WindowPlacement {
         rect: item.rect,
-        monitor: 2,
+        monitor: 1,
         state: WindowState::Normal,
         topmost: false,
     };
@@ -208,12 +238,12 @@ fn arrange_readback_accepts_exact_overflow_on_an_adjacent_monitor_only() {
         left: 0,
         top: 0,
         right: 700,
-        bottom: 700
+        bottom: 500
     }));
     assert!(item.changes_size(screens[0].rect));
     assert!(!item.matches_result(
         WindowPlacement {
-            monitor: 3,
+            monitor: 2,
             ..moved
         },
         &screens

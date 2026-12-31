@@ -69,8 +69,22 @@ fn position_flags(resize: bool) -> u32 {
     }
 }
 
-/// Arrangements call this directly after checking the live normal state. A
-/// minimized or maximized window must never be restored by an arrangement.
+pub(super) fn return_below(hwnd: HWND, above: HWND) -> std::io::Result<()> {
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_NOOWNERZORDER: u32 = 0x0200;
+    let flags = SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOMOVE | SWP_NOOWNERZORDER;
+    unsafe {
+        // A topmost insert-after handle could promote the restored window.
+        if GetWindowLongPtrW(above, GWL_EXSTYLE) & WS_EX_TOPMOST == 0
+            && SetWindowPos(hwnd, above, 0, 0, 0, 0, flags) == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+/// The caller has verified the normal state, including any confirmed restore.
 pub(super) fn set_window_rect(
     hwnd: HWND,
     rect: Rect,

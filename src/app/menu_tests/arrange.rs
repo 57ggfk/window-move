@@ -1,7 +1,16 @@
-use super::menu_tests::sample;
 use super::*;
+use crate::app::arrange::Choice;
 use crate::model::{Rect, WindowState};
 use crate::templates::{ArrangeMode, ArrangeSkipReason, LayoutTemplate};
+
+fn sample() -> App {
+    let mut app = super::sample();
+    for win in &mut app.windows {
+        win.rect.right = 260;
+        win.rect.bottom = 140;
+    }
+    app
+}
 
 fn add_window(app: &mut App, hwnd: usize, screen: usize, rect: Rect) {
     app.windows.push(WindowInfo {
@@ -338,4 +347,194 @@ fn shift_range_selection_cancels_arrange_preview_and_selects_range() {
     let _ = app.update(Message::ArrangeSelectedPreview(LayoutTemplate::Cascade));
     let preview = app.arrange_preview.as_ref().expect("preview");
     assert_eq!(preview.participants.len(), 3);
+}
+
+#[test]
+fn arrange_cascade_uses_layout_z_order_in_both_scopes_and_rejects_reordering() {
+    for selected in [false, true] {
+        let mut app = sample();
+        let rect = Rect {
+            left: 10,
+            top: 10,
+            right: 330,
+            bottom: 200,
+        };
+        app.windows.iter_mut().for_each(|win| win.rect = rect);
+        add_window(&mut app, 33, 0, rect);
+        app.z_order = [1, 2, 0].map(|i| app.windows[i].target()).to_vec();
+        if selected {
+            select_all(&mut app, &[11, 22, 33]);
+            app.preview_arrange_selected(LayoutTemplate::Cascade);
+        } else {
+            app.select_window(11, false);
+            app.preview_arrange_current(LayoutTemplate::Cascade);
+        }
+        let preview = app.arrange_preview.as_ref().unwrap();
+        assert_eq!(
+            preview
+                .participants
+                .iter()
+                .map(WindowInfo::target)
+                .collect::<Vec<_>>(),
+            app.z_order
+        );
+        assert!(preview
+            .rects
+            .windows(2)
+            .all(|p| p[0].left > p[1].left && p[0].top > p[1].top));
+        app.z_order.swap(0, 1);
+        let _ = app.update(Message::ConfirmArrange);
+        assert_eq!(app.status, app.tr("arrange_preview_changed"));
+        assert!(app.last_move.is_none());
+    }
+}
+
+#[test]
+#[ignore = "requires a private Windows desktop with disposable fixtures"]
+fn desktop_arrange_cascade_detects_real_z_change_before_watcher() {
+    let (mut app, handles) = desktop_list::<3>();
+    select_all(&mut app, &handles);
+    let before = handles.map(win32::window_placement);
+    app.preview_arrange_selected(LayoutTemplate::Cascade);
+    let front = app.arrange_preview.as_ref().unwrap().participants[0].hwnd;
+    send_to_back(front);
+    let _ = app.update(Message::ConfirmArrange);
+    assert_eq!(app.status, app.tr("arrange_preview_changed"));
+    assert_eq!(handles.map(win32::window_placement), before);
+    assert!(app.last_move.is_none());
+    for hwnd in handles {
+        destroy_fixture(hwnd);
+    }
+}
+
+fn send_to_back(hwnd: usize) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetWindowPos(
+            hwnd: usize,
+            after: usize,
+            x: i32,
+            y: i32,
+            w: i32,
+            h: i32,
+            flags: u32,
+        ) -> i32;
+    }
+    const HWND_BOTTOM: usize = 1;
+    const KEEP_RECT_AND_FOCUS: u32 = 0x13;
+    assert_ne!(
+        unsafe { SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, KEEP_RECT_AND_FOCUS) },
+        0
+    );
+}
+
+#[test]
+#[ignore = "requires a private Windows desktop with disposable fixtures"]
+fn desktop_arrange_both_checkboxes_restore_and_undo_including_minimized_from_maximized() {
+    let _profile = IsolatedSettings::new();
+    let (mut app, handles) = desktop_list::<4>();
+    let [normal, zoom, mini, both] = handles;
+    for hwnd in [zoom, both] {
+        win32::apply_window_action(hwnd, WindowAction::Maximize).unwrap();
+    }
+    for hwnd in [mini, both] {
+        win32::apply_window_action(hwnd, WindowAction::Minimize).unwrap();
+    }
+    let positions = || handles.map(|hwnd| win32::window_placement(hwnd).unwrap());
+    let before = positions();
+    for hwnd in handles {
+        let _ = app.sync_window(hwnd, win32::window_placement(hwnd));
+    }
+    app.select_window(normal, false);
+    for template in [LayoutTemplate::Tile, LayoutTemplate::Cascade] {
+        app.preview_arrange_current(template);
+        if template == LayoutTemplate::Tile {
+            let preview = app.arrange_preview.as_ref().unwrap();
+            assert_eq!(preview.participants.len(), 1);
+            assert_eq!(preview.skipped.len(), 3);
+            assert!(preview.blocked.is_some());
+            let _ = app.update(Message::ArrangeToggle(Choice::Minimized));
+            let preview = app.arrange_preview.as_ref().unwrap();
+            assert_eq!(preview.participants.len(), 3);
+            assert_eq!(preview.skipped[0].reason, ArrangeSkipReason::Maximized);
+            let _ = app.update(Message::ArrangeToggle(Choice::Maximized));
+        }
+        let preview = app.arrange_preview.clone().unwrap();
+        assert_eq!(preview.participants.len(), 4);
+        assert!(preview.skipped.is_empty());
+        assert_eq!(positions(), before);
+        let order = win32::window_z_order(&app.windows).unwrap();
+        let _ = app.update(Message::ConfirmArrange);
+        assert_eq!(app.status, app.tr("arrange_done").replace("{count}", "4"));
+        for (win, expected) in preview.participants.iter().zip(preview.rects) {
+            let actual = win32::window_placement(win.hwnd).unwrap();
+            assert_eq!(actual.state, WindowState::Normal);
+            assert_eq!(actual.rect, expected);
+        }
+        if template == LayoutTemplate::Cascade {
+            assert_eq!(win32::window_z_order(&app.windows).unwrap(), order);
+        }
+        let _ = app.update(Message::UndoMove);
+        assert_eq!(positions(), before);
+    }
+    win32::apply_window_action(both, WindowAction::Restore).unwrap();
+    assert_eq!(
+        win32::window_placement(both).unwrap().state,
+        WindowState::Maximized
+    );
+    for hwnd in handles {
+        destroy_fixture(hwnd);
+    }
+}
+
+#[test]
+#[ignore = "requires a private Windows desktop with disposable fixtures"]
+fn desktop_arrange_cascade_preserves_z_and_undo_restores_maximized_placement() {
+    let _profile = IsolatedSettings::new();
+    let (mut app, handles) = desktop_list::<3>();
+    let zoom = handles[0];
+    let original = win32::window_placement(zoom).unwrap();
+    win32::apply_window_action(zoom, WindowAction::Maximize).unwrap();
+    send_to_back(zoom);
+    let before = handles.map(|hwnd| win32::window_placement(hwnd).unwrap());
+    let _ = app.sync_window(zoom, Some(before[0]));
+    let order = win32::window_z_order(&app.windows).unwrap();
+    select_all(&mut app, &handles);
+    app.preview_arrange_selected(LayoutTemplate::Cascade);
+    assert_eq!(app.arrange_preview.as_ref().unwrap().participants.len(), 2);
+    let tree = app.accessibility_tree();
+    assert!(tree.find("window-move:arrange:maximized").is_some());
+    let _ = app.update(Message::ArrangeToggle(Choice::Maximized));
+    let preview = app.arrange_preview.as_ref().unwrap();
+    assert_eq!(preview.participants.len(), 3);
+    assert_eq!(
+        handles.map(|hwnd| win32::window_placement(hwnd).unwrap()),
+        before
+    );
+    let _ = app.update(Message::ConfirmArrange);
+    assert_eq!(app.status, app.tr("arrange_done").replace("{count}", "3"));
+    assert_eq!(win32::window_z_order(&app.windows).unwrap(), order);
+    let moved: Vec<_> = order
+        .iter()
+        .map(|target| win32::window_placement(target.hwnd).unwrap())
+        .collect();
+    assert!(moved
+        .windows(2)
+        .all(|p| p[0].rect.top > p[1].rect.top && p[0].rect.left > p[1].rect.left));
+    for placement in moved {
+        assert_eq!(placement.state, WindowState::Normal);
+        assert_eq!(placement.rect.width(), original.rect.width());
+        assert_eq!(placement.rect.height(), original.rect.height());
+    }
+    let _ = app.update(Message::UndoMove);
+    assert_eq!(
+        handles.map(|hwnd| win32::window_placement(hwnd).unwrap()),
+        before
+    );
+    assert_eq!(win32::window_z_order(&app.windows).unwrap(), order);
+    win32::apply_window_action(zoom, WindowAction::Restore).unwrap();
+    assert_eq!(win32::window_placement(zoom).unwrap(), original);
+    for hwnd in handles {
+        destroy_fixture(hwnd);
+    }
 }

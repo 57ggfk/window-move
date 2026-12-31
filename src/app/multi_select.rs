@@ -338,8 +338,7 @@ impl App {
                     _ => None,
                 },
                 screen: item.screen,
-                require_normal: true,
-                expected_monitor: None,
+                arrangement: None,
             })
             .collect();
         self.multi_select.preview = None;

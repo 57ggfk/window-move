@@ -575,6 +575,68 @@ fn hidden_trigger_has_transparent_rest_hover_feedback_and_a_tooltip() {
 }
 
 #[test]
+#[ignore = "requires isolated settings on a private desktop"]
+fn arrange_checkboxes_update_preview_with_mouse_and_batched_keyboard() {
+    use iced::keyboard::{key::Named, Key, Modifiers};
+    let _profile = IsolatedSettings::new();
+    let (mut app, [zoom, mini]) = desktop_list::<2>();
+    win32::apply_window_action(zoom, WindowAction::Maximize).unwrap();
+    win32::apply_window_action(mini, WindowAction::Minimize).unwrap();
+    for hwnd in [zoom, mini] {
+        let _ = app.sync_window(hwnd, win32::window_placement(hwnd));
+    }
+    let before = app.windows.clone();
+    app.select_window(zoom, false);
+    app.preview_arrange_current(LayoutTemplate::Tile);
+    let counts = |app: &App| {
+        let p = app.arrange_preview.as_ref().unwrap();
+        let tree = app.accessibility_tree();
+        let enabled = tree.nodes[tree.find("window-move:arrange:confirm").unwrap()].enabled;
+        (p.participants.len(), p.skipped.len(), enabled)
+    };
+    assert_eq!(counts(&app), (0, 2, false));
+    let mut cache = Cache::default();
+    let size = Size::new(1080., 760.);
+    let bounds = container_bounds(&app, size, "arrange-maximized");
+    let events = [Named::Space, Named::Tab, Named::Space]
+        .map(|name| key(Key::Named(name), Modifiers::empty()));
+    send(&mut app, &mut cache, Point::ORIGIN, &events);
+    assert_eq!(counts(&app), (2, 0, true));
+    assert_eq!(container_bounds(&app, size, "arrange-maximized"), bounds);
+    let tree = app.accessibility_tree();
+    let minimized = &tree.nodes[tree.find("window-move:arrange:minimized").unwrap()];
+    assert!(minimized.focused && minimized.selected);
+    send(
+        &mut app,
+        &mut cache,
+        Point::ORIGIN,
+        &[key(Key::Named(Named::Tab), Modifiers::SHIFT)],
+    );
+    let tree = app.accessibility_tree();
+    assert!(tree.nodes[tree.find("window-move:arrange:maximized").unwrap()].focused);
+    click(&mut app, &mut cache, bounds.x + 10., bounds.center_y());
+    assert_eq!(counts(&app), (1, 1, false));
+    assert_eq!(app.arrange_preview.as_ref().unwrap().skipped[0].hwnd, zoom);
+    let _ = app.update(Message::ConfirmArrange);
+    assert!(app.last_move.is_none());
+    assert_eq!(app.windows, before);
+    let saved = crate::settings::load().serialize();
+    assert!(saved.contains("arrange_maximized=false"));
+    assert!(saved.contains("arrange_minimized=true"));
+    assert!(App::new(&[]).arrange_options.minimized);
+    let _ = app.update(Message::ShowOffscreenPanel(true));
+    let events = [key(Key::Named(Named::Space), Modifiers::empty())];
+    let messages = send(&mut app, &mut cache, Point::ORIGIN, &events);
+    assert!(!messages
+        .iter()
+        .any(|m| matches!(m, Message::ArrangeToggle(_))));
+    let _ = app.apply_defaults(&crate::settings::Settings::default());
+    assert_eq!(app.arrange_options, Default::default());
+    destroy_fixture(zoom);
+    destroy_fixture(mini);
+}
+
+#[test]
 fn hidden_panel_batched_navigation_activates_selected_instead_of_all() {
     use iced::keyboard::{key::Named, Key, Modifiers};
     let mut app = hidden_scenario(3);
