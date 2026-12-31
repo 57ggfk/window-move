@@ -1,6 +1,12 @@
+use super::compact_icons::container_bounds;
 use super::*;
 
-fn send(app: &mut App, cache: &mut Cache, point: Point, events: &[iced::Event]) -> Vec<Message> {
+pub(in crate::app::menu_tests) fn send(
+    app: &mut App,
+    cache: &mut Cache,
+    point: Point,
+    events: &[iced::Event],
+) -> Vec<Message> {
     let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.));
     let mut ui = UserInterface::build(
         app.view(),
@@ -391,19 +397,22 @@ fn desktop_hidden_double_click_only_toggles_then_explicit_restore_shows_the_wind
     app.hide_targets(&[target]).unwrap();
     let _ = app.update(Message::ShowHiddenPanel(true));
     let mut cache = Cache::default();
-    let first = click(&mut app, &mut cache, 780., 175.);
+    let size = Size::new(1080., 760.);
+    let row = container_bounds(&app, size, &format!("hidden-row-{hwnd}"));
+    let restore = container_bounds(&app, size, "hidden_restore_selected").center();
+    let first = click(&mut app, &mut cache, row.center_x(), row.center_y());
     assert_eq!(app.hidden_selected_targets(), [hwnd], "{first:?}");
-    let second = click(&mut app, &mut cache, 780., 175.);
+    let second = click(&mut app, &mut cache, row.center_x(), row.center_y());
     assert_eq!(app.hidden.active_count(), 1, "{second:?}");
     assert!(app.hidden_selected.is_empty());
     assert!(win32::window_placement(hwnd).is_none());
-    let disabled = click(&mut app, &mut cache, 780., 130.);
+    let disabled = click(&mut app, &mut cache, restore.x, restore.y);
     assert!(!disabled
         .iter()
         .any(|message| matches!(message, Message::HiddenRestoreSelected)));
-    click(&mut app, &mut cache, 710., 175.);
+    click(&mut app, &mut cache, row.x + 16., row.center_y());
     assert_eq!(app.hidden_selected_targets(), [hwnd]);
-    let restored = click(&mut app, &mut cache, 780., 130.);
+    let restored = click(&mut app, &mut cache, restore.x, restore.y);
     assert!(app.hidden.is_empty(), "{restored:?}");
     assert_eq!(win32::window_placement(hwnd), Some(before));
     destroy_fixture(hwnd);
@@ -430,6 +439,191 @@ fn hidden_scenario(count: usize) -> App {
             .unwrap();
     }
     app
+}
+
+#[test]
+fn hidden_panel_reuses_the_settings_column_and_keeps_actions_above_the_list() {
+    for mode in [ViewMode::List, ViewMode::Layout] {
+        let mut app = hidden_scenario(64);
+        app.view.group.update(toggle_group::Event::Toggle(mode));
+        app.language = Language::En;
+        app.status = app.tr("hidden_crash_notice").repeat(4);
+        app.view.tools = view::tools(app.language);
+        let mut settings = scenario();
+        settings.status = app.status.clone();
+        settings
+            .view
+            .group
+            .update(toggle_group::Event::Toggle(mode));
+        settings.language = app.language;
+        settings.view.tools = view::tools(app.language);
+        settings.settings = Some(view::Section::ForegroundHotKey);
+        for size in [Size::new(480., 320.), Size::new(1080., 760.)] {
+            let panel = container_bounds(&app, size, "hidden-panel");
+            let list = container_bounds(&app, size, "side-panel");
+            let reference = container_bounds(&settings, size, "side-panel");
+            assert_eq!((panel.x, panel.width), (reference.x, reference.width));
+            assert_eq!(panel.y + panel.height, reference.y + reference.height);
+            let row = container_bounds(&app, size, "hidden-row-1");
+            let restore = container_bounds(&app, size, "hidden_restore_all");
+            let selected = container_bounds(&app, size, "hidden_restore_selected");
+            assert!(selected.x + selected.width <= restore.x);
+            assert_eq!(selected.y, restore.y);
+            assert!(restore.y + restore.height <= list.y);
+            assert!(
+                list.height >= row.height + 16.,
+                "{mode:?} {size:?}: {panel:?} {list:?} {row:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn hidden_panel_wheel_scrolls_only_the_list_and_back_returns_to_actions() {
+    for mode in [ViewMode::List, ViewMode::Layout] {
+        let mut app = hidden_scenario(64);
+        app.view.group.update(toggle_group::Event::Toggle(mode));
+        let size = Size::new(1080., 760.);
+        let list = container_bounds(&app, size, "side-panel");
+        let back = container_bounds(&app, size, "back").center();
+        let mut cache = Cache::default();
+        let messages = send(&mut app, &mut cache, list.center(), &[wheel(-3000.)]);
+        assert!(!messages
+            .iter()
+            .any(|message| matches!(message, Message::LayoutScroll(_) | Message::ListScrolled(_))));
+        let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.));
+        let mut ui = UserInterface::build(app.view(), size, cache, &mut renderer);
+        let mut scroll = SideScroll::default();
+        ui.operate(&renderer, &mut scroll);
+        assert!(scroll.limit > 0. && (scroll.limit - scroll.offset).abs() < 1.);
+        cache = ui.into_cache();
+        click(&mut app, &mut cache, back.x, back.y);
+        assert!(!app.hidden_panel);
+        // The old widget tree can still emit an action after the close event.
+        let _ = app.update(Message::HiddenRestoreAll);
+        assert_eq!(app.query, "Fixture");
+        assert_eq!(app.hidden.active_count(), 64);
+    }
+}
+
+#[test]
+fn hidden_panel_selection_and_focus_end_on_sidebar_switch_but_undo_survives() {
+    let mut app = hidden_scenario(2);
+    app.last_hidden.push(app.hidden.get(1).unwrap().id());
+    let mut cache = Cache::default();
+    for (hwnd, checkbox) in [(1, false), (2, true)] {
+        let row = container_bounds(&app, Size::new(1080., 760.), &format!("hidden-row-{hwnd}"));
+        let x = if checkbox {
+            row.x + 16.
+        } else {
+            row.center_x()
+        };
+        click(&mut app, &mut cache, x, row.center_y());
+    }
+    assert_eq!(app.hidden_selected_targets(), [1, 2]);
+    let settings = toolbar_point(&app, 6, 0.35);
+    click(&mut app, &mut cache, settings.x, settings.y);
+    assert!(app.settings.is_some() && !app.hidden_panel);
+    assert!(app.hidden_selected.is_empty());
+    assert!(app.hidden_has_undo());
+    assert_eq!(app.query, "Fixture");
+    assert_eq!(app.selected, Some(11));
+}
+
+#[test]
+fn hidden_trigger_has_transparent_rest_hover_feedback_and_a_tooltip() {
+    let app = scenario();
+    let size = Size::new(1080., 760.);
+    let point = toolbar_point(&app, 5, 0.5);
+    let inset = toolbar_point(&app, 5, 0.1);
+    let rest = draw(&app, size, 1., "hidden-rest");
+    let hovered = draw_at(
+        &app,
+        size,
+        1.,
+        "hidden-hover",
+        mouse::Cursor::Available(point),
+    );
+    let pixel =
+        |image: &[u8], p: Point| pixel_at(image, Size::new(1080, 760), p.x as u32, p.y as u32);
+    assert_eq!(pixel(&rest, inset), pixel(&rest, Point::ORIGIN));
+    assert_ne!(pixel(&rest, inset), pixel(&hovered, inset));
+    let below = (point.y as usize + 22) * 1080 * 4;
+    assert!(
+        rest[below..] != hovered[below..],
+        "expected tooltip below trigger"
+    );
+}
+
+#[test]
+fn hidden_panel_batched_navigation_activates_selected_instead_of_all() {
+    use iced::keyboard::{key::Named, Key, Modifiers};
+    let mut app = hidden_scenario(3);
+    let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.));
+    let mut ui = UserInterface::build(
+        app.view(),
+        Size::new(1080., 760.),
+        Cache::default(),
+        &mut renderer,
+    );
+    let events = [
+        Named::Tab,
+        Named::Space,
+        Named::End,
+        Named::Space,
+        Named::Tab,
+        Named::Enter,
+    ]
+    .map(|name| key(Key::Named(name), Modifiers::empty()));
+    let mut messages = Vec::new();
+    let _ = ui.update(
+        &events,
+        mouse::Cursor::Unavailable,
+        &mut renderer,
+        &mut clipboard::Null,
+        &mut messages,
+    );
+    drop(ui);
+    // Check the routed action without running a native restore on fixture handles.
+    let mut restored = false;
+    for message in messages {
+        match message {
+            Message::HiddenRestoreSelected => restored = true,
+            Message::HiddenRestoreAll | Message::Shortcut(_) => panic!("unexpected {message:?}"),
+            Message::HiddenFocus(_) | Message::HiddenPress(_) => {
+                let _ = app.update(message);
+            }
+            _ => {}
+        }
+    }
+    assert!(restored);
+    assert_eq!(app.hidden_selected_targets(), [1, 3]);
+}
+
+#[test]
+fn hidden_panel_keeps_focus_during_ime_and_blocks_main_window_commands() {
+    use iced::advanced::input_method::Event as Ime;
+    use iced::keyboard::{key::Named, Key, Modifiers};
+    let mut app = hidden_scenario(2);
+    let mut cache = Cache::default();
+    let events = [
+        key(Key::Named(Named::ArrowDown), Modifiers::empty()),
+        key(
+            Key::Character("m".into()),
+            Modifiers::CTRL | Modifiers::SHIFT,
+        ),
+        iced::Event::InputMethod(Ime::Opened),
+        key(Key::Named(Named::Escape), Modifiers::empty()),
+        iced::Event::InputMethod(Ime::Closed),
+        key(Key::Named(Named::Enter), Modifiers::empty()),
+    ];
+    let messages = send(&mut app, &mut cache, Point::ORIGIN, &events);
+    assert!(app.hidden_panel && app.hidden_selected.is_empty());
+    assert!(!messages
+        .iter()
+        .any(|message| matches!(message, Message::Shortcut(_))));
+    let tree = app.accessibility_tree();
+    assert!(tree.nodes[tree.find("hidden:row:1").unwrap()].focused);
 }
 
 #[test]
@@ -483,7 +677,10 @@ fn hidden_panel_empty_single_and_full_keyboard_navigation() {
         }
         send(&mut app, &mut cache, point, &[press(Named::Tab)]);
         let tree = app.accessibility_tree();
-        assert!(tree.nodes[tree.find("hidden:back").unwrap()].focused);
+        assert!(!tree
+            .nodes
+            .iter()
+            .any(|node| node.automation_id.starts_with("hidden:") && node.focused));
         send(
             &mut app,
             &mut cache,
@@ -516,7 +713,8 @@ fn hidden_keyboard_reveals_the_last_and_first_rows_on_a_narrow_window() {
     let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.));
     let mut cache = Cache::default();
     for (key, hwnd) in [(Named::End, 64), (Named::Home, 1)] {
-        let task = app.update(Message::HiddenKey(key, false));
+        let focus = app.hidden_row_focus(app.hidden_focus, key);
+        let task = app.update(Message::HiddenFocus(focus));
         let mut ui = UserInterface::build(app.view(), Size::new(480., 320.), cache, &mut renderer);
         let mut before = shortcuts::Reveal::hidden_row(hwnd);
         ui.operate(&renderer, &mut before);
@@ -572,25 +770,92 @@ fn hidden_panel_masks_titles_in_rendering_and_accessibility() {
 }
 
 #[test]
-fn hidden_panel_consumes_clicks_and_escape_before_the_windows_below() {
+fn hidden_panel_leaves_main_list_search_and_menu_interactive() {
+    use iced::keyboard::{key::Named, Key, Modifiers};
     let mut app = scenario();
-    app.query = "Fixture".into();
-    app.hidden_panel = true;
     let mut cache = Cache::default();
-    let point = Point::new(780., 220.);
+    let trigger = toolbar_point(&app, 5, 0.5);
+    click(&mut app, &mut cache, trigger.x, trigger.y);
+    assert!(app.hidden_panel);
+    let point = Point::new(130., 120.);
+    send(
+        &mut app,
+        &mut cache,
+        point,
+        &[
+            key(Key::Character("f".into()), Modifiers::CTRL),
+            iced::Event::InputMethod(iced::advanced::input_method::Event::Commit(
+                "Fixture".into(),
+            )),
+        ],
+    );
+    assert_eq!(app.query, "Fixture");
+    assert!(app.hidden_panel);
+    let clicked = click(&mut app, &mut cache, point.x, point.y);
+    assert!(
+        clicked
+            .iter()
+            .any(|msg| matches!(msg, Message::ListDragStart(11, ..))),
+        "{clicked:?}"
+    );
+    let _ = app.handle_shortcut(shortcuts::Shortcut::Next, true);
+    assert_eq!(app.selected, Some(22));
     let pressed = send(
         &mut app,
         &mut cache,
         point,
         &[iced::Event::Mouse(ButtonPressed(Button::Right))],
     );
-    assert!(!app.menu.state.is_open(), "{pressed:?}");
-    assert_eq!(app.selected, Some(11));
-    let _ = app.handle_shortcut(shortcuts::Shortcut::Next, true);
-    assert_eq!(app.selected, Some(11));
+    assert!(app.menu.state.is_open(), "{pressed:?}");
+    send(
+        &mut app,
+        &mut cache,
+        point,
+        &[key(Key::Named(Named::Escape), Modifiers::empty())],
+    );
+    assert!(!app.menu.state.is_open());
+    assert!(app.hidden_panel);
     let _ = app.handle_shortcut(shortcuts::Shortcut::Escape, true);
     assert!(!app.hidden_panel);
     assert_eq!(app.query, "Fixture");
+}
+
+#[test]
+fn hidden_panel_trigger_and_sidebar_are_exposed_together_in_all_languages() {
+    for (language, open, close) in [
+        (Language::ZhCn, "查看已隐藏窗口", "关闭已隐藏窗口列表"),
+        (Language::ZhTw, "查看已隱藏視窗", "關閉已隱藏視窗清單"),
+        (
+            Language::En,
+            "View hidden windows",
+            "Close hidden windows list",
+        ),
+    ] {
+        let mut app = scenario();
+        app.language = language;
+        app.view.tools = view::tools(language);
+        let trigger = toolbar_point(&app, 5, 0.5);
+        let mut cache = Cache::default();
+        for (expanded, label) in [(false, open), (true, close)] {
+            let tree = app.accessibility_tree();
+            let button = &tree.nodes[tree.find("window-move:toolbar:hidden").unwrap()];
+            assert_eq!(button.name, format!("{label} (0)"));
+            assert_eq!(button.expanded, Some(expanded));
+            assert!(tree.find("window-move:search").is_some());
+            assert!(tree.find("window-move:window-list").is_some());
+            if expanded {
+                let side = tree.find("window-move:side-panel").unwrap();
+                assert_eq!(
+                    tree.nodes[tree.find("hidden:panel").unwrap()].parent,
+                    Some(side)
+                );
+                assert!(tree.find("hidden:empty").is_some());
+                assert!(tree.find("window-move:action:move-to-cursor").is_none());
+            }
+            click(&mut app, &mut cache, trigger.x, trigger.y);
+            assert_ne!(app.hidden_panel, expanded);
+        }
+    }
 }
 
 #[test]
@@ -605,6 +870,14 @@ fn toolbar_actions_do_not_jump_when_switching_panels() {
     assert!(app.settings.is_none());
     click(&mut app, &mut cache, offscreen.x, offscreen.y);
     assert!(app.offscreen_panel);
+    let hidden = toolbar_point(&app, 5, 0.5);
+    click(&mut app, &mut cache, hidden.x, hidden.y);
+    assert!(app.hidden_panel && !app.offscreen_panel && app.settings.is_none());
+    click(&mut app, &mut cache, offscreen.x, offscreen.y);
+    assert!(app.offscreen_panel && !app.hidden_panel);
+    click(&mut app, &mut cache, settings.x, settings.y);
+    click(&mut app, &mut cache, hidden.x, hidden.y);
+    assert!(app.hidden_panel && !app.offscreen_panel && app.settings.is_none());
 }
 
 #[test]

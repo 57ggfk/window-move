@@ -490,7 +490,7 @@ fn minimized_strip_app(dark: bool, thumb: ThumbnailMode, with_icon: bool) -> App
     app
 }
 
-fn container_bounds(app: &App, size: Size, id: &str) -> iced::Rectangle {
+pub(super) fn container_bounds(app: &App, size: Size, id: &str) -> iced::Rectangle {
     struct Bounds {
         target: Id,
         value: Option<iced::Rectangle>,

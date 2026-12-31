@@ -112,10 +112,10 @@ impl A11yTree {
 }
 
 impl App {
-    fn hidden_accessibility(&self, tree: &mut A11yTree) {
+    fn hidden_accessibility(&self, tree: &mut A11yTree, side_panel: usize) {
         use super::hidden::Focus;
         let group = tree.push(
-            Some(0),
+            Some(side_panel),
             "hidden:panel",
             self.tr("hidden_title"),
             A11yRole::Group,
@@ -138,7 +138,7 @@ impl App {
             let index = tree.push(Some(group), id, self.tr(label), A11yRole::Button);
             tree.nodes[index].enabled = enabled;
             tree.nodes[index].focusable = enabled;
-            tree.nodes[index].focused = self.hidden_focus == focus;
+            tree.nodes[index].focused = enabled && !self.blurred && self.hidden_focus == focus;
         }
         let list = tree.push(
             Some(group),
@@ -162,7 +162,8 @@ impl App {
                 A11yRole::CheckBox,
             );
             tree.nodes[index].selected = self.hidden_selected.contains(&entry.id());
-            tree.nodes[index].focused = self.hidden_focus == Focus::Row(entry.id());
+            tree.nodes[index].focused =
+                !self.blurred && self.hidden_focus == Focus::Row(entry.id());
         }
     }
 
@@ -209,10 +210,6 @@ impl App {
             A11yRole::Pane,
         );
         let root = 0;
-        if self.hidden_panel {
-            self.hidden_accessibility(&mut tree);
-            return tree;
-        }
         let view_switch = tree.push(
             Some(root),
             "window-move:view-switch",
@@ -297,14 +294,10 @@ impl App {
         let hidden = tree.push(
             Some(toolbar),
             "window-move:toolbar:hidden",
-            crate::i18n::tr(language, "hidden_title"),
+            self.hidden_trigger_label(),
             A11yRole::Button,
         );
-        tree.nodes[hidden].name = format!(
-            "{} ({})",
-            crate::i18n::tr(language, "hidden_title"),
-            self.hidden.active_count()
-        );
+        tree.nodes[hidden].expanded = Some(self.hidden_panel);
         let templates = tree.push(
             Some(toolbar),
             "window-move:toolbar:layout-templates",
@@ -427,6 +420,8 @@ impl App {
                 );
                 tree.nodes[node].selected = self.close_action == action;
             }
+        } else if self.hidden_panel {
+            self.hidden_accessibility(&mut tree, side_panel);
         } else if self.offscreen_panel {
             tree.nodes[side_panel].name = self.tr("offscreen_title").into();
         } else if let Some(preview) = &self.arrange_preview {
