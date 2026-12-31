@@ -132,11 +132,29 @@ impl App {
     }
 
     pub(super) fn layout_canvas(&self) -> LayoutCanvas {
+        let mut windows = self.windows.clone();
+        let mut previews = self.previews.frames.clone();
+        if let Some(drag) = self
+            .drag
+            .as_ref()
+            .filter(|d| d.moved && !d.list && !d.minimized)
+        {
+            if let Some(win) = windows.iter_mut().find(|win| win.hwnd == drag.hwnd) {
+                let screen = win.screen;
+                drag.project(win, &self.screens, self.drag_flight.is_some());
+                if win.screen != screen
+                    && !self.show_cross_screen_drag_thumbnail
+                    && previews.get(&drag.hwnd).is_some_and(|frame| frame.captured)
+                {
+                    previews.remove(&drag.hwnd);
+                }
+            }
+        }
         LayoutCanvas {
             strips: self.layout_strips(),
             language: self.language,
             screens: self.screens.clone(),
-            windows: self.windows.clone(),
+            windows,
             z_order: self.z_order.clone(),
             selected: self.selected,
             selected_set: self.multi_select.selected.handles().collect(),
@@ -144,7 +162,7 @@ impl App {
             query: self.query.clone(),
             direction: self.direction,
             palette: self.palette(),
-            previews: self.previews.frames.clone(),
+            previews,
             preview_revision: self.previews.revision,
             source: self.preview_source(),
             scroll: self.layout_scroll,
@@ -750,6 +768,8 @@ struct CanvasKey {
     dark: bool,
     scrollbar: Option<(LayoutScrollbar, ScrollbarState)>,
     preview_revision: u64,
+    // A projected crossing can omit the image before the real cache is updated.
+    drag_thumbnail_visible: bool,
     source: Source,
     foreground: Option<WindowTarget>,
     cards: Vec<CardKey>,
@@ -823,6 +843,11 @@ impl LayoutCanvas {
             dark: self.palette.screen_bg.r < 0.5,
             scrollbar,
             preview_revision: self.preview_revision,
+            drag_thumbnail_visible: self.drag.as_ref().is_some_and(|drag| {
+                self.previews
+                    .get(&drag.hwnd)
+                    .is_some_and(|frame| frame.captured)
+            }),
             source: self.source,
             foreground: self.foreground,
             cards,
@@ -889,6 +914,38 @@ mod tests {
     use super::*;
     use crate::app::{ViewMode, ViewSelector};
     use crate::settings::{PrivacyMode, ThemeMode};
+
+    #[test]
+    fn projected_drag_thumbnail_changes_the_cache_key_even_at_the_same_point() {
+        let mut app = crate::app::interaction_tests::layout();
+        let mut right = app.screens[0].clone();
+        right.monitor = 2;
+        right.rect.left = 0;
+        right.rect.right = 1000;
+        right.primary = false;
+        app.screens.push(right);
+        app.layout_viewport = Size::new(1040., 600.);
+        app.layout_scroll = 0;
+        let bounds = Rectangle::with_size(app.layout_viewport);
+        let (geo, _) = app.layout_geo();
+        let card = layout_card_rect(&app.windows[0], &geo);
+        let start = Point::new((card.left + 20) as f32, (card.top + 20) as f32);
+        let point = Point::new(start.x + 500., start.y);
+        app.previews
+            .frames
+            .insert(0, crate::app::preview::captured_preview());
+        app.drag_start(0, start.x, start.y, app.layout_viewport);
+        app.queue_drag(point, app.layout_viewport, std::time::Instant::now());
+        let hidden = app.layout_canvas();
+        assert_eq!(hidden.windows[0].screen, 1);
+        assert!(!hidden.previews.contains_key(&0));
+        assert!(app.previews.frames.contains_key(&0));
+        app.show_cross_screen_drag_thumbnail = true;
+        let shown = app.layout_canvas();
+        assert_eq!(shown.windows[0].rect, hidden.windows[0].rect);
+        assert!(shown.previews[&0].captured);
+        assert!(shown.cache_key(bounds, &geo, None) != hidden.cache_key(bounds, &geo, None));
+    }
 
     #[test]
     fn hidden_title_changes_layout_canvas_cache_key() {
