@@ -616,6 +616,11 @@ impl App {
             defaults.move_foreground,
             defaults.hide_foreground,
         ];
+        self.hotkey_disabled = [
+            !defaults.toggle_enabled,
+            !defaults.move_foreground_enabled,
+            !defaults.hide_foreground_enabled,
+        ];
         self.apply_choices(defaults.language, defaults.theme);
         self.system_dark = crate::win32::system_uses_dark();
         self.thumb = super::ThumbnailMode::Large;

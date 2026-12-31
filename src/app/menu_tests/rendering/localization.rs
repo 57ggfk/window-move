@@ -14,7 +14,7 @@ fn keyboard_selects_appearance_without_activating_windows() {
     let size = Size::new(480., 320.);
     let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.));
     let mut ui = UserInterface::build(app.view(), size, Cache::default(), &mut renderer);
-    ui.operate(&renderer, &mut focusable::focus("toggle-binding".into()));
+    ui.operate(&renderer, &mut focusable::focus("toggle-enabled".into()));
     let back = super::super::batch::press(Key::Named(Named::Tab), Modifiers::SHIFT, None);
     let mut messages = Vec::new();
     let mut send = |events: &[iced::Event]| {
@@ -145,6 +145,7 @@ fn choice_persistence_and_menu_invalidation() {
     let mut app = App::new(&["layout".into()]);
     assert_eq!(app.view.theme(), ThemeMode::Dark);
     assert_eq!(app.configured, [None, initial.move_foreground, None]);
+    assert_eq!(app.hotkey_disabled, [false, false, false]);
     assert_eq!(app.language, Language::ZhTw);
     assert_eq!(app.privacy_mode, PrivacyMode::Hidden);
     assert_eq!(app.preview_source(), preview::Source::Hidden);
@@ -260,6 +261,7 @@ fn choice_persistence_and_menu_invalidation() {
         app.configured,
         [defaults.toggle, defaults.move_foreground, None]
     );
+    assert_eq!(app.hotkey_disabled, [false, false, false]);
     assert!(app.recording.is_none() && app.hotkey_errors.iter().all(Option::is_none));
     assert_eq!(app.privacy_mode, PrivacyMode::Normal);
     assert_eq!(app.preview_source(), preview::Source::Normal);
@@ -464,7 +466,10 @@ fn render_recorder_fixtures() {
                     let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.));
                     let mut ui =
                         UserInterface::build(app.view(), size, Cache::default(), &mut renderer);
-                    ui.operate(&renderer, &mut focusable::focus("toggle-clear".into()));
+                    ui.operate(
+                        &renderer,
+                        &mut focusable::focus("foreground-enabled".into()),
+                    );
                     let mut messages = Vec::new();
                     let _ = ui.update(
                         &[

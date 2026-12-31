@@ -359,6 +359,12 @@ impl App {
                     tree.nodes[node].focused =
                         enabled && !self.blurred && self.hotkey_focus == Some(control);
                 };
+                let state = self.tr(if self.hotkey_enabled(index) {
+                    "hotkey_enabled"
+                } else {
+                    "hotkey_disabled"
+                });
+                add(Control::Enable(action), format!("{state} · {title}"), true);
                 add(Control::Record(action), parts.join(" · "), true);
                 if inactive {
                     add(
@@ -371,6 +377,11 @@ impl App {
                     Control::Clear(action),
                     format!("{} · {title}", self.tr("hotkey_clear")),
                     self.configured[index].is_some(),
+                );
+                add(
+                    Control::Reset(action),
+                    format!("{} · {title}", self.tr("hotkey_restore")),
+                    !self.hotkey_is_default(action),
                 );
             }
             let close = tree.push(
@@ -565,13 +576,38 @@ mod tests {
         app.settings = Some(crate::app::view::Section::ForegroundHotKey);
         app.configured[0] = crate::global_hotkey::HotKey::parse("ctrl+alt+space");
         app.hotkey_errors[0] = Some(std::io::Error::from_raw_os_error(1409));
+        app.hotkey_disabled[2] = true;
         app.recording = Some(Action::Move);
         app.hotkey_focus = Some(Control::Record(Action::Move));
         app.hotkey_modifiers = iced::keyboard::Modifiers::SHIFT;
-        for (language, unset, inactive, listening) in [
-            (Language::ZhCn, "未设置", "未生效", "请按组合键"),
-            (Language::ZhTw, "未設定", "未生效", "請按組合鍵"),
-            (Language::En, "Not set", "Inactive", "Press shortcut"),
+        for (language, unset, inactive, listening, enabled, disabled, restore) in [
+            (
+                Language::ZhCn,
+                "未设置",
+                "未生效",
+                "请按组合键",
+                "已启用",
+                "已禁用",
+                "恢复默认",
+            ),
+            (
+                Language::ZhTw,
+                "未設定",
+                "未生效",
+                "請按組合鍵",
+                "已啟用",
+                "已停用",
+                "還原預設",
+            ),
+            (
+                Language::En,
+                "Not set",
+                "Inactive",
+                "Press shortcut",
+                "Enabled",
+                "Disabled",
+                "Restore default",
+            ),
         ] {
             app.language = language;
             let tree = app.accessibility_tree();
@@ -589,6 +625,15 @@ mod tests {
             assert!(
                 !get("hide-foreground-clear").enabled && !get("hide-foreground-clear").focusable
             );
+            let toggle_enable = get("toggle-enabled");
+            assert_eq!(toggle_enable.role, A11yRole::Button);
+            assert!(toggle_enable.enabled && toggle_enable.focusable);
+            assert!(toggle_enable.name.contains(enabled));
+            assert!(get("hide-foreground-enabled").name.contains(disabled));
+            let hide_restore = get("hide-foreground-reset");
+            assert!(hide_restore.enabled && hide_restore.focusable);
+            assert!(hide_restore.name.contains(restore));
+            assert!(!get("toggle-reset").enabled && !get("toggle-reset").focusable);
         }
     }
 

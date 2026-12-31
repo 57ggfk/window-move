@@ -129,11 +129,9 @@ fn recorder_tab_transfers_focus_and_clear_is_explicit() {
     assert_eq!(app.recording, None);
     assert_eq!(app.hotkey_focus, Some(Control::Clear(Action::Toggle)));
     let back = press(Key::Named(Named::Tab), Modifiers::SHIFT, None);
-    view.send(
-        &mut app,
-        &[named(Named::Tab), named(Named::Space), back.clone()],
-    );
-    assert_eq!(app.recording, None);
+    view.send(&mut app, &[named(Named::Tab)]);
+    assert_eq!(app.hotkey_focus, Some(Control::Reset(Action::Toggle)));
+    view.send(&mut app, &[back.clone()]);
     assert_eq!(app.hotkey_focus, Some(Control::Clear(Action::Toggle)));
     view.send(&mut app, &[back]);
     assert_eq!(app.hotkey_focus, Some(Control::Record(Action::Toggle)));
@@ -151,6 +149,33 @@ fn recorder_tab_transfers_focus_and_clear_is_explicit() {
             "missing HWND must preserve the old binding"
         );
     }
+}
+
+#[test]
+fn recorder_enable_and_restore_controls_use_keyboard_activation() {
+    use recorder::{Action, Control, Event as Recording};
+    let mut app = sample();
+    app.settings = Some(view::Section::ForegroundHotKey);
+    app.configured[0] = crate::global_hotkey::HotKey::parse("ctrl+f8");
+    let mut view = View::default();
+
+    view.focus(&app, "toggle-enabled");
+    let messages = view.send(&mut app, &[named(Named::Enter)]);
+    assert!(messages.iter().any(|message| matches!(
+        message,
+        Message::Recorder(Recording::Activate(Control::Enable(Action::Toggle)))
+    )));
+    assert_eq!(app.hotkey_focus, Some(Control::Enable(Action::Toggle)));
+    assert_eq!(app.recording, None);
+
+    view.focus(&app, "toggle-reset");
+    let messages = view.send(&mut app, &[named(Named::Space)]);
+    assert!(messages.iter().any(|message| matches!(
+        message,
+        Message::Recorder(Recording::Activate(Control::Reset(Action::Toggle)))
+    )));
+    assert_eq!(app.hotkey_focus, Some(Control::Reset(Action::Toggle)));
+    assert_eq!(app.recording, None);
 }
 
 #[test]

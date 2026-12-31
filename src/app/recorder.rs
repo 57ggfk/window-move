@@ -1,11 +1,11 @@
 use super::{App, Message};
 use crate::global_hotkey::{
-    modifier_caps, HotKey, HIDE_FOREGROUND_ID, MOVE_FOREGROUND_ID, TOGGLE_ID,
+    modifier_caps, GlobalHotKeyConfig, HotKey, HIDE_FOREGROUND_ID, MOVE_FOREGROUND_ID, TOGGLE_ID,
 };
 use iced::advanced::widget::Id;
 use iced::keyboard::Modifiers;
 use iced::widget::{column, container, row, text};
-use iced::{Alignment, Element, Task};
+use iced::{Alignment, Element, Length, Task};
 
 mod button;
 use button::button;
@@ -27,6 +27,15 @@ impl Action {
     pub(super) fn label(self) -> &'static str {
         ["toggle_hotkey", "foreground_hotkey", "hide_foreground"][self as usize]
     }
+
+    pub(super) fn default_key(self) -> Option<HotKey> {
+        let defaults = GlobalHotKeyConfig::default();
+        match self {
+            Self::Toggle => defaults.toggle,
+            Self::Move => defaults.move_foreground,
+            Self::Hide => defaults.hide_foreground,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +43,8 @@ pub(super) enum Control {
     Record(Action),
     Clear(Action),
     Retry(Action),
+    Enable(Action),
+    Reset(Action),
 }
 
 impl Control {
@@ -50,13 +61,29 @@ impl Control {
             Self::Retry(a) => {
                 ["toggle-retry", "foreground-retry", "hide-foreground-retry"][a as usize]
             }
+            Self::Enable(a) => [
+                "toggle-enabled",
+                "foreground-enabled",
+                "hide-foreground-enabled",
+            ][a as usize],
+            Self::Reset(a) => {
+                ["toggle-reset", "foreground-reset", "hide-foreground-reset"][a as usize]
+            }
         }
     }
 
     pub(super) fn from_id(id: &Id) -> Option<Self> {
         Action::ALL
             .into_iter()
-            .flat_map(|a| [Self::Record(a), Self::Clear(a), Self::Retry(a)])
+            .flat_map(|a| {
+                [
+                    Self::Record(a),
+                    Self::Clear(a),
+                    Self::Retry(a),
+                    Self::Enable(a),
+                    Self::Reset(a),
+                ]
+            })
             .find(|control| Id::new(control.id()) == *id)
     }
 }
@@ -107,8 +134,20 @@ impl App {
                             Control::Retry(_) => self.configured[action as usize],
                             _ => None,
                         };
-                        if self.save_global_hotkey(action, key) {
+                        let enabled = self.hotkey_enabled(action as usize);
+                        if self.save_global_hotkey(action, key, enabled) {
                             // The clear button is now disabled, or Retry disappeared.
+                            let target = Control::Record(action);
+                            self.hotkey_focus = Some(target);
+                            return iced::widget::operation::focus(target.id());
+                        }
+                    }
+                    Control::Enable(action) => {
+                        let enabled = !self.hotkey_enabled(action as usize);
+                        self.toggle_global_hotkey(action, enabled);
+                    }
+                    Control::Reset(action) => {
+                        if self.restore_global_hotkey(action) {
                             let target = Control::Record(action);
                             self.hotkey_focus = Some(target);
                             return iced::widget::operation::focus(target.id());
@@ -133,7 +172,8 @@ impl App {
                     return Task::none();
                 }
                 self.cancel_recording();
-                self.save_global_hotkey(action, key);
+                let enabled = self.hotkey_enabled(action as usize);
+                self.save_global_hotkey(action, key, enabled);
             }
             Event::Cancel => self.cancel_recording(),
             _ => {}
@@ -182,6 +222,23 @@ impl App {
             true,
             self.recording == Some(action),
         );
+        let enabled = self.hotkey_enabled(index);
+        let header = row![
+            text(self.tr(action.label())).size(14).width(Length::Fill),
+            button(
+                Control::Enable(action),
+                text(self.tr(if enabled {
+                    "hotkey_enabled"
+                } else {
+                    "hotkey_disabled"
+                }))
+                .size(12),
+                true,
+                false,
+            ),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
         let mut actions = row![].spacing(6).align_y(Alignment::Center);
         if self.hotkey_errors[index].is_some() {
             actions = actions
@@ -203,8 +260,12 @@ impl App {
             self.configured[index].is_some(),
             false,
         ));
-        column![text(self.tr(action.label())).size(14), record, actions]
-            .spacing(4)
-            .into()
+        actions = actions.push(button(
+            Control::Reset(action),
+            text(self.tr("hotkey_restore")).size(12),
+            !self.hotkey_is_default(action),
+            false,
+        ));
+        column![header, record, actions].spacing(4).into()
     }
 }
