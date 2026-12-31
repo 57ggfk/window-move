@@ -19,6 +19,6 @@
 
 ## 验收
 
-- 合成回归：`sync_window` 最大化/还原立即移除旧帧与旧请求、登记目标窗口 settling，其他窗口的请求代次不变；`check_previews` 在静默期后仅为目标窗口生成新请求；旧代次/旧尺寸 `PreviewReady` 被拒绝；Hidden 不增加 `PrintWindow`；置顶不触发抓取。
-- 隔离私有桌面回归（`CreateDesktopW` + `STARTUPINFO.lpDesktop`，临时 `LOCALAPPDATA`/`APPDATA`）：布局视图选中窗口经 `Message::Run` 执行最大化、还原、跨屏、置顶、完全隐藏、最小化与失败回退，核对最终帧为 `captured`、尺寸与窗口新矩形对应、无旧尺寸残留、抓取仅发生在目标窗口，迟到帧仍被拒绝。
+- 合成回归：`sync_window` 最大化/还原立即移除旧帧与旧请求、登记目标窗口 settling，其他窗口的请求代次不变；`check_previews` 在静默期后仅为目标窗口生成新请求；旧代次/旧尺寸 `PreviewReady` 被拒绝；Glass 走目标化重建，Hidden 不增加 `PrintWindow`；置顶不触发抓取；跨屏只刷新目标。
+- 隔离私有桌面回归（`CreateDesktopW` + `STARTUPINFO.lpDesktop`，临时 `LOCALAPPDATA`/`APPDATA`）：布局视图选中窗口经 `Message::Run` 执行最大化、还原、置顶、完全隐藏、最小化与失败回退，核对最终帧为 `captured`、尺寸与窗口新矩形对应、无旧尺寸残留、抓取仅发生在目标窗口，迟到帧仍被拒绝。
 - 仅运行与最大化/预览刷新直接相关的测试、`cargo fmt --check` 与 `git diff --check`；不跑全量 `cargo test` 和全量桌面/渲染矩阵。
