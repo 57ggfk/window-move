@@ -3,6 +3,9 @@ use super::{App, ViewMode};
 use crate::model::WindowInfo;
 use crate::templates::LayoutTemplate;
 
+pub(crate) const HIDE_DRAG_THUMBNAIL: &str =
+    "window-move:settings:hide-cross-screen-drag-thumbnail";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum A11yRole {
     Pane,
@@ -462,6 +465,13 @@ impl App {
             tree.nodes[blur].value = Some(self.glass_blur);
             tree.nodes[blur].minimum = crate::win32::GLASS_BLUR_MIN;
             tree.nodes[blur].maximum = crate::win32::GLASS_BLUR_MAX;
+            let thumbnail = tree.push(
+                Some(side_panel),
+                HIDE_DRAG_THUMBNAIL,
+                self.tr("hide_drag_thumbnail"),
+                A11yRole::CheckBox,
+            );
+            tree.nodes[thumbnail].selected = !self.show_cross_screen_drag_thumbnail;
         } else if self.hidden_panel {
             self.hidden_accessibility(&mut tree, side_panel);
         } else if self.offscreen_panel {
@@ -718,6 +728,26 @@ mod tests {
             assert!(hide_restore.enabled && hide_restore.focusable);
             assert!(hide_restore.name.contains(restore));
             assert!(!get("toggle-reset").enabled && !get("toggle-reset").focusable);
+        }
+    }
+
+    #[test]
+    fn settings_expose_the_drag_thumbnail_switch_in_three_languages() {
+        let mut app = App::default();
+        let id = "window-move:settings:hide-cross-screen-drag-thumbnail";
+        assert!(app.accessibility_tree().find(id).is_none());
+        app.settings = Some(crate::app::view::Section::ForegroundHotKey);
+        for (language, label) in [
+            (Language::ZhCn, "跨屏拖动时隐藏缩略图"),
+            (Language::ZhTw, "跨螢幕拖曳時隱藏縮圖"),
+            (Language::En, "Hide thumbnails when dragging across screens"),
+        ] {
+            app.language = language;
+            let tree = app.accessibility_tree();
+            let node = &tree.nodes[tree.find(id).unwrap()];
+            assert_eq!(node.name, label);
+            assert_eq!(node.role, A11yRole::CheckBox);
+            assert!(node.selected && node.focusable && node.enabled);
         }
     }
 

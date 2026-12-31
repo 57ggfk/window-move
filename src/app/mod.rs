@@ -138,6 +138,7 @@ enum Message {
     GlassBlurChanged(u32),
     /// Persist the slider value once the drag ends.
     GlassBlurReleased,
+    ToggleDragThumbnail,
     LanguageSelected(LanguageMode),
     ToggleStartup,
     CloseActionSelected(crate::settings::CloseAction),
@@ -253,6 +254,7 @@ struct App {
     privacy_mode: PrivacyMode,
     /// Frosted glass blur strength from the settings slider.
     glass_blur: u32,
+    show_cross_screen_drag_thumbnail: bool,
     language_mode: LanguageMode,
     language: Language,
     startup_mode: crate::settings::StartupMode,
@@ -294,6 +296,7 @@ impl App {
             ignore_rules: parse_rules(&settings.ignore_rules.join(";")),
             privacy_mode: settings.privacy_mode,
             glass_blur: settings.glass_blur,
+            show_cross_screen_drag_thumbnail: settings.show_cross_screen_drag_thumbnail,
             close_action: settings.close_action,
             tray_hint_shown: settings.tray_hint_shown,
             language_mode: settings.language,
@@ -493,6 +496,8 @@ impl App {
                 iced::Subscription::batch([
                     crate::win32::hotkey_subscription().map(Message::GlobalHotKey),
                     crate::win32::tray_subscription().map(Message::Tray),
+                    iced::Subscription::run(crate::win32::a11y::drag_thumbnail_toggles)
+                        .map(|_| Message::ToggleDragThumbnail),
                 ])
             },
             system_theme::subscription().map(Message::SystemThemeChanged),

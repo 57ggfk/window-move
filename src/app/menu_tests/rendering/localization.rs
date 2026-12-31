@@ -94,6 +94,42 @@ fn click_at(app: &App, size: Size, cache: &mut Cache, x: f32, y: f32) -> Vec<Mes
 }
 
 #[test]
+fn drag_thumbnail_switch_accepts_clicks_in_each_language() {
+    let size = Size::new(960., 600.);
+    for (mode, language, y) in [
+        (LanguageMode::SimplifiedChinese, "cn", 374.),
+        (LanguageMode::TraditionalChinese, "tw", 374.),
+        (LanguageMode::English, "en", 342.),
+    ] {
+        let mut app = fixture(mode, ThemeMode::Light);
+        app.settings = Some(view::Section::ForegroundHotKey);
+        app.glass_blur = win32::GLASS_BLUR_DEFAULT;
+        let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.));
+        for show in [false, true] {
+            app.show_cross_screen_drag_thumbnail = show;
+            let mut ui = UserInterface::build(app.view(), size, Cache::default(), &mut renderer);
+            let _ = ui.update(
+                &[wheel(-3000.)],
+                mouse::Cursor::Available(Point::new(840., 300.)),
+                &mut renderer,
+                &mut clipboard::Null,
+                &mut Vec::new(),
+            );
+            let mut cache = ui.into_cache();
+            let messages = click_at(&app, size, &mut cache, 765., y);
+            assert!(
+                matches!(messages.as_slice(), [Message::ToggleDragThumbnail]),
+                "{language}: show={show}, {messages:?}"
+            );
+            if std::env::var_os("WM_UI_SHOTS").is_some() {
+                let name = format!("drag-thumbnail-{language}-show-{show}");
+                draw_with_cache(&app, size, 1., &name, cache);
+            }
+        }
+    }
+}
+
+#[test]
 fn narrow_settings_offer_direct_theme_and_language_selection() {
     let size = Size::new(480., 320.);
     for mode in [
@@ -253,6 +289,13 @@ fn choice_persistence_and_menu_invalidation() {
     assert_eq!(settings::load().glass_blur, 50);
     let _ = app.update(Message::GlassBlurReleased);
     assert_eq!(App::new(&[]).glass_blur, 40);
+    assert!(!app.show_cross_screen_drag_thumbnail);
+    let _ = app.dispatch(Message::ToggleDragThumbnail);
+    assert!(app.show_cross_screen_drag_thumbnail);
+    assert!(App::new(&[]).show_cross_screen_drag_thumbnail);
+    let tree = app.accessibility_tree();
+    let switch = tree.find(crate::app::a11y::HIDE_DRAG_THUMBNAIL).unwrap();
+    assert!(!tree.nodes[switch].selected);
 
     // Exercise the successful reset path without registering hotkeys or
     // touching the user's Windows startup entry.
@@ -269,6 +312,8 @@ fn choice_persistence_and_menu_invalidation() {
     assert!(app.recording.is_none() && app.hotkey_errors.iter().all(Option::is_none));
     assert_eq!(app.privacy_mode, PrivacyMode::Normal);
     assert_eq!(app.glass_blur, 50);
+    assert!(!app.show_cross_screen_drag_thumbnail);
+    assert!(!App::new(&[]).show_cross_screen_drag_thumbnail);
     assert_eq!(App::new(&[]).glass_blur, 50);
     assert_eq!(app.preview_source(), preview::Source::Normal);
     assert_eq!(app.thumb, ThumbnailMode::Large);
@@ -281,6 +326,12 @@ fn choice_persistence_and_menu_invalidation() {
     // Block the atomic save in the private profile. Neither choice nor
     // localized controls should jump ahead of the persisted values.
     std::fs::create_dir(settings::path().with_extension("txt.tmp")).unwrap();
+    let _ = app.dispatch(Message::ToggleDragThumbnail);
+    assert!(app.show_cross_screen_drag_thumbnail);
+    assert!(!settings::load().show_cross_screen_drag_thumbnail);
+    assert!(app
+        .status
+        .starts_with(app.tr("save_failed").trim_end_matches("{error}")));
     let _ = app.update(Message::GlassBlurChanged(75));
     let _ = app.update(Message::GlassBlurReleased);
     assert_eq!(app.glass_blur, 75);

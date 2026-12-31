@@ -1,7 +1,7 @@
 #![allow(non_upper_case_globals)]
 
-use crate::app::a11y::{A11yNode, A11yRole, A11yTree};
-use std::sync::{Arc, RwLock};
+use crate::app::a11y::{A11yNode, A11yRole, A11yTree, HIDE_DRAG_THUMBNAIL};
+use std::sync::{Arc, LazyLock, RwLock};
 use windows::core::implement;
 use windows::core::{Error, IUnknown, Result, HRESULT};
 use windows::Win32::Foundation::{E_NOINTERFACE, HWND, LPARAM, LRESULT, WPARAM};
@@ -15,29 +15,36 @@ use windows::Win32::UI::Accessibility::{
     IRangeValueProvider_Impl, IRawElementProviderFragment, IRawElementProviderFragmentRoot,
     IRawElementProviderFragmentRoot_Impl, IRawElementProviderFragment_Impl,
     IRawElementProviderSimple, IRawElementProviderSimple_Impl, ISelectionItemProvider,
-    ISelectionItemProvider_Impl, NavigateDirection, NavigateDirection_FirstChild,
-    NavigateDirection_LastChild, NavigateDirection_NextSibling, NavigateDirection_Parent,
-    NavigateDirection_PreviousSibling, ProviderOptions, ProviderOptions_ServerSideProvider,
-    StructureChangeType_ChildrenInvalidated, ToggleState_Off, ToggleState_On,
-    UIA_AutomationIdPropertyId, UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId,
-    UIA_ComboBoxControlTypeId, UIA_ControlTypePropertyId, UIA_EditControlTypeId,
-    UIA_ExpandCollapseExpandCollapseStatePropertyId, UIA_ExpandCollapsePatternId,
-    UIA_GroupControlTypeId, UIA_HasKeyboardFocusPropertyId, UIA_IsContentElementPropertyId,
-    UIA_IsControlElementPropertyId, UIA_IsEnabledPropertyId,
+    ISelectionItemProvider_Impl, IToggleProvider, IToggleProvider_Impl, NavigateDirection,
+    NavigateDirection_FirstChild, NavigateDirection_LastChild, NavigateDirection_NextSibling,
+    NavigateDirection_Parent, NavigateDirection_PreviousSibling, ProviderOptions,
+    ProviderOptions_ServerSideProvider, StructureChangeType_ChildrenInvalidated, ToggleState,
+    ToggleState_Off, ToggleState_On, UIA_AutomationIdPropertyId, UIA_ButtonControlTypeId,
+    UIA_CheckBoxControlTypeId, UIA_ComboBoxControlTypeId, UIA_ControlTypePropertyId,
+    UIA_EditControlTypeId, UIA_ExpandCollapseExpandCollapseStatePropertyId,
+    UIA_ExpandCollapsePatternId, UIA_GroupControlTypeId, UIA_HasKeyboardFocusPropertyId,
+    UIA_IsContentElementPropertyId, UIA_IsControlElementPropertyId, UIA_IsEnabledPropertyId,
     UIA_IsExpandCollapsePatternAvailablePropertyId, UIA_IsKeyboardFocusablePropertyId,
     UIA_IsRangeValuePatternAvailablePropertyId, UIA_IsSelectionItemPatternAvailablePropertyId,
-    UIA_ListControlTypeId, UIA_ListItemControlTypeId, UIA_MenuControlTypeId,
-    UIA_MenuItemControlTypeId, UIA_NamePropertyId, UIA_PaneControlTypeId,
+    UIA_IsTogglePatternAvailablePropertyId, UIA_ListControlTypeId, UIA_ListItemControlTypeId,
+    UIA_MenuControlTypeId, UIA_MenuItemControlTypeId, UIA_NamePropertyId, UIA_PaneControlTypeId,
     UIA_RadioButtonControlTypeId, UIA_RangeValueMaximumPropertyId, UIA_RangeValueMinimumPropertyId,
     UIA_RangeValuePatternId, UIA_RangeValueValuePropertyId, UIA_SelectionItemPatternId,
-    UIA_SliderControlTypeId, UIA_TabControlTypeId, UIA_ToggleToggleStatePropertyId, UiaRect,
-    UiaRootObjectId,
+    UIA_SliderControlTypeId, UIA_TabControlTypeId, UIA_TogglePatternId,
+    UIA_ToggleToggleStatePropertyId, UiaRect, UiaRootObjectId,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::WM_GETOBJECT;
 use windows_core::Interface;
 
 const SUBCLASS_ID: usize = 0x574D_4131;
+
+static DRAG_THUMBNAIL_TOGGLES: LazyLock<super::NativeEvents<()>> =
+    LazyLock::new(super::NativeEvents::new);
+
+pub(crate) fn drag_thumbnail_toggles() -> impl iced::futures::Stream<Item = ()> {
+    DRAG_THUMBNAIL_TOGGLES.stream()
+}
 
 struct State {
     hwnd: usize,
@@ -54,7 +61,8 @@ thread_local! {
     IRawElementProviderFragmentRoot,
     ISelectionItemProvider,
     IExpandCollapseProvider,
-    IRangeValueProvider
+    IRangeValueProvider,
+    IToggleProvider
 )]
 struct ProviderNode {
     state: Arc<State>,
@@ -158,6 +166,11 @@ impl IRawElementProviderSimple_Impl for ProviderNode_Impl {
         let Some(node) = self.data() else {
             return Err(no_element());
         };
+        if patternid == UIA_TogglePatternId && node.automation_id == HIDE_DRAG_THUMBNAIL {
+            return provider(&self.state, self.node, self.root)
+                .cast::<IToggleProvider>()
+                .map(Into::into);
+        }
         if patternid == UIA_SelectionItemPatternId
             && matches!(node.role, A11yRole::ListItem | A11yRole::RadioButton)
         {
@@ -221,6 +234,9 @@ impl IRawElementProviderSimple_Impl for ProviderNode_Impl {
             }
             UIA_IsExpandCollapsePatternAvailablePropertyId => node.expanded.is_some().into(),
             UIA_IsRangeValuePatternAvailablePropertyId => node.value.is_some().into(),
+            UIA_IsTogglePatternAvailablePropertyId => {
+                (node.automation_id == HIDE_DRAG_THUMBNAIL).into()
+            }
             UIA_RangeValueValuePropertyId => node
                 .value
                 .map_or_else(VARIANT::default, |value| f64::from(value).into()),
@@ -352,6 +368,30 @@ impl IExpandCollapseProvider_Impl for ProviderNode_Impl {
     }
 }
 
+impl IToggleProvider_Impl for ProviderNode_Impl {
+    fn Toggle(&self) -> Result<()> {
+        // Providers can outlive a settings page. Recheck the current node before dispatch.
+        let node = self.data().ok_or_else(no_element)?;
+        if node.automation_id != HIDE_DRAG_THUMBNAIL || !node.enabled {
+            return Err(no_element());
+        }
+        DRAG_THUMBNAIL_TOGGLES.send(());
+        Ok(())
+    }
+
+    fn ToggleState(&self) -> Result<ToggleState> {
+        let node = self
+            .data()
+            .filter(|node| node.automation_id == HIDE_DRAG_THUMBNAIL)
+            .ok_or_else(no_element)?;
+        Ok(if node.selected {
+            ToggleState_On
+        } else {
+            ToggleState_Off
+        })
+    }
+}
+
 impl IRangeValueProvider_Impl for ProviderNode_Impl {
     fn SetValue(&self, _value: f64) -> Result<()> {
         // The slider is driven from the widget tree, not from UIA.
@@ -464,6 +504,36 @@ pub(crate) fn publish(tree: A11yTree) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drag_thumbnail_toggle_reports_state_and_rejects_a_stale_provider() {
+        use iced::futures::{FutureExt, StreamExt};
+        let mut tree = A11yTree::placeholder();
+        let node = &mut tree.nodes[0];
+        node.role = A11yRole::CheckBox;
+        node.automation_id = HIDE_DRAG_THUMBNAIL.into();
+        node.selected = true;
+        let state = Arc::new(State {
+            hwnd: 0,
+            tree: RwLock::new(tree),
+        });
+        let simple = provider(&state, 0, true)
+            .cast::<IRawElementProviderSimple>()
+            .unwrap();
+        let toggle = unsafe { simple.GetPatternProvider(UIA_TogglePatternId) }
+            .unwrap()
+            .cast::<IToggleProvider>()
+            .unwrap();
+        let mut events = drag_thumbnail_toggles();
+        assert_eq!(unsafe { toggle.ToggleState() }.unwrap(), ToggleState_On);
+        unsafe { toggle.Toggle() }.unwrap();
+        assert_eq!(events.next().now_or_never(), Some(Some(())));
+        state.tree.write().unwrap().nodes[0].selected = false;
+        assert_eq!(unsafe { toggle.ToggleState() }.unwrap(), ToggleState_Off);
+        *state.tree.write().unwrap() = A11yTree::placeholder();
+        assert!(unsafe { toggle.Toggle() }.is_err());
+        assert!(events.next().now_or_never().is_none());
+    }
 
     #[test]
     fn roles_use_uia_control_type_ids() {

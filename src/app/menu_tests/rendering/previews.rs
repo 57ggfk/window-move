@@ -463,6 +463,8 @@ fn privacy_and_icon_choices_have_three_translations() {
         "privacy_hint",
         "glass_blur",
         "glass_blur_hint",
+        "hide_drag_thumbnail",
+        "hide_drag_thumbnail_hint",
         "preview_unavailable",
         "untitled_window",
         "privacy_saved",
@@ -959,6 +961,94 @@ fn desktop_glass_uses_the_current_slider_value_when_a_capture_finishes() {
         panic!("missing glass frame");
     };
     assert!(pixels.as_ref() == expected, "stale blur on new frame");
+}
+
+#[test]
+#[ignore = "requires a private Windows desktop with disposable fixtures"]
+fn desktop_drag_thumbnail_follows_the_switch_and_rejects_stale_frames() {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    };
+    let _settings = IsolatedSettings::new();
+    let (fixture, [hwnd]) = desktop_list();
+    let viewport = Size::new(840., 600.);
+    for mode in [PrivacyMode::Normal, PrivacyMode::Glass] {
+        for show in [false, true] {
+            let mut app = App::new(&["layout".into()]);
+            if app.show_cross_screen_drag_thumbnail != show {
+                app.settings = Some(view::Section::ForegroundHotKey);
+                let _ = app.dispatch(Message::ToggleDragThumbnail);
+            }
+            assert_eq!(app.show_cross_screen_drag_thumbnail, show);
+            app.windows = fixture.windows.clone();
+            let screen = fixture.screens[app.windows[0].screen].clone();
+            app.windows[0].screen = 0;
+            app.screens = vec![screen];
+            let mut other = app.screens[0].clone();
+            other.monitor = usize::MAX;
+            other.primary = false;
+            other.rect.left = app.screens[0].rect.right;
+            other.rect.right = other.rect.left + app.screens[0].rect.width();
+            app.screens.push(other);
+            app.layout_viewport = viewport;
+            app.privacy_mode = mode;
+            let initial = app.capture_previews();
+            finish(&mut app, initial);
+            let original = app.previews.frames[&hwnd].clone();
+            assert!(original.captured);
+            let old = app.previews.requests[&hwnd].generation;
+            PRINTS.set(0);
+            let geo = app.layout_geo().0;
+            let card = crate::layout::layout_card_rect(&app.windows[0], &geo);
+            let x = (card.left + 20) as f32;
+            let y = (card.top + 20) as f32;
+            app.drag_start(hwnd, x, y, viewport);
+            let mut placement = win32::window_placement(hwnd).unwrap();
+            let _ = app.drag_move(x + 6., y, viewport, |_, _| Ok(placement));
+            assert_eq!(app.previews.frames[&hwnd].layout, original.layout);
+            placement.monitor = usize::MAX;
+            placement.rect.left += app.screens[0].rect.width();
+            placement.rect.right += app.screens[0].rect.width();
+            let target_x = x + (geo.screen_rects[1].left - geo.screen_rects[0].left) as f32;
+            let work = app.drag_move(target_x, y, viewport, |_, _| Ok(placement));
+            assert_eq!(work.units(), 0);
+            assert_eq!(app.previews.frames.contains_key(&hwnd), show);
+            assert_eq!(
+                app.previews.grids.contains_key(&hwnd),
+                show && mode == PrivacyMode::Glass
+            );
+            assert!(!app.previews.accept(hwnd, old, original.clone()));
+            assert_eq!(app.capture_previews().units(), 0);
+            assert_eq!(PRINTS.get(), 0);
+            if show {
+                assert_eq!(app.previews.frames[&hwnd].layout, original.layout);
+            }
+            let work = app.update(Message::DragEnd);
+            finish(&mut app, work);
+            assert_eq!(PRINTS.get(), 1);
+            assert_ne!(app.previews.frames[&hwnd].layout, original.layout);
+            if show {
+                app.drag_start(hwnd, x, y, viewport);
+                placement = win32::window_placement(hwnd).unwrap();
+                unsafe {
+                    SetWindowDisplayAffinity(HWND(hwnd as _), WDA_EXCLUDEFROMCAPTURE).unwrap()
+                };
+                let _ = app.drag_move(x + 10., y, viewport, |_, _| Ok(placement));
+                assert!(!app.previews.frames.contains_key(&hwnd));
+                assert!(!app.previews.grids.contains_key(&hwnd));
+                unsafe { SetWindowDisplayAffinity(HWND(hwnd as _), WDA_NONE).unwrap() };
+                let refresh = app.drag_end();
+                finish(&mut app, refresh);
+                assert!(app.previews.frames[&hwnd].captured);
+                app.drag_start(hwnd, x, y, viewport);
+                placement.monitor = usize::MAX;
+                placement.rect.right += 100;
+                let _ = app.drag_move(target_x, y, viewport, |_, _| Ok(placement));
+                assert!(!app.previews.frames.contains_key(&hwnd));
+            }
+        }
+    }
+    destroy_fixture(hwnd);
 }
 
 #[test]

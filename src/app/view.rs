@@ -633,6 +633,15 @@ impl App {
             text(self.tr("privacy_hint")).size(12).width(Length::Fill),
             blur_row,
             text(self.tr("view_prefs")),
+            column![
+                switch(!self.show_cross_screen_drag_thumbnail)
+                    .label(self.tr("hide_drag_thumbnail"))
+                    .on_toggle(|_| Message::ToggleDragThumbnail),
+                text(self.tr("hide_drag_thumbnail_hint"))
+                    .size(11)
+                    .width(Length::Fill),
+            ]
+            .spacing(4),
             action(self.thumbnail_tool().0)
                 .on_press(Message::ThumbnailModeSelected(self.thumbnail_tool().1)),
             action(self.direction_tool().0).on_press(Message::Direction(self.direction_tool().1)),
