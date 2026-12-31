@@ -735,7 +735,7 @@ mod tests {
             (Language::En, "Frosted blur"),
         ] {
             app.language = language;
-            for blur in [0, 29, 30, 100] {
+            for blur in 0..=100 {
                 app.glass_blur = blur;
                 let tree = app.accessibility_tree();
                 let node = &tree.nodes[tree.find("window-move:settings:glass-blur").unwrap()];

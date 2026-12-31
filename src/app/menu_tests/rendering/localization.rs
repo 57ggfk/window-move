@@ -249,6 +249,10 @@ fn choice_persistence_and_menu_invalidation() {
     assert_eq!(app.status, app.tr("privacy_saved"));
     let _ = app.update(Message::LanguageSelected(LanguageMode::English));
     assert_eq!(App::new(&[]).privacy_mode, PrivacyMode::Glass);
+    let _ = app.update(Message::GlassBlurChanged(40));
+    assert_eq!(settings::load().glass_blur, 50);
+    let _ = app.update(Message::GlassBlurReleased);
+    assert_eq!(App::new(&[]).glass_blur, 40);
 
     // Exercise the successful reset path without registering hotkeys or
     // touching the user's Windows startup entry.
@@ -264,6 +268,8 @@ fn choice_persistence_and_menu_invalidation() {
     assert_eq!(app.hotkey_disabled, [false, false, false]);
     assert!(app.recording.is_none() && app.hotkey_errors.iter().all(Option::is_none));
     assert_eq!(app.privacy_mode, PrivacyMode::Normal);
+    assert_eq!(app.glass_blur, 50);
+    assert_eq!(App::new(&[]).glass_blur, 50);
     assert_eq!(app.preview_source(), preview::Source::Normal);
     assert_eq!(app.thumb, ThumbnailMode::Large);
     assert_eq!(app.view.theme(), ThemeMode::System);
@@ -275,6 +281,14 @@ fn choice_persistence_and_menu_invalidation() {
     // Block the atomic save in the private profile. Neither choice nor
     // localized controls should jump ahead of the persisted values.
     std::fs::create_dir(settings::path().with_extension("txt.tmp")).unwrap();
+    let _ = app.update(Message::GlassBlurChanged(75));
+    let _ = app.update(Message::GlassBlurReleased);
+    assert_eq!(app.glass_blur, 75);
+    assert_eq!(settings::load().glass_blur, 50);
+    assert!(app
+        .status
+        .starts_with(app.tr("save_failed").trim_end_matches("{error}")));
+    assert!(!app.status.contains("{error}"));
     let _ = app.update(Message::LanguageSelected(LanguageMode::TraditionalChinese));
     assert_eq!(app.language_mode, LanguageMode::System);
     let _ = app.update(Message::ThemeChanged(toggle_group::Event::Toggle(

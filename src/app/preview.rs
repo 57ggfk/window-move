@@ -2013,6 +2013,13 @@ fn blur_slider_refilters_cached_glass_sources_without_printing() {
     let private = cache.frames[&11].list.clone();
     assert_ne!(clear, private, "the slider did not change the preview");
     assert_eq!(cache.frames[&11].list, cache.frames[&11].layout);
+    assert!(cache.refilter(win32::GLASS_BLUR_MIN));
+    let bytes = |handle: &image::Handle| match handle {
+        image::Handle::Rgba { pixels, .. } => pixels.clone(),
+        _ => panic!("expected an in-memory glass frame"),
+    };
+    assert_ne!(bytes(&clear), bytes(&private));
+    assert_eq!(bytes(&clear), bytes(&cache.frames[&11].list));
 
     // A window without a stored source cannot be re-filtered.
     let mut other = PreviewCache::default();
