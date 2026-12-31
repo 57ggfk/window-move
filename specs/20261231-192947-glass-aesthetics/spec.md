@@ -1,6 +1,6 @@
 # 事项 75 · 毛玻璃去灰提通透与模糊度三档重定义
 
-编号 `20261231-192947-glass-aesthetics` · 待实现 · 关联 [#75](https://github.com/57ggfk/window-move/issues/75) · [设计](plan.md) · [任务](tasks.md)
+编号 `20261231-192947-glass-aesthetics` · 已实现，待用户观感与实体 125% 验收 · 关联 [#75](https://github.com/57ggfk/window-move/issues/75) · [设计](plan.md) · [任务](tasks.md)
 
 ## 用户场景
 
