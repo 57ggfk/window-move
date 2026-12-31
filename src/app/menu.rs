@@ -9,6 +9,8 @@ use iced_cube::{context_menu, dropdown_menu};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum MenuItem {
     Screens,
+    Templates,
+    Template(LayoutTemplate),
     ArrangeMenu,
     Arrange(LayoutTemplate),
     Hide,
@@ -37,102 +39,31 @@ pub(super) const ARRANGE_TEMPLATES: [LayoutTemplate; 5] = [
     LayoutTemplate::TileVertical,
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum TemplateMenuItem {
-    Single(usize),
-    Arrange(usize),
+#[derive(Clone, Copy)]
+pub(super) enum LayoutScope {
+    Window(WindowTarget),
+    Selected,
 }
 
-pub(super) struct TemplateMenu {
-    pub(super) target: Option<WindowTarget>,
-    pub(super) state: dropdown_menu::State<TemplateMenuItem>,
-    pub(super) generation: u64,
-}
+impl LayoutScope {
+    pub(super) fn groups(self) -> [(MenuItem, &'static str, &'static [LayoutTemplate]); 2] {
+        let arrange = match self {
+            Self::Window(_) => "arrange_current_screen",
+            Self::Selected => "arrange_selected_windows",
+        };
+        [
+            (MenuItem::Templates, "layout_templates", &SINGLE_TEMPLATES),
+            (MenuItem::ArrangeMenu, arrange, &ARRANGE_TEMPLATES),
+        ]
+    }
 
-impl Default for TemplateMenu {
-    fn default() -> Self {
-        Self {
-            state: dropdown_menu::State::new([]),
-            target: None,
-            generation: 0,
+    pub(super) fn message(self, template: LayoutTemplate) -> Message {
+        match (self, template.is_arrangement()) {
+            (Self::Window(target), false) => Message::Run(target, Command::Template(template)),
+            (Self::Window(_), true) => Message::ArrangeCurrentPreview(template),
+            (Self::Selected, false) => Message::BatchTemplatePreview(template),
+            (Self::Selected, true) => Message::ArrangeSelectedPreview(template),
         }
-    }
-}
-
-impl TemplateMenu {
-    pub(super) fn entries(app: &App) -> Vec<dropdown_menu::Entry<TemplateMenuItem>> {
-        use dropdown_menu::{item, separator, submenu};
-        let target_screen = app.selected_window().map(|win| win.screen);
-        let title = target_screen.map_or_else(
-            || app.tr("layout_templates").to_string(),
-            |index| {
-                app.tr("template_screen")
-                    .replace("{screen}", &(index + 1).to_string())
-            },
-        );
-        let mut entries = vec![dropdown_menu::group_label(title)];
-        for (index, template) in SINGLE_TEMPLATES.iter().enumerate() {
-            entries.push(item(
-                TemplateMenuItem::Single(index),
-                app.tr(template.label_key()),
-            ));
-        }
-        entries.push(separator());
-        entries.push(submenu(
-            TemplateMenuItem::Single(7),
-            app.tr("arrange_current_screen"),
-            ARRANGE_TEMPLATES
-                .iter()
-                .enumerate()
-                .map(|(index, template)| {
-                    item(
-                        TemplateMenuItem::Arrange(index),
-                        app.tr(template.label_key()),
-                    )
-                }),
-        ));
-        entries
-    }
-
-    pub(super) fn cancel(&mut self) {
-        self.generation += 1;
-        self.state = dropdown_menu::State::new([]);
-        self.target = None;
-    }
-
-    pub(super) fn open(
-        &mut self,
-        target: WindowTarget,
-        entries: Vec<dropdown_menu::Entry<TemplateMenuItem>>,
-    ) {
-        self.generation += 1;
-        self.target = Some(target);
-        self.state = dropdown_menu::State::new(entries);
-        let _ = self.state.update(dropdown_menu::Event::Toggle);
-    }
-
-    pub(super) fn on_event(
-        &mut self,
-        event: dropdown_menu::Event<TemplateMenuItem>,
-    ) -> Option<LayoutTemplate> {
-        match self.state.update(event) {
-            Some(dropdown_menu::Output::Activated(TemplateMenuItem::Single(index))) => {
-                SINGLE_TEMPLATES.get(index).copied()
-            }
-            Some(dropdown_menu::Output::Activated(TemplateMenuItem::Arrange(index))) => {
-                ARRANGE_TEMPLATES.get(index).copied()
-            }
-            _ => None,
-        }
-    }
-
-    pub(super) fn view<'a>(
-        &'a self,
-        trigger: impl Into<Element<'a, Message>>,
-    ) -> Element<'a, Message> {
-        dropdown_menu::dropdown_menu(&self.state, trigger)
-            .on_event(move |event| Message::TemplateMenu(self.generation, event))
-            .into()
     }
 }
 
@@ -141,6 +72,8 @@ pub(super) struct WindowMenu {
     pub(super) generation: u64,
     // A reorder invalidates the open menu. Never resolve a command by index.
     opened_at: usize,
+    // A selected peer can disappear or reuse its handle while the hit stays valid.
+    selected: Vec<WindowTarget>,
 }
 
 impl Default for WindowMenu {
@@ -149,6 +82,7 @@ impl Default for WindowMenu {
             state: context_menu::State::new([]),
             generation: 0,
             opened_at: 0,
+            selected: Vec::new(),
         }
     }
 }
@@ -157,6 +91,7 @@ impl WindowMenu {
     pub(super) fn cancel(&mut self) {
         self.generation += 1;
         self.state = context_menu::State::new([]);
+        self.selected.clear();
     }
 
     pub(super) fn row<'a>(
@@ -190,8 +125,16 @@ impl WindowMenu {
 }
 
 impl App {
-    fn menu_entries(&self, batch: bool) -> Vec<dropdown_menu::Entry<MenuItem>> {
+    fn selected_targets(&self) -> impl Iterator<Item = WindowTarget> + '_ {
+        self.windows
+            .iter()
+            .filter(|win| self.multi_select().is_selected(win.hwnd))
+            .map(WindowInfo::target)
+    }
+
+    fn menu_entries(&self, scope: LayoutScope) -> Vec<dropdown_menu::Entry<MenuItem>> {
         use dropdown_menu::{item, separator, submenu};
+        let batch = matches!(scope, LayoutScope::Selected);
         let cursor = crate::win32::cursor_position()
             .ok()
             .and_then(|point| screen_at_cursor(&self.screens, point));
@@ -226,18 +169,20 @@ impl App {
             }
         }
         entries.push(separator());
-        let scope = if batch {
-            "arrange_selected_windows"
-        } else {
-            "arrange_current_screen"
-        };
-        entries.push(submenu(
-            MenuItem::ArrangeMenu,
-            self.tr(scope),
-            ARRANGE_TEMPLATES
-                .into_iter()
-                .map(|template| item(MenuItem::Arrange(template), self.tr(template.label_key()))),
-        ));
+        for (parent, label, templates) in scope.groups() {
+            entries.push(submenu(
+                parent,
+                self.tr(label),
+                templates.iter().map(|&template| {
+                    let id = if template.is_arrangement() {
+                        MenuItem::Arrange(template)
+                    } else {
+                        MenuItem::Template(template)
+                    };
+                    item(id, self.tr(template.label_key()))
+                }),
+            ));
+        }
         if batch {
             entries.push(
                 item(
@@ -292,15 +237,18 @@ impl App {
                     self.status = self.tr("target_stale").into();
                     return Task::none();
                 };
-                let batch = self.is_batch_selection()
-                    && self.multi_select.selected.is_selected(target.hwnd);
-                if !batch {
-                    self.select_window(target.hwnd, false);
-                }
+                let scope =
+                    if self.is_batch_selection() && self.multi_select().is_selected(target.hwnd) {
+                        LayoutScope::Selected
+                    } else {
+                        self.select_window(target.hwnd, false);
+                        LayoutScope::Window(target)
+                    };
                 self.menu.opened_at = index;
+                self.menu.selected = self.selected_targets().collect();
                 self.status.clear();
                 self.menu.generation += 1;
-                self.menu.state = context_menu::State::new(self.menu_entries(batch));
+                self.menu.state = context_menu::State::new(self.menu_entries(scope));
                 self.menu.state.update(event);
             }
             Event::Menu(_) => {
@@ -321,19 +269,26 @@ impl App {
                     return Task::none();
                 }
                 let output = self.menu.state.update(event);
-                if let Some(dropdown_menu::Output::Activated(MenuItem::Arrange(template))) = output
+                if let Some(dropdown_menu::Output::Activated(
+                    MenuItem::Template(template) | MenuItem::Arrange(template),
+                )) = output
                 {
-                    if self.is_batch_selection()
-                        && self.multi_select.selected.is_selected(target.hwnd)
+                    if (!self.is_batch_selection() && self.selected != Some(target.hwnd))
+                        || self.menu.selected.len() != self.multi_select().count()
+                        || !self
+                            .selected_targets()
+                            .eq(self.menu.selected.iter().copied())
                     {
-                        self.preview_arrange_selected(template);
-                    } else if !self.is_batch_selection() && self.selected == Some(target.hwnd) {
-                        self.preview_arrange_current(template);
-                    } else {
                         self.menu.cancel();
                         self.status = self.tr("target_stale").into();
+                        return Task::none();
                     }
-                    return Task::none();
+                    let scope = if self.is_batch_selection() {
+                        LayoutScope::Selected
+                    } else {
+                        LayoutScope::Window(target)
+                    };
+                    return self.update(scope.message(template));
                 }
                 if let Some(dropdown_menu::Output::Activated(MenuItem::Hide)) = output {
                     return self.hide_selected();

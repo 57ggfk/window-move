@@ -378,7 +378,6 @@ impl App {
             self.settings = None;
             self.offscreen_panel = false;
             self.menu.cancel();
-            self.template_menu.cancel();
         }
     }
 

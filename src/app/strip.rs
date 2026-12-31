@@ -122,7 +122,6 @@ impl App {
         if first != row.first {
             self.strip_offsets.insert(screen, first);
             self.menu.cancel();
-            self.template_menu.cancel();
         }
     }
 

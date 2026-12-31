@@ -1,4 +1,3 @@
-use super::commands::Command;
 use super::{system_theme::SystemThemeMessage, App, Message, ViewMode};
 use crate::model::WindowTarget;
 use crate::settings::{self, Settings, ThumbnailMode as SavedThumbnailMode};
@@ -72,7 +71,6 @@ impl App {
                 | Message::ControlPressed(true)
                 | Message::ViewChanged(_)
                 | Message::Menu(..)
-                | Message::TemplateMenuToggle
                 | Message::Query(_)
                 | Message::Shortcut(_)
                 | Message::Refresh
@@ -90,22 +88,6 @@ impl App {
         ) {
             self.last_click = None;
         }
-        if self.template_menu.state.is_open()
-            && matches!(
-                message,
-                Message::ViewChanged(_)
-                    | Message::LanguageSelected(_)
-                    | Message::RestoreDefaults
-                    | Message::Refresh
-                    | Message::DesktopScreensChanged(_)
-                    | Message::DesktopWindowListChanged
-                    | Message::SettingsSection(_)
-                    | Message::ShowOffscreenPanel(_)
-                    | Message::DisplayScale(_)
-            )
-        {
-            self.template_menu.cancel();
-        }
         match message {
             Message::Shortcut(key) => {
                 return self.handle_shortcut(key, crate::win32::manager_focused())
@@ -116,9 +98,6 @@ impl App {
                 if active && !self.composing && self.menu.state.is_open() {
                     // Keep the panel visible, but retire pre-composition commands.
                     self.menu.generation += 1;
-                }
-                if active && !self.composing && self.template_menu.state.is_open() {
-                    self.template_menu.cancel();
                 }
                 self.composing = active;
             }
@@ -132,7 +111,6 @@ impl App {
                 self.control_pressed = false;
                 self.shift_pressed = false;
                 self.menu.cancel();
-                self.template_menu.cancel();
                 self.sync_foreground();
                 return self.drag_end();
             }
@@ -314,7 +292,6 @@ impl App {
                 self.finish_drag();
                 self.list_drag_end();
                 self.menu.cancel();
-                self.template_menu.cancel();
                 if self.view.group.update(event).is_some() {
                     if self.view.mode() == ViewMode::Layout {
                         // Switching away drops the list's scrollable widget state.
@@ -406,7 +383,6 @@ impl App {
                     self.last_click = None;
                     self.list_scroll_y = y;
                     self.menu.cancel();
-                    self.template_menu.cancel();
                 }
             }
             Message::StripScroll(screen, step) => self.scroll_strip(screen, step),
@@ -434,7 +410,6 @@ impl App {
             }
             Message::Query(q) => {
                 self.menu.cancel();
-                self.template_menu.cancel();
                 self.list_drag_end();
                 self.query = q;
                 self.on_query_changed();
@@ -450,46 +425,6 @@ impl App {
                 return self.capture_previews();
             }
             Message::Run(target, command) => return self.run_command(target, command),
-            Message::TemplateMenu(generation, event) => {
-                if generation != self.template_menu.generation
-                    || !self.template_menu.state.is_open()
-                    || self.composing
-                    || self.blurred
-                {
-                    return Task::none();
-                }
-                let target = self.template_target();
-                if target != self.template_menu.target {
-                    self.template_menu.cancel();
-                    self.status = self.tr("target_stale").into();
-                    return Task::none();
-                }
-                let template = self.template_menu.on_event(event);
-                if !self.template_menu.state.is_open() {
-                    self.template_menu.cancel();
-                }
-                if let (Some(target), Some(template)) = (target, template) {
-                    if template.is_arrangement() {
-                        self.preview_arrange_current(template);
-                        return Task::none();
-                    }
-                    return self.run_command(target, Command::Template(template));
-                }
-                return Task::none();
-            }
-            Message::TemplateMenuToggle => {
-                self.menu.cancel();
-                let Some(target) = self
-                    .template_target()
-                    .filter(|_| !self.template_menu.state.is_open())
-                else {
-                    self.template_menu.cancel();
-                    return Task::none();
-                };
-                let entries = super::menu::TemplateMenu::entries(self);
-                self.template_menu.open(target, entries);
-                return Task::none();
-            }
             Message::UndoMove => return self.undo_move(),
             Message::SaveLayoutPreview => self.save_layout_preview(),
             Message::RestoreLayoutPreview => self.preview_layout_restore(),

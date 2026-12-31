@@ -1199,10 +1199,10 @@ fn render_manager_fixtures() {
     }
     app.settings = None;
     app.status.clear();
-    let _ = app.update(Message::TemplateMenuToggle);
+    open_templates(&mut app);
     draw(&app, regular, 1., "templates");
     draw(&app, narrow, 1., "templates-small");
-    app.template_menu.cancel();
+    app.menu.cancel();
     press_row(&mut app, 0, Button::Right);
     draw(&app, regular, 1., "context");
     draw(&app, narrow, 1., "context-small");
@@ -1361,12 +1361,11 @@ fn partial_redraw_preserves_untouched_pixels() {
         "layout-hidden",
     ] {
         app.menu.cancel();
-        app.template_menu.cancel();
         if name == "menu" || name == "submenu" {
             press_row(&mut app, 0, Button::Right);
         }
         if name == "template-hover" {
-            let _ = app.update(Message::TemplateMenuToggle);
+            open_templates(&mut app);
         }
         if name.ends_with("-clear") {
             toolbar_pixels = None;
@@ -1410,7 +1409,7 @@ fn partial_redraw_preserves_untouched_pixels() {
         for i in 0..=last_frame {
             let mut ui = UserInterface::build(app.view(), bounds.size(), cache, &mut renderer);
             let point = if name == "template-hover" {
-                Point::new(610., if i % 2 == 0 { 100. } else { 167. })
+                Point::new(380., if i % 2 == 0 { 320. } else { 353. })
             } else {
                 Point::new(450., if i % 2 == 0 { 186. } else { 225. })
             };
@@ -1468,7 +1467,7 @@ fn partial_redraw_preserves_untouched_pixels() {
                     Message::Menu(
                         _,
                         context_menu::Event::Menu(dropdown_menu::Event::Highlight(..))
-                    ) | Message::TemplateMenu(_, dropdown_menu::Event::Highlight(..))
+                    )
                 ) {
                     let _ = app.update(message);
                 }
@@ -1515,21 +1514,23 @@ fn partial_redraw_preserves_untouched_pixels() {
 }
 
 #[test]
-fn template_heading_is_not_a_command_and_reopening_drops_old_choices() {
+fn template_menu_reopening_and_selection_changes_retire_previous_choices() {
     let mut app = scenario();
-    let _ = app.update(Message::TemplateMenuToggle);
-    let generation = app.template_menu.generation;
-    assert!(app.template_menu.state.entries()[0].as_item().is_none());
-    let _ = app.update(Message::TemplateMenuToggle);
-    assert!(!app.template_menu.state.is_open());
-    let _ = app.update(Message::TemplateMenuToggle);
-    assert_ne!(generation, app.template_menu.generation);
-    let _ = app.update(Message::ListPress(22));
-    assert!(!app.template_menu.state.is_open());
-    let _ = app.update(Message::ControlPressed(true));
+    open_templates(&mut app);
+    let stale = Message::Menu(
+        app.menu.generation,
+        context_menu::Event::Menu(dropdown_menu::Event::Activate(MenuItem::Template(
+            LayoutTemplate::LeftHalf,
+        ))),
+    );
+    app.select_window(22, true);
+    assert!(!app.menu.state.is_open());
+    open_templates(&mut app);
+    let _ = app.update(stale);
+    assert!(app.menu.state.is_open());
+    assert!(app.batch_preview().is_none());
     let _ = app.update(Message::ListPress(11));
-    let _ = app.update(Message::TemplateMenuToggle);
-    assert!(!app.template_menu.state.is_open());
+    assert!(!app.menu.state.is_open());
 }
 
 #[test]
@@ -1667,8 +1668,14 @@ fn batch_templates_use_each_windows_own_screen() {
     app.select_window(11, false);
     app.select_window(22, true);
     for template in menu::SINGLE_TEMPLATES {
-        app.preview_batch_template(template);
+        open_templates(&mut app);
+        let _ = app.update(Message::Menu(
+            app.menu.generation,
+            context_menu::Event::Menu(dropdown_menu::Event::Activate(MenuItem::Template(template))),
+        ));
         let preview = app.batch_preview().unwrap();
+        assert_eq!(preview.kind, multi_select::BatchKind::Template(template));
+        assert_eq!(preview.windows.len(), 2);
         for (planned, win) in preview.windows.iter().zip(&app.windows) {
             assert_eq!(planned.screen, win.screen);
             let area = crate::templates::work_area(&app.screens[win.screen]);

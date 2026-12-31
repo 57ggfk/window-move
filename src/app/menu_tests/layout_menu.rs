@@ -256,6 +256,147 @@ fn layout_scroll_invalidates_queued_menu_action_before_reopen() {
 }
 
 #[test]
+fn layout_template_pointer_opens_and_chooses_the_batch_submenu() {
+    use crate::templates::LayoutTemplate;
+    let mut app = layout();
+    app.select_window(11, false);
+    app.select_window(22, true);
+    let mut cache = Cache::default();
+    let point = pointer(&app, 0, 8., 8.);
+    send(&mut app, &mut cache, point, &[press(Button::Right)]);
+    let parent = Point::new(point.x + 40., point.y + 60.);
+    let hover = iced::Event::Mouse(mouse::Event::CursorMoved { position: parent });
+    send(&mut app, &mut cache, parent, &[hover]);
+    assert_eq!(
+        app.menu.state.menu().highlighted(),
+        Some(MenuItem::Templates)
+    );
+    let first = Point::new(parent.x + 240., parent.y);
+    let messages = send_messages(
+        &mut app,
+        &mut cache,
+        first,
+        &[
+            iced::Event::Mouse(mouse::Event::CursorMoved { position: first }),
+            press(Button::Left),
+            iced::Event::Mouse(mouse::Event::ButtonReleased(Button::Left)),
+        ],
+    );
+    assert!(!app.menu.state.is_open(), "{messages:?}");
+    assert_eq!(
+        app.batch_preview().unwrap().kind,
+        multi_select::BatchKind::Template(LayoutTemplate::LeftHalf)
+    );
+    assert_eq!(app.selected_handles(), [11, 22]);
+    assert!(app.drag.is_none());
+}
+
+#[test]
+fn layout_template_keyboard_keeps_the_group_and_replaces_an_arrangement() {
+    use crate::templates::LayoutTemplate;
+    use iced::keyboard::key::Named;
+
+    let mut app = layout();
+    app.select_window(11, false);
+    app.select_window(22, true);
+    let _ = app.update(Message::ArrangeSelectedPreview(LayoutTemplate::Stack));
+    assert!(app.arrange_preview.is_some());
+    let before = app.windows.clone();
+    let mut cache = Cache::default();
+    let point = pointer(&app, 0, 8., 8.);
+    send(&mut app, &mut cache, point, &[press(Button::Right)]);
+    assert!(app.menu.state.is_open_on(&app.windows[0].target()));
+    assert_eq!(app.selected_handles(), [11, 22]);
+    assert_eq!(app.selected, Some(22));
+    for key in [Named::End, Named::ArrowUp, Named::ArrowUp, Named::ArrowUp] {
+        send(&mut app, &mut cache, point, &[key_event(key)]);
+    }
+    let menu = app.menu.state.menu();
+    assert_eq!(
+        menu.item(menu.highlighted().unwrap()).unwrap().label,
+        app.tr("layout_templates")
+    );
+    for key in [Named::ArrowRight, Named::Home, Named::Enter] {
+        send(&mut app, &mut cache, point, &[key_event(key)]);
+    }
+    assert!(!app.menu.state.is_open());
+    assert!(app.arrange_preview.is_none());
+    let preview = app.batch_preview().unwrap();
+    assert!(matches!(
+        preview.kind,
+        multi_select::BatchKind::Template(LayoutTemplate::LeftHalf)
+    ));
+    assert_eq!(preview.windows.len(), 2);
+    assert_eq!(app.windows, before);
+    assert!(app.last_move.is_none());
+}
+
+#[test]
+fn layout_template_retargeting_a_group_rejects_both_old_commands() {
+    use crate::templates::LayoutTemplate;
+    let mut app = layout();
+    app.windows.push(WindowInfo {
+        hwnd: 33,
+        ..app.windows[1].clone()
+    });
+    app.z_order.push(app.windows[2].target());
+    app.select_window(22, false);
+    app.select_window(33, true);
+    let mut cache = Cache::default();
+    let inside = pointer(&app, 1, 8., 8.);
+    send(&mut app, &mut cache, inside, &[press(Button::Right)]);
+    assert!(app.menu.state.is_open_on(&app.windows[1].target()));
+    assert_eq!(app.selected_handles(), [22, 33]);
+    let generation = app.menu.generation;
+    let outside = pointer(&app, 0, 8., 8.);
+    send(&mut app, &mut cache, outside, &[press(Button::Right)]);
+    assert_eq!(app.selected_handles(), [11]);
+    assert_eq!(
+        app.menu
+            .state
+            .menu()
+            .item(MenuItem::ArrangeMenu)
+            .unwrap()
+            .label,
+        app.tr("arrange_current_screen")
+    );
+    for old in [
+        MenuItem::Template(LayoutTemplate::Center),
+        MenuItem::Arrange(LayoutTemplate::Stack),
+    ] {
+        let _ = app.update(Message::Menu(
+            generation,
+            context_menu::Event::Menu(dropdown_menu::Event::Activate(old)),
+        ));
+        assert!(app.menu.state.is_open_on(&app.windows[0].target()));
+        assert!(app.arrange_preview.is_none() && app.batch_preview().is_none());
+        assert!(app.status.is_empty());
+    }
+}
+
+#[test]
+fn layout_template_rejects_a_recycled_peer_even_when_the_hit_still_matches() {
+    use crate::templates::LayoutTemplate;
+    for choice in [
+        MenuItem::Template(LayoutTemplate::RightHalf),
+        MenuItem::Arrange(LayoutTemplate::Cascade),
+    ] {
+        let mut app = layout();
+        app.select_window(11, false);
+        app.select_window(22, true);
+        open_templates(&mut app);
+        app.windows[0].pid += 1;
+        let _ = app.update(Message::Menu(
+            app.menu.generation,
+            context_menu::Event::Menu(dropdown_menu::Event::Activate(choice)),
+        ));
+        assert!(!app.menu.state.is_open());
+        assert!(app.arrange_preview.is_none() && app.batch_preview().is_none());
+        assert_eq!(app.status, app.tr("target_stale"));
+    }
+}
+
+#[test]
 fn arrange_layout_context_menu_previews_the_clicked_screen() {
     use crate::templates::LayoutTemplate;
     let mut app = layout();

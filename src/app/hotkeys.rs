@@ -175,7 +175,6 @@ impl App {
 
     pub(super) fn show_manager(&mut self, toggle: bool) -> Task<Message> {
         self.menu.cancel();
-        self.template_menu.cancel();
         if self.manager_hwnd == 0 {
             return Task::none();
         }

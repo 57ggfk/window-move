@@ -164,7 +164,7 @@ impl IRawElementProviderSimple_Impl for ProviderNode_Impl {
             .into();
             return simple.cast::<ISelectionItemProvider>().map(Into::into);
         }
-        if patternid == UIA_ExpandCollapsePatternId && node.role == A11yRole::Menu {
+        if patternid == UIA_ExpandCollapsePatternId && node.expanded.is_some() {
             let simple: IRawElementProviderSimple = ProviderNode {
                 state: self.state.clone(),
                 node: self.node,
@@ -205,7 +205,7 @@ impl IRawElementProviderSimple_Impl for ProviderNode_Impl {
             UIA_IsSelectionItemPatternAvailablePropertyId => {
                 matches!(node.role, A11yRole::ListItem | A11yRole::RadioButton).into()
             }
-            UIA_IsExpandCollapsePatternAvailablePropertyId => (node.role == A11yRole::Menu).into(),
+            UIA_IsExpandCollapsePatternAvailablePropertyId => node.expanded.is_some().into(),
             _ => VARIANT::default(),
         })
     }

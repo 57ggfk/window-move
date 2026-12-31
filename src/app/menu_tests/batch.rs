@@ -19,7 +19,7 @@ pub(super) fn press(key: Key, modifiers: Modifiers, text: Option<&str>) -> Event
     })
 }
 
-fn named(key: Named) -> Event {
+pub(super) fn named(key: Named) -> Event {
     press(Key::Named(key), Modifiers::empty(), None)
 }
 
@@ -254,11 +254,12 @@ fn shortcut_template_escape_does_not_clear_the_query() {
     let mut app = sample();
     app.query = "Fixture".into();
     app.select_window(11, false);
-    let _ = app.update(Message::TemplateMenuToggle);
-    assert!(app.template_menu.state.is_open());
+    open_templates(&mut app);
     let mut view = View::default();
     view.send(&mut app, &[named(Named::Escape)]);
-    assert!(!app.template_menu.state.is_open());
+    assert_eq!(app.menu.state.menu().depth(), 1);
+    view.send(&mut app, &[named(Named::Escape)]);
+    assert!(!app.menu.state.is_open());
     assert_eq!(app.query, "Fixture");
 }
 
@@ -271,14 +272,18 @@ fn shortcut_template_scroll_and_blur_retire_the_highlight() {
     ] {
         let mut app = long_list();
         app.select_window(11, false);
-        let _ = app.update(Message::TemplateMenuToggle);
+        open_templates(&mut app);
+        let generation = app.menu.generation;
         let mut view = View::default();
-        view.send(&mut app, &[named(Named::ArrowDown)]);
-        assert!(app.template_menu.state.highlighted().is_some());
+        view.send(&mut app, &[named(Named::ArrowRight)]);
+        assert!(matches!(
+            app.menu.state.menu().highlighted(),
+            Some(MenuItem::Template(_))
+        ));
         let messages = view.send(&mut app, &[event, named(Named::Enter)]);
         assert!(app.status.is_empty(), "{messages:?}");
         assert_eq!(app.selected, Some(11));
-        assert!(!app.template_menu.state.is_open());
+        assert_ne!(app.menu.generation, generation, "{messages:?}");
     }
 }
 
@@ -377,15 +382,21 @@ fn shortcut_find_accepts_the_first_character_in_the_same_batch_in_both_views() {
 }
 
 #[test]
-fn arrange_toolbar_keyboard_selects_each_direction_and_opens_preview_only() {
+fn arrange_context_keyboard_selects_each_direction_and_opens_preview_only() {
     use crate::templates::LayoutTemplate;
     let mut app = sample();
     app.select_window(11, false);
     let mut view = View::default();
     let before = app.windows.clone();
     for template in [LayoutTemplate::TileHorizontal, LayoutTemplate::TileVertical] {
-        let _ = app.update(Message::TemplateMenuToggle);
-        for key in [Named::End, Named::ArrowRight, Named::End] {
+        press_row(&mut app, 0, Button::Right);
+        for key in [
+            Named::End,
+            Named::ArrowUp,
+            Named::ArrowUp,
+            Named::ArrowRight,
+            Named::End,
+        ] {
             view.send(&mut app, &[named(key)]);
         }
         if template == LayoutTemplate::TileHorizontal {

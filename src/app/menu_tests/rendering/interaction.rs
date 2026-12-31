@@ -134,11 +134,30 @@ fn desktop_find_select_move_template_undo_and_pin() {
     draw(&app, size, 1., "moved");
     let undone = click(&mut app, &mut cache, 1000., 736.);
     assert_eq!(win32::window_placement(hwnd), Some(before), "{undone:?}");
-    let templates = toolbar_point(&app, 4, 0.5);
-    let open = click(&mut app, &mut cache, templates.x, templates.y);
-    assert!(app.template_menu.state.is_open(), "{open:?}");
+    let menu_point = Point::new(100., 115.);
+    send(
+        &mut app,
+        &mut cache,
+        menu_point,
+        &[iced::Event::Mouse(ButtonPressed(Button::Right))],
+    );
+    assert!(app
+        .menu
+        .state
+        .is_open_on(&app.selected_window().unwrap().target()));
+    use super::super::batch::named;
+    use iced::keyboard::key::Named;
+    for key in [
+        Named::End,
+        Named::ArrowUp,
+        Named::ArrowUp,
+        Named::ArrowUp,
+        Named::ArrowRight,
+    ] {
+        send(&mut app, &mut cache, menu_point, &[named(key)]);
+    }
     draw(&app, size, 1., "choose");
-    let applied = click(&mut app, &mut cache, templates.x, 97.);
+    let applied = send(&mut app, &mut cache, menu_point, &[named(Named::Enter)]);
     let placed = win32::window_placement(hwnd).unwrap();
     let screen = app
         .screens
@@ -521,7 +540,7 @@ fn hidden_panel_selection_and_focus_end_on_sidebar_switch_but_undo_survives() {
         click(&mut app, &mut cache, x, row.center_y());
     }
     assert_eq!(app.hidden_selected_targets(), [1, 2]);
-    let settings = toolbar_point(&app, 6, 0.35);
+    let settings = toolbar_point(&app, 5, 0.35);
     click(&mut app, &mut cache, settings.x, settings.y);
     assert!(app.settings.is_some() && !app.hidden_panel);
     assert!(app.hidden_selected.is_empty());
@@ -534,8 +553,8 @@ fn hidden_panel_selection_and_focus_end_on_sidebar_switch_but_undo_survives() {
 fn hidden_trigger_has_transparent_rest_hover_feedback_and_a_tooltip() {
     let app = scenario();
     let size = Size::new(1080., 760.);
-    let point = toolbar_point(&app, 5, 0.5);
-    let inset = toolbar_point(&app, 5, 0.1);
+    let point = toolbar_point(&app, 4, 0.5);
+    let inset = toolbar_point(&app, 4, 0.1);
     let rest = draw(&app, size, 1., "hidden-rest");
     let hovered = draw_at(
         &app,
@@ -774,7 +793,7 @@ fn hidden_panel_leaves_main_list_search_and_menu_interactive() {
     use iced::keyboard::{key::Named, Key, Modifiers};
     let mut app = scenario();
     let mut cache = Cache::default();
-    let trigger = toolbar_point(&app, 5, 0.5);
+    let trigger = toolbar_point(&app, 4, 0.5);
     click(&mut app, &mut cache, trigger.x, trigger.y);
     assert!(app.hidden_panel);
     let point = Point::new(130., 120.);
@@ -834,7 +853,7 @@ fn hidden_panel_trigger_and_sidebar_are_exposed_together_in_all_languages() {
         let mut app = scenario();
         app.language = language;
         app.view.tools = view::tools(language);
-        let trigger = toolbar_point(&app, 5, 0.5);
+        let trigger = toolbar_point(&app, 4, 0.5);
         let mut cache = Cache::default();
         for (expanded, label) in [(false, open), (true, close)] {
             let tree = app.accessibility_tree();
@@ -862,15 +881,15 @@ fn hidden_panel_trigger_and_sidebar_are_exposed_together_in_all_languages() {
 fn toolbar_actions_do_not_jump_when_switching_panels() {
     let mut app = scenario();
     let mut cache = Cache::default();
-    let settings = toolbar_point(&app, 6, 0.35);
-    let offscreen = toolbar_point(&app, 6, 0.16);
+    let settings = toolbar_point(&app, 5, 0.35);
+    let offscreen = toolbar_point(&app, 5, 0.16);
     let opened = click(&mut app, &mut cache, settings.x, settings.y);
     assert!(app.settings.is_some(), "{opened:?}");
     click(&mut app, &mut cache, settings.x, settings.y);
     assert!(app.settings.is_none());
     click(&mut app, &mut cache, offscreen.x, offscreen.y);
     assert!(app.offscreen_panel);
-    let hidden = toolbar_point(&app, 5, 0.5);
+    let hidden = toolbar_point(&app, 4, 0.5);
     click(&mut app, &mut cache, hidden.x, hidden.y);
     assert!(app.hidden_panel && !app.offscreen_panel && app.settings.is_none());
     click(&mut app, &mut cache, offscreen.x, offscreen.y);
@@ -1041,11 +1060,13 @@ fn desktop_double_click_restores_activates_and_refreshes_stale_targets() {
 #[test]
 fn template_menu_does_not_follow_a_recycled_window_handle() {
     let mut app = scenario();
-    let _ = app.update(Message::TemplateMenuToggle);
+    open_templates(&mut app);
     app.windows[0].pid += 1;
-    let _ = app.update(Message::TemplateMenu(
-        app.template_menu.generation,
-        dropdown_menu::Event::Activate(menu::TemplateMenuItem::Single(0)),
+    let _ = app.update(Message::Menu(
+        app.menu.generation,
+        context_menu::Event::Menu(dropdown_menu::Event::Activate(MenuItem::Template(
+            LayoutTemplate::LeftHalf,
+        ))),
     ));
     assert_eq!(app.status, app.tr("target_stale"));
     assert!(app.last_move.is_none());
@@ -1264,7 +1285,7 @@ fn opening_settings_starts_at_the_top_after_scrolling_actions() {
         Point::new(922., 310.),
         &[wheel(-2500.)],
     );
-    let settings = toolbar_point(&app, 6, 0.35);
+    let settings = toolbar_point(&app, 5, 0.35);
     click(&mut app, &mut cache, settings.x, settings.y);
     assert!(app.settings.is_some());
     let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.));

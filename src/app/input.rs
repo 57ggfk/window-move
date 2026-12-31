@@ -16,7 +16,7 @@ use iced::advanced::{
 };
 use iced::{keyboard, Event, Point, Renderer, Theme, Vector};
 use iced::{Element, Length, Rectangle, Size};
-use iced_cube::{context_menu, dropdown_menu};
+use iced_cube::context_menu;
 use std::{borrow::Cow, collections::BTreeSet};
 
 impl App {
@@ -314,7 +314,7 @@ impl InputLayer<'_> {
     }
 
     fn menu_open(&self) -> bool {
-        self.app.menu.state.is_open() || self.app.template_menu.state.is_open()
+        self.app.menu.state.is_open()
     }
 
     fn can_focus_search(&self) -> bool {
@@ -335,17 +335,10 @@ impl InputLayer<'_> {
 
     fn menu_key(&self, press: &iced_cube::keys::Event) -> Option<Message> {
         let menu = &self.app.menu;
-        if let Some(&target) = menu.state.target() {
-            return menu
-                .state
-                .key_event(&context_menu::default_keymap(), press, target)
-                .map(|event| Message::Menu(menu.generation, event));
-        }
-        let templates = &self.app.template_menu;
-        templates
-            .state
-            .key_event(&dropdown_menu::default_keymap(), press)
-            .map(|event| Message::TemplateMenu(templates.generation, event))
+        let target = *menu.state.target()?;
+        menu.state
+            .key_event(&context_menu::default_keymap(), press, target)
+            .map(|event| Message::Menu(menu.generation, event))
     }
 }
 
@@ -847,12 +840,6 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
             Some(overlay::Element::new(Box::new(MenuPanel {
                 panel,
                 layout: self.app.view.mode() == ViewMode::Layout,
-                template_generation: self
-                    .app
-                    .template_menu
-                    .state
-                    .is_open()
-                    .then_some(self.app.template_menu.generation),
                 invalidated: self.composing || self.menu_invalidated,
             })))
         } else {
@@ -865,7 +852,6 @@ struct MenuPanel<'a> {
     panel: overlay::Element<'a, Message, Theme, Renderer>,
     layout: bool,
     invalidated: bool,
-    template_generation: Option<u64>,
 }
 
 impl Overlay<Message, Theme, Renderer> for MenuPanel<'_> {
@@ -907,15 +893,6 @@ impl Overlay<Message, Theme, Renderer> for MenuPanel<'_> {
         shell: &mut Shell<'_, Message>,
     ) {
         if matches!(event, Event::Keyboard(keyboard::Event::KeyPressed { .. })) {
-            return;
-        }
-        if let (Some(generation), Event::Mouse(mouse::Event::WheelScrolled { .. })) =
-            (self.template_generation, event)
-        {
-            shell.publish(Message::TemplateMenu(
-                generation,
-                dropdown_menu::Event::Close,
-            ));
             return;
         }
         if self.layout {

@@ -209,7 +209,6 @@ impl App {
             return;
         }
         if self.is_batch_selection() && self.multi_select.selected.is_selected(hwnd) {
-            self.template_menu.cancel();
             self.arrange_preview = None;
             self.multi_select.preview = None;
             self.selected = Some(hwnd);

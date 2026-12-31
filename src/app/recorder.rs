@@ -120,7 +120,6 @@ impl App {
             }
             Event::Activate(control) if !self.composing => {
                 self.menu.cancel();
-                self.template_menu.cancel();
                 self.cancel_recording();
                 self.hotkey_focus = Some(control);
                 match control {

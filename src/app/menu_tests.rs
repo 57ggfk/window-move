@@ -308,29 +308,82 @@ fn right_click_retargets_the_open_list_menu_and_outside_click_dismisses_it() {
 }
 
 #[test]
-fn template_menu_exposes_single_templates_and_quick_arrange() {
-    let mut app = sample();
-    app.selected = Some(11);
-    let entries = menu::TemplateMenu::entries(&app);
-    assert_eq!(entries.len(), 10);
-    let mut menu_state = menu::TemplateMenu::default();
-    menu_state.open(
-        app.template_target().unwrap(),
-        menu::TemplateMenu::entries(&app),
-    );
-    let template = menu_state.on_event(iced_cube::dropdown_menu::Event::Activate(
-        menu::TemplateMenuItem::Single(0),
+fn template_menu_and_sidebar_share_all_localized_actions_in_both_scopes() {
+    use crate::i18n::Language;
+    use crate::templates::LayoutTemplate;
+    use iced::keyboard::key::Named;
+
+    for language in [Language::ZhCn, Language::ZhTw, Language::En] {
+        for batch in [false, true] {
+            let mut app = sample();
+            app.language = language;
+            if batch {
+                app.select_window(11, false);
+                app.select_window(22, true);
+            }
+            press_row(&mut app, 0, Button::Right);
+            let arrange = if batch {
+                "arrange_selected_windows"
+            } else {
+                "arrange_current_screen"
+            };
+            let tree = app.accessibility_tree();
+            assert!(tree.find("window-move:toolbar:layout-templates").is_none());
+            for (id, label) in [
+                ("layout-templates", "layout_templates"),
+                ("arrange", arrange),
+            ] {
+                let group = &tree.nodes[tree.find(&format!("window-move:menu:{id}")).unwrap()];
+                assert_eq!(group.name, app.tr(label));
+                assert_eq!(group.expanded, Some(false));
+                assert!(group.children.is_empty());
+            }
+            key(&mut app, Named::End);
+            key(&mut app, Named::ArrowUp);
+            key(&mut app, Named::ArrowUp);
+            key(&mut app, Named::ArrowUp);
+            for (id, arrangement) in [("layout-templates", false), ("arrange", true)] {
+                let parent = format!("window-move:menu:{id}");
+                let tree = app.accessibility_tree();
+                assert!(tree.nodes[tree.find(&parent).unwrap()].focused);
+                key(&mut app, Named::ArrowRight);
+                let tree = app.accessibility_tree();
+                let group = &tree.nodes[tree.find(&parent).unwrap()];
+                assert_eq!(group.expanded, Some(true));
+                let templates: Vec<_> = LayoutTemplate::ALL
+                    .into_iter()
+                    .filter(|template| template.is_arrangement() == arrangement)
+                    .collect();
+                assert_eq!(group.children.len(), templates.len());
+                for (&index, template) in group.children.iter().zip(templates) {
+                    let node = &tree.nodes[index];
+                    let label = template.label_key();
+                    let action = tree
+                        .find(&format!("window-move:action:template:{label}"))
+                        .unwrap();
+                    assert_eq!(node.name, app.tr(label));
+                    assert_eq!(node.name, tree.nodes[action].name);
+                    assert_eq!(node.automation_id, format!("window-move:menu:{label}"));
+                }
+                assert!(tree.nodes[group.children[0]].focused);
+                key(&mut app, Named::Escape);
+                key(&mut app, Named::ArrowDown);
+            }
+        }
+    }
+}
+
+fn open_templates(app: &mut App) {
+    let target = app.selected_window().unwrap().target();
+    let _ = app.update(Message::Menu(
+        app.menu.generation,
+        context_menu::Event::Open(target, Point::new(90., 50.)),
     ));
-    assert_eq!(template, Some(crate::templates::LayoutTemplate::LeftHalf));
-    let mut menu_state = menu::TemplateMenu::default();
-    menu_state.open(
-        app.template_target().unwrap(),
-        menu::TemplateMenu::entries(&app),
-    );
-    let template = menu_state.on_event(iced_cube::dropdown_menu::Event::Activate(
-        menu::TemplateMenuItem::Arrange(0),
+    let _ = app.update(Message::Menu(
+        app.menu.generation,
+        context_menu::Event::Menu(dropdown_menu::Event::Activate(MenuItem::Templates)),
     ));
-    assert_eq!(template, Some(crate::templates::LayoutTemplate::Cascade));
+    assert_eq!(app.menu.state.menu().depth(), 2);
 }
 
 fn activate(app: &App, command: Command) -> Message {

@@ -171,8 +171,6 @@ enum Message {
     DragEnd,
     CardReleased(iced::Point),
     Menu(u64, context_menu::Event<MenuItem, WindowTarget>),
-    TemplateMenu(u64, iced_cube::dropdown_menu::Event<menu::TemplateMenuItem>),
-    TemplateMenuToggle,
     Run(WindowTarget, Command),
     UndoMove,
     SaveLayoutPreview,
@@ -213,7 +211,6 @@ struct App {
     recheck_order: std::sync::Arc<std::sync::atomic::AtomicBool>,
     view: ViewSelector,
     menu: WindowMenu,
-    template_menu: menu::TemplateMenu,
     selected: Option<usize>,
     multi_select: multi_select::BatchState,
     arrange_preview: Option<crate::templates::ArrangePlan>,
@@ -334,17 +331,11 @@ impl App {
             .and_then(|sel| self.windows.iter().find(|w| w.hwnd == sel))
     }
 
-    fn template_target(&self) -> Option<WindowTarget> {
-        if self.is_batch_selection()
-            || self.batch_preview().is_some()
-            || self.arrange_preview.is_some()
-        {
-            return None;
-        }
-        match self.view.mode() {
-            ViewMode::List => self.visible_target(),
-            ViewMode::Layout => self.selected_window().map(WindowInfo::target),
-        }
+    fn action_window(&self) -> Option<&WindowInfo> {
+        self.selected_window().filter(|win| {
+            self.view.mode() == ViewMode::Layout
+                || crate::search::window_matches_query(win, &self.query)
+        })
     }
 
     fn apply_choices(&mut self, mode: LanguageMode, theme: ThemeMode) {

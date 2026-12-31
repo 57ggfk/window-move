@@ -1,9 +1,10 @@
 use super::commands::{Command, ACTIONS};
 use super::hidden::Focus;
+use super::menu::LayoutScope;
 use super::{shortcuts, App, Message, ThumbnailMode, ViewMode};
 use crate::layout::LayoutDirection;
 use crate::settings::{LanguageMode, PrivacyMode};
-use crate::templates::{ArrangeMode, ArrangeSkipReason, LayoutTemplate};
+use crate::templates::{ArrangeMode, ArrangeSkipReason};
 use iced::widget::{column, container, row, scrollable, text, Column};
 use iced::{Alignment, Element, Length};
 use iced_cube::primitives::{
@@ -187,10 +188,7 @@ impl App {
         if self.is_batch_selection() {
             return self.batch_panel();
         }
-        let Some(win) = self.selected_window().filter(|win| {
-            self.view.mode() == ViewMode::Layout
-                || crate::search::window_matches_query(win, &self.query)
-        }) else {
+        let Some(win) = self.action_window() else {
             return container(
                 column![
                     text(self.tr("window_actions")).size(16),
@@ -232,28 +230,7 @@ impl App {
                     .width(Length::Fill),
             );
         }
-        menu = menu.push(text(self.tr("layout_templates")).size(12));
-        for template in LayoutTemplate::ALL
-            .iter()
-            .filter(|template| !template.is_arrangement())
-        {
-            menu = menu.push(
-                action(self.tr(template.label_key()))
-                    .on_press(Message::Run(target, Command::Template(*template)))
-                    .width(Length::Fill),
-            );
-        }
-        menu = menu.push(text(self.tr("arrange_current_screen")).size(12));
-        for template in LayoutTemplate::ALL
-            .iter()
-            .filter(|template| template.is_arrangement())
-        {
-            menu = menu.push(
-                action(self.tr(template.label_key()))
-                    .on_press(Message::ArrangeCurrentPreview(*template))
-                    .width(Length::Fill),
-            );
-        }
+        menu = self.layout_actions(menu, LayoutScope::Window(target));
         menu = menu.push(iced_cube::separator());
         menu = menu.push(
             iced::widget::button(text(self.tr("move_to_cursor")).size(13))
@@ -274,6 +251,21 @@ impl App {
             );
         }
         side_scroll(menu)
+    }
+
+    fn layout_actions<'a>(
+        &self,
+        mut panel: Column<'a, Message>,
+        scope: LayoutScope,
+    ) -> Column<'a, Message> {
+        for (_, label, templates) in scope.groups() {
+            panel = panel.push(text(self.tr(label)).size(12));
+            for &template in templates {
+                panel = panel
+                    .push(action(self.tr(template.label_key())).on_press(scope.message(template)));
+            }
+        }
+        panel
     }
 
     /// Sidebar for two or more selected windows. Every action shows a preview
@@ -307,28 +299,7 @@ impl App {
                     .width(Length::Fill),
             );
         }
-        panel = panel.push(text(self.tr("layout_templates")).size(12));
-        for template in LayoutTemplate::ALL
-            .iter()
-            .filter(|template| !template.is_arrangement())
-        {
-            panel = panel.push(
-                action(self.tr(template.label_key()))
-                    .on_press(Message::BatchTemplatePreview(*template))
-                    .width(Length::Fill),
-            );
-        }
-        panel = panel.push(text(self.tr("arrange_selected_windows")).size(12));
-        for template in LayoutTemplate::ALL
-            .iter()
-            .filter(|template| template.is_arrangement())
-        {
-            panel = panel.push(
-                action(self.tr(template.label_key()))
-                    .on_press(Message::ArrangeSelectedPreview(*template))
-                    .width(Length::Fill),
-            );
-        }
+        panel = self.layout_actions(panel, LayoutScope::Selected);
         panel =
             panel.push(action(self.tr("batch_save_layout")).on_press(Message::SaveLayoutPreview));
         panel = panel
@@ -701,10 +672,6 @@ impl App {
         let topmost = switch(self.manager_topmost)
             .label(self.tr("always_on_top"))
             .on_toggle(|_| Message::ToggleManagerTopmost);
-        let trigger = button(self.tr("layout_templates_short"))
-            .size(Size::Sm)
-            .variant(Variant::Outline)
-            .on_press_maybe(self.template_target().map(|_| Message::TemplateMenuToggle));
         let hidden = tooltip::tooltip(
             button(self.hidden.active_count().to_string())
                 .icon(lucide!(EyeOff))
@@ -729,7 +696,6 @@ impl App {
                 .padding(iced::Padding::ZERO.right(4)),
             search,
             topmost,
-            self.template_menu.view(trigger),
             hidden,
             tools
         ]

@@ -74,7 +74,6 @@ impl App {
         control: bool,
     ) -> iced::Task<Message> {
         self.menu.cancel();
-        self.template_menu.cancel();
         self.multi_select.preview = None;
         self.arrange_preview = None;
         let rows = self.visible_rows();
@@ -117,7 +116,6 @@ impl App {
             return iced::Task::none();
         }
         self.menu.cancel();
-        self.template_menu.cancel();
         self.multi_select.preview = None;
         self.arrange_preview = None;
         self.sync_range_from_selection();
@@ -163,7 +161,7 @@ impl App {
     /// A plain click selects one window; Ctrl+click toggles one window.
     /// A pending preview is cancelled by either kind of click.
     pub(super) fn select_window(&mut self, hwnd: usize, extended: bool) {
-        self.template_menu.cancel();
+        self.menu.cancel();
         self.multi_select.preview = None;
         self.arrange_preview = None;
         self.sync_range_from_selection();
@@ -205,6 +203,7 @@ impl App {
 
     pub(super) fn preview_batch_template(&mut self, template: LayoutTemplate) {
         self.menu.cancel();
+        self.cancel_arrange();
         let result = plan_batch_templates(
             &self.windows,
             &self.selected_handles(),
