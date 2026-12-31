@@ -7,8 +7,10 @@ use crate::win32;
 use iced::widget::image;
 use iced::Task;
 pub(super) use placeholder::pushpin;
+#[cfg(test)]
+pub(super) use placeholder::titlebar_height;
 pub(super) use placeholder::{
-    draw_hidden_placeholder, draw_window_placeholder, fallback_icon, over, placeholder_colors,
+    draw_hidden_card_placeholder, draw_window_placeholder, fallback_icon, over, placeholder_colors,
     IconCanvas, IconPlacement, PlaceholderCanvas,
 };
 use std::collections::HashMap;

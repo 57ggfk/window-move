@@ -753,6 +753,113 @@ fn hidden_previews_render_title_while_failures_keep_status_in_both_views() {
 }
 
 #[test]
+fn hidden_layout_cards_place_icon_and_title_centered_inside_the_titlebar() {
+    let icon = transparent_icon(32, 2, MAGENTA);
+    let size = Size::new(1040., 640.);
+    for (dark, scale) in [(false, 1.0), (true, 1.5)] {
+        let mut app = layout_placeholder_app(dark);
+        app.privacy_mode = PrivacyMode::Hidden;
+        app.display_scale = scale;
+        app.windows[0].title = "REPORT WINDOW".into();
+        app.windows[1].title = "DESIGN REVIEW DOCUMENT WITH A LONG SUFFIX".into();
+        app.windows[2].title = "FIXTURE EDITOR".into();
+        app.windows[1].topmost = true;
+        for win in &app.windows {
+            app.previews
+                .frames
+                .insert(win.hwnd, icon_preview(Some(icon.clone())));
+        }
+        let rgba = render_layout_canvas(
+            &app,
+            size,
+            scale,
+            &format!("hidden-titlebar-{dark}-{scale}"),
+        );
+        let titles: Vec<String> = app.windows.iter().map(|win| win.title.clone()).collect();
+        for win in &mut app.windows {
+            win.title = "M".into();
+        }
+        let short = render_layout_canvas(
+            &app,
+            size,
+            scale,
+            &format!("hidden-titlebar-short-{dark}-{scale}"),
+        );
+        let pixels = Size::new(
+            (size.width * scale).round() as u32,
+            (size.height * scale).round() as u32,
+        );
+        let geo = app.layout_geo().0;
+        for (index, win) in app.windows.iter().enumerate() {
+            let card = crate::layout::layout_card_rect(win, &geo);
+            let card_size = Size::new(card.width() as f32, card.height() as f32);
+            let placement = preview::layout_icon_placement(card_size);
+            let bar_height =
+                preview::titlebar_height((card.height() as f32 - 4.0).max(0.0), placement);
+            let bar_top = (card.top as f32 + 2.0) * scale;
+            let bar_bottom = bar_top + bar_height * scale;
+            let bar_center = (bar_top + bar_bottom) / 2.0;
+            let region = (
+                (card.left as f32 * scale).round().max(0.0) as u32,
+                (card.top as f32 * scale).round().max(0.0) as u32,
+                (card.right as f32 * scale).round().min(pixels.width as f32) as u32,
+                (card.bottom as f32 * scale)
+                    .round()
+                    .min(pixels.height as f32) as u32,
+            );
+            let icon = magenta_bounds(&rgba, pixels, region)
+                .unwrap_or_else(|| panic!("dark={dark} scale={scale} card {index}: missing icon"));
+            let (_, icon_center_y) = bounds_center(icon);
+            assert!(
+                icon.1 as f32 >= bar_top - 2.0 * scale
+                    && icon.3 as f32 <= bar_bottom + 2.0 * scale,
+                "dark={dark} scale={scale} card {index} ({}): icon {icon:?} left titlebar {bar_top}..{bar_bottom}",
+                titles[index]
+            );
+            assert!(
+                (icon_center_y - bar_center).abs() <= 2.5 * scale,
+                "dark={dark} scale={scale} card {index}: icon center y {icon_center_y} vs titlebar center {bar_center}"
+            );
+            let title = changed_bounds(&rgba, &short, pixels, region)
+                .unwrap_or_else(|| panic!("dark={dark} scale={scale} card {index}: missing title"));
+            let (_, title_center_y) = bounds_center(title);
+            assert!(
+                title.1 as f32 >= bar_top - 2.0 * scale
+                    && title.3 as f32 <= bar_bottom + 2.0 * scale,
+                "dark={dark} scale={scale} card {index} ({}): title {title:?} left titlebar {bar_top}..{bar_bottom}",
+                titles[index]
+            );
+            assert!(
+                (title_center_y - bar_center).abs() <= 3.5 * scale,
+                "dark={dark} scale={scale} card {index}: title center y {title_center_y} vs titlebar center {bar_center}"
+            );
+            assert!(
+                title.0 > icon.2,
+                "dark={dark} scale={scale} card {index}: title {title:?} overlaps icon {icon:?}"
+            );
+            assert!(
+                title.2 < region.2 && title.3 < region.3,
+                "dark={dark} scale={scale} card {index}: title {title:?} escaped {region:?}"
+            );
+        }
+        let card = crate::layout::layout_card_rect(&app.windows[1], &geo);
+        let region = (
+            (card.left as f32 * scale).round() as u32,
+            (card.top as f32 * scale).round() as u32,
+            (card.right as f32 * scale).round() as u32,
+            (card.bottom as f32 * scale).round() as u32,
+        );
+        let pin = red_bounds(&rgba, pixels, region).expect("missing hidden topmost pin");
+        let title =
+            changed_bounds(&rgba, &short, pixels, region).expect("missing topmost hidden title");
+        assert!(
+            title.2 < pin.0 || title.0 > pin.2 || title.3 < pin.1 || title.1 > pin.3,
+            "dark={dark} scale={scale}: topmost title {title:?} overlaps pin {pin:?}"
+        );
+    }
+}
+
+#[test]
 #[ignore = "requires a private Windows desktop with disposable fixtures"]
 fn desktop_glass_keeps_compatible_frames_during_drag_and_refresh() {
     use windows::Win32::UI::WindowsAndMessaging::{

@@ -1,5 +1,5 @@
 use super::preview::{
-    draw_hidden_placeholder, draw_window_placeholder, fitted_size, hidden_preview_title,
+    draw_hidden_card_placeholder, draw_window_placeholder, fitted_size, hidden_preview_title,
     layout_icon_placement, layout_pin_edge, pushpin, Picture, Preview, Source,
 };
 use super::{App, Drag, Message};
@@ -674,15 +674,21 @@ impl LayoutCanvas {
                     let placeholder =
                         Rectangle::new(Point::new(top_left.x + 1.0, top_left.y + 1.0), available);
                     if let Some(title) = card.hidden_title.as_deref() {
-                        draw_hidden_placeholder(
+                        let reserved_right = if card.topmost {
+                            layout_pin_edge(size) + 2.0
+                        } else {
+                            0.0
+                        };
+                        draw_hidden_card_placeholder(
                             frame,
                             placeholder,
                             self.palette,
                             icon,
                             title,
-                            layout_icon_placement(size).edge(),
+                            layout_icon_placement(size),
                             self.scale,
                             alpha,
+                            reserved_right,
                         );
                     } else {
                         draw_window_placeholder(

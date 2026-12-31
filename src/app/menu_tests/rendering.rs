@@ -404,6 +404,29 @@ fn color_bounds(
     bounds
 }
 
+fn changed_bounds(
+    left: &[u8],
+    right: &[u8],
+    size: Size<u32>,
+    region: (u32, u32, u32, u32),
+) -> Option<(u32, u32, u32, u32)> {
+    let (x0, y0, x1, y1) = region;
+    let mut bounds: Option<(u32, u32, u32, u32)> = None;
+    for y in y0.min(size.height)..y1.min(size.height) {
+        for x in x0.min(size.width)..x1.min(size.width) {
+            let offset = ((y * size.width + x) * 4) as usize;
+            if left[offset..offset + 4] == right[offset..offset + 4] {
+                continue;
+            }
+            bounds = Some(match bounds {
+                Some((l, t, r, b)) => (l.min(x), t.min(y), r.max(x), b.max(y)),
+                None => (x, y, x, y),
+            });
+        }
+    }
+    bounds
+}
+
 fn bounds_size(bounds: (u32, u32, u32, u32)) -> (u32, u32) {
     (bounds.2 - bounds.0 + 1, bounds.3 - bounds.1 + 1)
 }
