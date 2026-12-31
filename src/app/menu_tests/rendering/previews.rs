@@ -389,6 +389,8 @@ fn privacy_and_icon_choices_have_three_translations() {
         "privacy_glass",
         "privacy_hidden",
         "privacy_hint",
+        "glass_blur",
+        "glass_blur_hint",
         "preview_unavailable",
         "untitled_window",
         "privacy_saved",
@@ -873,6 +875,7 @@ fn desktop_glass_uses_the_current_slider_value_when_a_capture_finishes() {
     finish(&mut app, pending);
     destroy_fixture(hwnd);
     assert_eq!(PRINTS.get(), 1);
+    assert_eq!(app.glass_blur, win32::GLASS_BLUR_MAX);
     let grid = &app.previews.grids[&hwnd];
     let (_, _, mut expected) = grid.filter(win32::GlassParams::for_blur(app.glass_blur));
     for pixel in expected.chunks_exact_mut(4) {

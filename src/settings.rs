@@ -452,21 +452,26 @@ mod tests {
     #[test]
     fn glass_blur_round_trips_clamps_and_defaults() {
         use crate::win32::{GLASS_BLUR_DEFAULT, GLASS_BLUR_MAX, GLASS_BLUR_MIN};
-        // A file written before the slider existed keeps the default.
+        assert_eq!(GLASS_BLUR_DEFAULT, 50);
         assert_eq!(Settings::parse("").glass_blur, GLASS_BLUR_DEFAULT);
         assert_eq!(Settings::default().glass_blur, GLASS_BLUR_DEFAULT);
         for (text, expected) in [
             ("glass_blur=0", GLASS_BLUR_MIN),
+            ("glass_blur=40", 40),
             ("glass_blur=100", GLASS_BLUR_MAX),
             ("glass_blur= 55 ", 55),
             ("glass_blur=250", GLASS_BLUR_MAX),
             ("glass_blur=invalid", GLASS_BLUR_DEFAULT),
+            ("glass_blur=-1", GLASS_BLUR_DEFAULT),
+            ("glass_blur=", GLASS_BLUR_DEFAULT),
         ] {
-            assert_eq!(Settings::parse(text).glass_blur, expected, "{text}");
+            let saved = Settings::parse(text);
+            assert_eq!(saved.glass_blur, expected, "{text}");
+            assert!(saved
+                .serialize()
+                .contains(&format!("glass_blur={expected}\n")));
+            assert_eq!(Settings::parse(&saved.serialize()), saved);
         }
-        let saved = Settings::parse("glass_blur=25");
-        assert!(saved.serialize().contains("glass_blur=25\n"));
-        assert_eq!(Settings::parse(&saved.serialize()), saved);
     }
 
     #[test]

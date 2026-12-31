@@ -5,10 +5,57 @@ const WIDTH: i32 = 800;
 const HEIGHT: i32 = 500;
 
 #[test]
-fn glass_keeps_neutral_ramps_ordered_on_dark_mixed_and_pale_windows() {
-    for weight in [0.0, 0.5, 1.0] {
-        for depth in [0.0, 1.0] {
-            let neutral = |level| grade(level, [0.0; 3], depth, AERO.saturation, weight);
+fn glass_slider_broadens_both_step_edges_continuously() {
+    // A unit step on each low-pass plane is the normalized profile of a
+    // neutral edge or an isoluminant color edge before grading.
+    let widths = |params: GlassParams| {
+        [params.luma_radius, params.chroma_radius].map(|radius| {
+            let mut step = [0.; 512];
+            step[256..].fill(1.);
+            box_blur(&mut step, 512, 1, radius, params.passes);
+            let crossing = |level: f32| {
+                let x = step.iter().position(|&v| v >= level).unwrap();
+                (x - 1) as f32 + (level - step[x - 1]) / (step[x] - step[x - 1])
+            };
+            crossing(0.8) - crossing(0.2)
+        })
+    };
+    let profile: Vec<_> = (0..=100)
+        .map(|b| widths(GlassParams::for_blur(b)))
+        .collect();
+    for blur in (1..=100).rev() {
+        let params = GlassParams::for_blur(blur);
+        let prev = GlassParams::for_blur(blur - 1);
+        assert!(
+            params.luma_radius >= prev.luma_radius && params.chroma_radius >= prev.chroma_radius
+        );
+    }
+    let old_min = widths(GlassParams {
+        luma_radius: 3.0,
+        chroma_radius: 2.0,
+        ..AERO
+    });
+    for b in [0, 40, 50, 75, 100] {
+        eprintln!("{b}: Y/C widths {:?}", profile[b]);
+    }
+    for channel in 0..2 {
+        let width = |b: usize| profile[b][channel];
+        assert!(width(0) > 0.6 && width(0) < width(50));
+        assert!(width(50) < old_min[channel] && width(50) < width(75));
+        assert!((width(75) / old_min[channel] - 1.).abs() <= 0.1);
+        assert!(width(75) < width(100));
+        for b in 1..=100 {
+            assert!(width(b) > width(b - 1), "channel {channel} stalled at {b}");
+        }
+    }
+    assert_eq!(AERO, GlassParams::for_blur(GLASS_BLUR_DEFAULT));
+}
+
+#[test]
+fn glass_keeps_neutral_ramps_ordered_at_every_depth() {
+    for across in [0.0, 0.52, 1.0] {
+        for depth in [0.0, 0.5, 1.0] {
+            let neutral = |level| grade(level, [0.0; 3], depth, across, AERO.saturation);
             assert_eq!(neutral(0.0), [0; 3]);
             let mut previous = [0; 3];
             for level in 1..=255 {
@@ -21,6 +68,12 @@ fn glass_keeps_neutral_ramps_ordered_on_dark_mixed_and_pale_windows() {
             }
             assert!(neutral(16.0)[2] >= 12);
             assert!(neutral(255.0)[1] > neutral(248.0)[1]);
+            let [b, g, r] = neutral(255.0);
+            let y = 0.114 * b as f32 + 0.587 * g as f32 + 0.299 * r as f32;
+            assert!(
+                (242.0..=252.0).contains(&y) && b.abs_diff(r) <= 6,
+                "white {r}/{g}/{b}"
+            );
         }
     }
 }
@@ -38,12 +91,25 @@ fn glass_preserves_light_panels_and_adds_a_subtle_cool_highlight() {
         bottom: height as i32,
         ..Rect::default()
     };
-    for blur in [GLASS_BLUR_MIN, GLASS_BLUR_DEFAULT, 52, GLASS_BLUR_MAX] {
+    for blur in [
+        GLASS_BLUR_MIN,
+        40,
+        GLASS_BLUR_DEFAULT,
+        52,
+        75,
+        GLASS_BLUR_MAX,
+    ] {
         let (_, _, pixels) = glass_pixels(&dib, rect, GlassParams::for_blur(blur)).unwrap();
         let glass = RgbaImage::from_raw(width, height, pixels).unwrap();
+        assert!(glass.pixels().all(|p| p[3] == 255 && p.0[..3] != [255; 3]));
         for y in [0, height / 2, height - 1] {
             let panels = [64, 192, 320, 448].map(|x| glass[(x, y)]);
+            eprintln!("{blur} row {y}: {panels:?}");
             for pair in panels.windows(2) {
+                let luma = |p: Rgba<u8>| {
+                    0.114 * f32::from(p[0]) + 0.587 * f32::from(p[1]) + 0.299 * f32::from(p[2])
+                };
+                assert!(luma(pair[1]) - luma(pair[0]) >= 3.0);
                 assert!(
                     pair[1][1].saturating_sub(pair[0][1]) >= 6,
                     "{blur} at {y}: {panels:?}"
@@ -158,6 +224,75 @@ fn fixture(ink: Option<u32>) -> Surface {
         }
     }
     surface
+}
+
+#[test]
+fn glass_keeps_report_chroma_and_distinct_type_sizes() {
+    let full = Rect {
+        right: WIDTH,
+        bottom: HEIGHT,
+        ..Rect::default()
+    };
+    let (w, h, grid) = fixture(Some(0)).glass_grid(full, AERO.work_edge).unwrap();
+    let (_, _, blank) = fixture(None).glass_grid(full, AERO.work_edge).unwrap();
+    // Mean channel spans of this GDI fixture in v0.2.0 at 0/40/0/100.
+    for (blur, baseline) in [(0, 110.84), (50, 109.54), (75, 110.84), (100, 104.28)] {
+        let params = GlassParams::for_blur(blur);
+        let image = glass_filter(&grid, w, h, params);
+        let background = glass_filter(&blank, w, h, params);
+        let span = image
+            .chunks_exact(4)
+            .map(|pixel| {
+                let rgb = &pixel[..3];
+                u32::from(rgb.iter().max().unwrap() - rgb.iter().min().unwrap())
+            })
+            .sum::<u32>() as f32
+            / (w * h) as f32;
+        assert!(span >= 0.95 * baseline, "blur={blur} span={span}");
+        // Measure the text contribution in each line, excluding the rule.
+        let metrics = [(88, 200), (203, 268), (272, 308)].map(|(top, bottom)| {
+            let delta = |i: usize| i16::from(background[4 * i]) - i16::from(image[4 * i]);
+            let mut residual = 0;
+            let mut step = 0;
+            for y in top * h as usize / HEIGHT as usize..bottom * h as usize / HEIGHT as usize {
+                for x in 150..490 {
+                    let i = y * w as usize + x;
+                    residual = residual.max(delta(i).abs());
+                    step = step
+                        .max((delta(i) - delta(i + 1)).abs())
+                        .max((delta(i) - delta(i + w as usize)).abs());
+                }
+            }
+            (residual, step)
+        });
+        eprintln!("blur={blur} span={span:.2} title/input/body={metrics:?}");
+        // Calibrated on 98/44/22 px text. A sharp input line and a softer
+        // body are intentional at 50. check_glass covers maximum privacy.
+        let bounds = match blur {
+            0 => [
+                (210..=255, 120..=230),
+                (205..=255, 120..=230),
+                (185..=255, 100..=230),
+            ],
+            50 => [
+                (220..=255, 38..=55),
+                (155..=215, 29..=48),
+                (115..=185, 21..=35),
+            ],
+            75 => [
+                (200..=255, 27..=41),
+                (125..=193, 17..=31),
+                (90..=160, 14..=26),
+            ],
+            _ => continue,
+        };
+        for ((residual, step), (residual_range, step_range)) in metrics.into_iter().zip(bounds) {
+            assert!(
+                residual_range.contains(&residual) && step_range.contains(&step),
+                "blur={blur} metrics={metrics:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -287,8 +422,9 @@ fn blur_slider_trades_clarity_for_privacy_monotonically() {
             .unwrap()
     };
     let mut previous = u16::MAX;
-    for blur in [0, 20, 40, 60, 80, 100] {
+    for blur in [0, 20, 40, 50, 60, 75, 80, 100] {
         let current = residual(blur);
+        eprintln!("blur={blur} residual={current}");
         assert!(
             current <= previous,
             "blur {blur} left more lettering than a clearer setting"

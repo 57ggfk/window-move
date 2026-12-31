@@ -38,9 +38,9 @@ pub(crate) struct GlassParams {
     pub work_edge: u32,
     /// Box-blur radius in working pixels for the neutral component. Lettering
     /// is mostly neutral contrast, so this is the radius that hides text.
-    pub luma_radius: u32,
+    pub luma_radius: f32,
     /// Box-blur radius for chroma, wider at strong privacy settings.
-    pub chroma_radius: u32,
+    pub chroma_radius: f32,
     /// Box-blur passes. Three passes of a box approximate a gaussian.
     pub passes: u32,
     /// Saturation multiplier around the luma axis.
@@ -54,14 +54,14 @@ pub(crate) struct GlassParams {
 /// value covers everything from a clear view to strong privacy.
 pub(crate) const GLASS_BLUR_MIN: u32 = 0;
 pub(crate) const GLASS_BLUR_MAX: u32 = 100;
-pub(crate) const GLASS_BLUR_DEFAULT: u32 = 40;
+pub(crate) const GLASS_BLUR_DEFAULT: u32 = 50;
 
 pub(crate) const AERO: GlassParams = GlassParams {
     work_edge: 512,
-    luma_radius: 10,
-    chroma_radius: 8,
+    luma_radius: 2.2,
+    chroma_radius: 1.55,
     passes: 3,
-    saturation: 1.60,
+    saturation: 1.65,
     alpha: 255,
 };
 
@@ -70,13 +70,22 @@ impl GlassParams {
     /// and let lettering through; higher values trade clarity for privacy.
     pub(crate) fn for_blur(blur: u32) -> Self {
         let blur = blur.clamp(GLASS_BLUR_MIN, GLASS_BLUR_MAX);
-        let strength = blur as f32 / GLASS_BLUR_MAX as f32;
-        // Keep icon colors localized at 40 (10 / 8) but spread saturated
-        // lettering as well as neutral detail at 100 (22 / 32).
-        let chroma = 2.0 + strength * (5.0 + 25.0 * strength);
+        // The old minimum sits at 75. Match the slope there, then accelerate
+        // to the original privacy floor in the last quarter of the track.
+        let radius = |mid: f32, old_min: f32, max: f32| {
+            if blur <= GLASS_BLUR_DEFAULT {
+                let t = blur as f32 / GLASS_BLUR_DEFAULT as f32;
+                0.06 + (mid - 0.06) * t
+            } else if blur <= 75 {
+                mid + (old_min - mid) * ((blur - GLASS_BLUR_DEFAULT) as f32 / 25.0)
+            } else {
+                let t = (blur - 75) as f32 / 25.0;
+                old_min + t * ((old_min - mid) * (1.0 - t) + (max - old_min) * t)
+            }
+        };
         Self {
-            luma_radius: 3 + blur * 19 / 100,
-            chroma_radius: chroma.round() as u32,
+            luma_radius: radius(AERO.luma_radius, 3.0, 22.0),
+            chroma_radius: radius(AERO.chroma_radius, 2.0, 32.0),
             ..AERO
         }
     }
@@ -246,7 +255,8 @@ pub(crate) fn glass_grid(
 pub(crate) fn glass_filter(grid: &[u8], width: u32, height: u32, params: GlassParams) -> Vec<u8> {
     let count = (width * height) as usize;
     let mut neutral = vec![0f32; count];
-    let mut offsets = vec![[0f32; 3]; count];
+    let mut blue = vec![0f32; count];
+    let mut red = vec![0f32; count];
     for (index, pixel) in grid.chunks_exact(4).take(count).enumerate() {
         let channels = [
             f32::from(pixel[0]),
@@ -255,7 +265,8 @@ pub(crate) fn glass_filter(grid: &[u8], width: u32, height: u32, params: GlassPa
         ];
         let luma = 0.114 * channels[0] + 0.587 * channels[1] + 0.299 * channels[2];
         neutral[index] = luma;
-        offsets[index] = [channels[0] - luma, channels[1] - luma, channels[2] - luma];
+        blue[index] = channels[0] - luma;
+        red[index] = channels[2] - luma;
     }
     box_blur(
         &mut neutral,
@@ -264,34 +275,25 @@ pub(crate) fn glass_filter(grid: &[u8], width: u32, height: u32, params: GlassPa
         params.luma_radius,
         params.passes,
     );
-    for channel in 0..3 {
-        let mut plane: Vec<f32> = offsets.iter().map(|offset| offset[channel]).collect();
-        box_blur(
-            &mut plane,
-            width,
-            height,
-            params.chroma_radius,
-            params.passes,
-        );
-        for (offset, value) in offsets.iter_mut().zip(plane) {
-            offset[channel] = value;
-        }
+    // All chroma channels share one linear kernel. Their weighted sum is
+    // zero, so derive green after filtering instead of blurring a third plane.
+    for plane in [&mut blue, &mut red] {
+        box_blur(plane, width, height, params.chroma_radius, params.passes);
     }
 
-    // Blend continuously from the colorful-window curve to the pale UI
-    // curve as the average blurred luminance rises from 175 to 230.
-    let mean = neutral.iter().sum::<f32>() / count.max(1) as f32;
-    let pale_weight = ((mean - 175.0) / 55.0).clamp(0.0, 1.0);
     let last_row = height.saturating_sub(1).max(1) as f32;
+    let last_col = width.saturating_sub(1).max(1) as f32;
     let mut out = vec![0u8; count * 4];
     for (index, pixel) in out.chunks_exact_mut(4).enumerate() {
         let depth = (index as u32 / width) as f32 / last_row;
+        let across = (index as u32 % width) as f32 / last_col;
+        let green = -(0.114 * blue[index] + 0.299 * red[index]) / 0.587;
         let channels = grade(
             neutral[index],
-            offsets[index],
+            [blue[index], green, red[index]],
             depth,
+            across,
             params.saturation,
-            pale_weight,
         );
         pixel[..3].copy_from_slice(&channels);
         pixel[3] = params.alpha;
@@ -312,65 +314,69 @@ pub(crate) fn glass_pixels(
     Some((width, height, glass_filter(&grid, width, height, params)))
 }
 
-/// Separable box blur with clamped edges, repeated `passes` times. A running
-/// prefix sum keeps each pass linear in the pixel count.
-fn box_blur(plane: &mut [f32], width: u32, height: u32, radius: u32, passes: u32) {
-    if radius == 0 || passes == 0 || width == 0 || height == 0 {
+/// Three horizontal passes followed by three vertical passes are separable.
+/// Transpose between axes to keep the prefix sums and writes contiguous.
+fn box_blur(plane: &mut [f32], width: u32, height: u32, radius: f32, passes: u32) {
+    if plane.is_empty() || radius == 0.0 || passes == 0 {
         return;
     }
-    let (w, h, r) = (width as usize, height as usize, radius as usize);
-    let mut scratch = vec![0f32; plane.len()];
-    let mut prefix = vec![0f32; w.max(h) + 1];
-    for _ in 0..passes {
-        // Horizontal pass.
-        for y in 0..h {
-            let row = y * w;
-            prefix[0] = 0.0;
-            for x in 0..w {
-                prefix[x + 1] = prefix[x] + plane[row + x];
+    let mut scratch = vec![0.; plane.len()];
+    let blur_and_transpose =
+        |input: &mut [f32], output: &mut [f32], width: usize, height: usize| {
+            let pad = radius as usize + 1;
+            let fraction = radius.fract();
+            // Outside the image the extended prefix is constant. Count only
+            // available samples, including the fractional tap at either end.
+            let mut prefix = vec![0.; width + 2 * pad + 1];
+            let weights: Vec<_> = (0..width)
+                .map(|x| {
+                    let left = radius.min(x as f32);
+                    let right = radius.min((width - 1 - x) as f32);
+                    1.0 / (1.0 + left + right)
+                })
+                .collect();
+            for (y, row) in input.chunks_exact_mut(width).enumerate() {
+                for _ in 0..passes {
+                    let mut sum = 0.;
+                    for (value, slot) in row.iter().zip(&mut prefix[pad + 1..]) {
+                        sum += value;
+                        *slot = sum;
+                    }
+                    prefix[pad + width + 1..].fill(sum);
+                    for (x, pixel) in row.iter_mut().enumerate() {
+                        let end = x + 2 * pad;
+                        let inner = prefix[end] - prefix[x + 1];
+                        let outer = prefix[end + 1] - prefix[x];
+                        *pixel = (inner + (outer - inner) * fraction) * weights[x];
+                    }
+                }
+                for (x, value) in row.iter().enumerate() {
+                    output[x * height + y] = *value;
+                }
             }
-            for x in 0..w {
-                let left = x.saturating_sub(r);
-                let right = (x + r).min(w - 1);
-                scratch[row + x] = (prefix[right + 1] - prefix[left]) / (right - left + 1) as f32;
-            }
-        }
-        // Vertical pass.
-        for x in 0..w {
-            prefix[0] = 0.0;
-            for y in 0..h {
-                prefix[y + 1] = prefix[y] + scratch[y * w + x];
-            }
-            for y in 0..h {
-                let top = y.saturating_sub(r);
-                let bottom = (y + r).min(h - 1);
-                plane[y * w + x] = (prefix[bottom + 1] - prefix[top]) / (bottom - top + 1) as f32;
-            }
-        }
-    }
+        };
+    blur_and_transpose(plane, &mut scratch, width as usize, height as usize);
+    blur_and_transpose(&mut scratch, plane, height as usize, width as usize);
 }
 
-/// Map neutral white to a cool highlight with headroom in every channel.
-/// The steeper upper segment separates pale UI panels even after blurring.
-fn grade(luma: f32, offsets: [f32; 3], depth: f32, saturation: f32, pale_weight: f32) -> [u8; 3] {
-    // Tint fades to zero on black. Subtracting in BGR order leaves blue
-    // brightest, with a gentle falloff from the top of the pane.
-    let tint = [0.0, 6.0, 14.0];
+/// A local shoulder keeps a white document and a white panel next to vivid
+/// colors equally bright. Keep headroom for the soft top-to-bottom highlight.
+fn grade(luma: f32, offsets: [f32; 3], depth: f32, across: f32, saturation: f32) -> [u8; 3] {
+    let tint = [0.0, 1.0, 3.0];
+    // Diffuse reflection across the upper pane, strongest on midtones.
+    // Fade at both black and white to preserve the endpoints of the ramp.
+    let distance = (across + 0.55 * depth - 0.52) * 1.8;
+    let reflection = (1.0 - distance * distance).max(0.0).powi(2) * 0.12;
     std::array::from_fn(|i| {
         let value = luma + offsets[i] * saturation;
-        // Lift midtones, then compress the range above 160. Neutral white
-        // reaches 246 instead of clipping the whole upper range to white.
-        let lift = (value - 48.0).clamp(0.0, 112.0) * 0.30;
-        let shoulder = (value - 160.0).clamp(0.0, 95.0) * 0.45;
-        let standard = value + lift - shoulder;
-
-        // Pale windows need more contrast above 210. Reserve space below
-        // that point so even the top of the gradient stays below 250.
-        let highlight = ((value - 210.0) / 45.0).max(0.0);
-        let pale = 0.88 * value + 25.0 * highlight * highlight;
-        let tone = standard + (pale - standard) * pale_weight;
-        let shade = (tint[i] + 10.0 * depth) * value / 255.0;
-        (tone - shade).round().clamp(0.0, 255.0) as u8
+        let lift = (value - 48.0).clamp(0.0, 96.0) * 0.26;
+        let shoulder = (value - 144.0).clamp(0.0, 80.0) * 0.32;
+        let highlight = (value - 224.0).clamp(0.0, 31.0) * 0.08;
+        let shade = (tint[i] + 5.0 * depth) * value / 255.0;
+        let glow = reflection * value * (1.0 - value / 255.0).max(0.0);
+        (value + lift - shoulder - highlight - shade + glow)
+            .round()
+            .clamp(0.0, 255.0) as u8
     })
 }
 
@@ -794,7 +800,7 @@ mod tests {
 
     #[test]
     fn glass_keeps_broad_colors_and_black_content_but_discards_fine_detail() {
-        let sample = |invert: bool| {
+        let sample = |invert: bool, blur| {
             let surface = Surface::new(512, 256).unwrap();
             let pixels = unsafe { std::slice::from_raw_parts_mut(surface.bits, 512 * 256 * 4) };
             for (i, pixel) in pixels.chunks_exact_mut(4).enumerate() {
@@ -815,38 +821,41 @@ mod tests {
                         bottom: 256,
                         ..Rect::default()
                     },
-                    AERO,
+                    GlassParams::for_blur(blur),
                 )
                 .unwrap()
         };
-        let (width, height, pixels) = sample(false);
-        assert_eq!((width, height), (512, 256));
-        let at = |x: u32, y: u32| {
-            let offset = ((y * width + x) * 4) as usize;
-            &pixels[offset..offset + 4]
-        };
-        // The left half is blue-dominant and the right half red-dominant in
-        // the BGRA DIB. A one-pixel alternation is below the working
-        // resolution: inverting its phase moves the single sample that lands
-        // on the colour boundary, which is worth a couple of levels and
-        // nothing more.
-        let inverted = sample(true).2;
-        let mut largest = 0;
-        for y in 0..height as usize {
-            for x in 0..width as usize {
-                let offset = (y * width as usize + x) * 4;
-                for channel in 0..3 {
-                    largest =
-                        largest.max(pixels[offset + channel].abs_diff(inverted[offset + channel]));
+        for (blur, limit) in [(GLASS_BLUR_DEFAULT, 42), (GLASS_BLUR_MAX, 16)] {
+            let (width, height, pixels) = sample(false, blur);
+            assert_eq!((width, height), (512, 256));
+            let at = |x: u32, y: u32| {
+                let offset = ((y * width + x) * 4) as usize;
+                &pixels[offset..offset + 4]
+            };
+            // The left half is blue-dominant and the right half red-dominant in
+            // the BGRA DIB. A one-pixel alternation is below the working
+            // resolution: inverting its phase moves the single sample that lands
+            // on the colour boundary. The narrower default retains more of
+            // that edge, while the privacy endpoint keeps the original bound.
+            let inverted = sample(true, blur).2;
+            let mut largest = 0;
+            for y in 0..height as usize {
+                for x in 0..width as usize {
+                    let offset = (y * width as usize + x) * 4;
+                    for channel in 0..3 {
+                        largest = largest
+                            .max(pixels[offset + channel].abs_diff(inverted[offset + channel]));
+                    }
                 }
             }
+            eprintln!("blur={blur} alternation={largest}");
+            assert!(largest <= limit, "alternation leaked {largest}");
+            assert!(at(width / 4, height / 2)[0] > at(width / 4, height / 2)[2] + 100);
+            assert!(at(width * 3 / 4, height / 2)[2] > at(width * 3 / 4, height / 2)[0] + 100);
+            assert!(pixels
+                .chunks_exact(4)
+                .all(|p| p[3] == AERO.alpha && p[3] > 220));
         }
-        assert!(largest <= 16, "alternation leaked {largest}");
-        assert!(at(width / 4, height / 2)[0] > at(width / 4, height / 2)[2] + 100);
-        assert!(at(width * 3 / 4, height / 2)[2] > at(width * 3 / 4, height / 2)[0] + 100);
-        assert!(pixels
-            .chunks_exact(4)
-            .all(|p| p[3] == AERO.alpha && p[3] > 220));
         for (w, h) in [(2, 2), (1, 900), (900, 1), (200, 400)] {
             let surface = Surface::new(w, h).unwrap();
             let bytes =
