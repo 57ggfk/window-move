@@ -20,10 +20,12 @@ pub enum LayoutTemplate {
     Cascade,
     Stack,
     Tile,
+    TileHorizontal,
+    TileVertical,
 }
 
 impl LayoutTemplate {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 12] = [
         Self::LeftHalf,
         Self::RightHalf,
         Self::QuadrantTopLeft,
@@ -34,10 +36,15 @@ impl LayoutTemplate {
         Self::Cascade,
         Self::Stack,
         Self::Tile,
+        Self::TileHorizontal,
+        Self::TileVertical,
     ];
 
     pub fn is_arrangement(self) -> bool {
-        matches!(self, Self::Cascade | Self::Stack | Self::Tile)
+        matches!(
+            self,
+            Self::Cascade | Self::Stack | Self::Tile | Self::TileHorizontal | Self::TileVertical
+        )
     }
 
     pub fn label_key(self) -> &'static str {
@@ -52,6 +59,8 @@ impl LayoutTemplate {
             Self::Cascade => "template_cascade",
             Self::Stack => "template_stack",
             Self::Tile => "template_tile",
+            Self::TileHorizontal => "template_tile_horizontal",
+            Self::TileVertical => "template_tile_vertical",
         }
     }
 }
@@ -77,7 +86,6 @@ pub enum ArrangeSkipReason {
     Offscreen,
     InvalidBounds,
     Missing,
-    NoRoom,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -91,7 +99,8 @@ pub struct ArrangeSkipped {
 pub struct ArrangePlan {
     pub mode: ArrangeMode,
     pub template: LayoutTemplate,
-    pub screen_index: usize,
+    pub screen: usize,
+    pub destination: Screen,
     pub participants: Vec<WindowInfo>,
     pub skipped: Vec<ArrangeSkipped>,
     pub rects: Vec<Rect>,
@@ -195,36 +204,8 @@ fn arrangement_skip_reason(
     None
 }
 
-fn fit_arrangement(
-    template: LayoutTemplate,
-    screen: &Screen,
-    eligible: Vec<WindowInfo>,
-) -> Result<(Vec<WindowInfo>, Vec<Rect>, Vec<ArrangeSkipped>), ArrangeError> {
-    let originals: Vec<Rect> = eligible.iter().map(|win| win.rect).collect();
-    if let Ok(rects) = plan_arrange(template, screen, eligible.len(), &originals) {
-        return Ok((eligible, rects, Vec::new()));
-    }
-    for count in (2..eligible.len()).rev() {
-        let Ok(rects) = plan_arrange(template, screen, count, &originals) else {
-            continue;
-        };
-        let mut participants = eligible;
-        let overflow = participants.split_off(count);
-        let skipped = overflow
-            .into_iter()
-            .map(|win| ArrangeSkipped {
-                hwnd: win.hwnd,
-                title: win.title,
-                reason: ArrangeSkipReason::NoRoom,
-            })
-            .collect();
-        return Ok((participants, rects, skipped));
-    }
-    Err(ArrangeError::ScreenTooSmall)
-}
-
-/// Build an explicit preview for a quick arrangement. Ineligible windows and
-/// windows that do not fit are reported instead of being silently dropped.
+/// Build a preview in selection order. The caller supplies the current resize
+/// capability of each eligible window, independent of the screen geometry.
 pub fn plan_arrangement(
     windows: &[WindowInfo],
     screens: &[Screen],
@@ -233,6 +214,7 @@ pub fn plan_arrangement(
     target_hwnd: Option<usize>,
     selected_handles: &[usize],
     target_screen: Option<usize>,
+    can_resize: impl Fn(usize) -> bool,
 ) -> Result<ArrangePlan, ArrangeError> {
     if !template.is_arrangement() {
         return Err(ArrangeError::TooFewWindows);
@@ -312,13 +294,23 @@ pub fn plan_arrangement(
     if eligible.len() < 2 {
         return Err(ArrangeError::TooFewWindows);
     }
-    let (participants, rects, overflow) = fit_arrangement(template, screen, eligible)?;
-    skipped.extend(overflow);
+    let originals: Vec<_> = eligible.iter().map(|win| win.rect).collect();
+    let mut rects =
+        plan_arrange(template, screen, &originals).map_err(|_| ArrangeError::ScreenTooSmall)?;
+    if template != LayoutTemplate::Cascade {
+        for (rect, window) in rects.iter_mut().zip(&eligible) {
+            if !can_resize(window.hwnd) {
+                rect.right = rect.left + window.rect.width();
+                rect.bottom = rect.top + window.rect.height();
+            }
+        }
+    }
     Ok(ArrangePlan {
         mode,
         template,
-        screen_index,
-        participants,
+        screen: screen_index,
+        destination: screen.clone(),
+        participants: eligible,
         skipped,
         rects,
     })
@@ -422,101 +414,71 @@ pub fn plan_single(
     })
 }
 
-/// Plan a quick arrangement for `count` windows on `screen`.
-/// Windows are passed in the order chosen by `select_arrange_windows`.
-pub fn plan_arrange(
+/// Compute cell origins in virtual-screen pixels. Only the stride is constrained
+/// by the work area. Windows keep their requested size past its right/bottom edge.
+fn plan_arrange(
     template: LayoutTemplate,
     screen: &Screen,
-    count: usize,
     originals: &[Rect],
 ) -> Result<Vec<Rect>, TemplatesError> {
-    if !template.is_arrangement() {
-        return Err(TemplatesError::TooFewWindows);
-    }
-    if count < 2 || originals.len() < count {
+    let count = originals.len();
+    if count < 2 || !template.is_arrangement() {
         return Err(TemplatesError::TooFewWindows);
     }
     let area = work_area(screen);
-    if !usable(area) {
+    if area.width() <= 0 || area.height() <= 0 {
         return Err(TemplatesError::ScreenTooSmall);
     }
-    let mut rects: Vec<Rect> = match template {
-        LayoutTemplate::Cascade => {
-            let step_x = (area.width() - MIN_TEMPLATE_SIZE) / (count as i32 - 1).max(1);
-            let step_y = (area.height() - MIN_TEMPLATE_SIZE) / (count as i32 - 1).max(1);
-            let max_offset_x = (step_x * (count as i32 - 1)).min(area.width() - MIN_TEMPLATE_SIZE);
-            let max_offset_y = (step_y * (count as i32 - 1)).min(area.height() - MIN_TEMPLATE_SIZE);
-            (0..count)
-                .map(|index| {
-                    let offset_x = (index as i32 * step_x).min(max_offset_x);
-                    let offset_y = (index as i32 * step_y).min(max_offset_y);
-                    let width = originals[index]
-                        .width()
-                        .clamp(MIN_TEMPLATE_SIZE, area.width() - offset_x);
-                    let height = originals[index]
-                        .height()
-                        .clamp(MIN_TEMPLATE_SIZE, area.height() - offset_y);
-                    Rect {
-                        left: area.left + offset_x,
-                        top: area.top + offset_y,
-                        right: area.left + offset_x + width,
-                        bottom: area.top + offset_y + height,
-                    }
-                })
-                .collect()
-        }
-        LayoutTemplate::Stack | LayoutTemplate::Tile => {
-            let (columns, rows): (i32, i32) = if template == LayoutTemplate::Stack {
-                (1, count as i32)
-            } else if count <= 2 {
-                (count as i32, 1)
-            } else {
-                (2, (count as i32 + 1) / 2)
-            };
-            let cell_w = area.width() / columns;
-            let cell_h = area.height() / rows;
-            (0..count)
-                .map(|index| {
-                    let (col, row) = if template == LayoutTemplate::Stack {
-                        (0, index)
-                    } else {
-                        (index % columns as usize, index / columns as usize)
-                    };
-                    let left = area.left + col as i32 * cell_w;
-                    let top = area.top + row as i32 * cell_h;
-                    let right = if col as i32 + 1 == columns {
-                        area.right
-                    } else {
-                        left + cell_w
-                    };
-                    let bottom = if row as i32 + 1 == rows {
-                        area.bottom
-                    } else {
-                        top + cell_h
-                    };
-                    Rect {
-                        left,
-                        top,
-                        right,
-                        bottom,
-                    }
-                })
-                .collect()
-        }
+    if template == LayoutTemplate::Cascade {
+        let caption = (32 * screen.dpi.max(96) / 96) as i32;
+        let step = caption.min(area.width().min(area.height()) / count as i32);
+        return Ok(originals
+            .iter()
+            .enumerate()
+            .map(|(index, original)| {
+                let offset = index as i32 * step;
+                let left = area.left + offset;
+                let top = area.top + offset;
+                Rect {
+                    left,
+                    top,
+                    right: left + original.width(),
+                    bottom: top + original.height(),
+                }
+            })
+            .collect());
+    }
+
+    let short = count.isqrt();
+    let long = count.div_ceil(short);
+    let (columns, rows) = match template {
+        LayoutTemplate::Stack => (short, long),
+        LayoutTemplate::Tile => (long, short),
+        LayoutTemplate::TileHorizontal => (1, count),
+        LayoutTemplate::TileVertical => (count, 1),
         _ => unreachable!(),
     };
-    let min_size = MIN_TEMPLATE_SIZE.min(area.width()).min(area.height());
-    if rects
-        .iter()
-        .any(|rect| rect.width() < min_size || rect.height() < min_size)
-    {
-        return Err(TemplatesError::ScreenTooSmall);
-    }
-    for rect in &mut rects {
-        rect.right = rect.right.min(area.right);
-        rect.bottom = rect.bottom.min(area.bottom);
-    }
-    Ok(rects)
+    let stride_x = area.width() / columns as i32;
+    let stride_y = area.height() / rows as i32;
+    let width = stride_x.max(MIN_TEMPLATE_SIZE);
+    let height = stride_y.max(MIN_TEMPLATE_SIZE);
+    Ok((0..count)
+        .map(|index| {
+            let (column, row) = if template == LayoutTemplate::Stack {
+                (index / rows, index % rows)
+            } else {
+                (index % columns, index / columns)
+            };
+            let left = area.left + column as i32 * stride_x;
+            let top = area.top + row as i32 * stride_y;
+            Rect {
+                left,
+                top,
+                right: left + width,
+                bottom: top + height,
+            }
+        })
+        .collect())
 }
 
 /// A single undo record covering either one move or one template/arrangement.
@@ -668,7 +630,67 @@ mod tests {
     }
 
     #[test]
-    fn arrange_plans_stay_inside_work_area_and_are_deterministic() {
+    fn arrange_cascade_keeps_original_sizes_even_when_partially_offscreen() {
+        let mut screen = fixture_screen(-1200, -60, 1200, 800);
+        screen.dpi = 144;
+        screen.work_rect = Some(Rect {
+            left: -1140,
+            top: -20,
+            right: 0,
+            bottom: 740,
+        });
+        let originals = [
+            Rect {
+                left: 0,
+                top: 0,
+                right: 120,
+                bottom: 75,
+            },
+            Rect {
+                left: -800,
+                top: -20,
+                right: 900,
+                bottom: 920,
+            },
+        ];
+        let planned = plan_arrange(LayoutTemplate::Cascade, &screen, &originals).unwrap();
+        for (rect, before) in planned.iter().zip(originals) {
+            assert_eq!(
+                (rect.width(), rect.height()),
+                (before.width(), before.height())
+            );
+        }
+        assert_eq!((planned[0].left, planned[0].top), (-1132, -12));
+        assert_eq!((planned[1].left, planned[1].top), (-1084, 36));
+        assert!(planned[1].right > screen.rect.right && planned[1].bottom > screen.rect.bottom);
+    }
+
+    #[test]
+    fn arrange_six_window_grids_have_uniform_cells_and_win7_orientation() {
+        let screen = fixture_screen(0, 0, 1921, 1081);
+        for (template, cols, rows) in [(LayoutTemplate::Stack, 2, 3), (LayoutTemplate::Tile, 3, 2)]
+        {
+            let planned = plan_arrange(template, &screen, &[screen.rect; 6]).unwrap();
+            let area = work_area(&screen);
+            let cell = (area.width() / cols, area.height() / rows);
+            for rect in &planned {
+                assert_eq!((rect.width(), rect.height()), cell);
+            }
+            assert_eq!(
+                planned[1].left == planned[0].left,
+                template == LayoutTemplate::Stack
+            );
+            assert_eq!(
+                planned[1].top == planned[0].top,
+                template == LayoutTemplate::Tile
+            );
+            assert_eq!(planned[5].left, area.left + (cols - 1) * cell.0);
+            assert_eq!(planned[5].top, area.top + (rows - 1) * cell.1);
+        }
+    }
+
+    #[test]
+    fn arrange_plans_fit_when_space_allows_and_are_deterministic() {
         let screen = fixture_screen(0, 0, 1920, 1080);
         let originals: Vec<Rect> = (0..6)
             .map(|index| Rect {
@@ -685,7 +707,7 @@ mod tests {
             LayoutTemplate::Tile,
         ] {
             for count in 2..=6 {
-                let planned = plan_arrange(template, &screen, count, &originals).unwrap();
+                let planned = plan_arrange(template, &screen, &originals[..count]).unwrap();
                 assert_eq!(planned.len(), count);
                 for rect in &planned {
                     assert!(rect.left >= area.left && rect.right <= area.right);
@@ -695,26 +717,26 @@ mod tests {
                 }
                 assert_eq!(
                     planned,
-                    plan_arrange(template, &screen, count, &originals).unwrap()
+                    plan_arrange(template, &screen, &originals[..count]).unwrap()
                 );
             }
         }
-        let stack = plan_arrange(LayoutTemplate::Stack, &screen, 3, &originals).unwrap();
+        let stack = plan_arrange(LayoutTemplate::Stack, &screen, &originals[..3]).unwrap();
         assert_eq!(stack[0].left, area.left);
-        assert_eq!(stack[2].bottom, area.bottom);
+        assert_eq!(stack[2].bottom, area.bottom - area.height() % 3);
         assert_eq!(stack[0].bottom, stack[1].top);
-        let tile = plan_arrange(LayoutTemplate::Tile, &screen, 2, &originals).unwrap();
+        let tile = plan_arrange(LayoutTemplate::Tile, &screen, &originals[..2]).unwrap();
         assert_eq!(tile[0].right, tile[1].left);
-        let cascade = plan_arrange(LayoutTemplate::Cascade, &screen, 3, &originals).unwrap();
+        let cascade = plan_arrange(LayoutTemplate::Cascade, &screen, &originals[..3]).unwrap();
         assert!(cascade[0].left < cascade[1].left && cascade[1].left < cascade[2].left);
         assert!(cascade[0].top < cascade[1].top && cascade[1].top < cascade[2].top);
         assert_eq!(cascade[0].width(), originals[0].width());
         assert_eq!(
-            plan_arrange(LayoutTemplate::Tile, &screen, 1, &originals),
+            plan_arrange(LayoutTemplate::Tile, &screen, &originals[..1]),
             Err(TemplatesError::TooFewWindows)
         );
         assert_eq!(
-            plan_arrange(LayoutTemplate::LeftHalf, &screen, 2, &originals),
+            plan_arrange(LayoutTemplate::LeftHalf, &screen, &originals[..2]),
             Err(TemplatesError::TooFewWindows)
         );
     }
@@ -807,11 +829,17 @@ mod tests {
         assert_eq!(work_area(screen), area);
         for template in LayoutTemplate::ALL {
             let rects = if template.is_arrangement() {
-                plan_arrange(template, screen, 3, &[current.rect; 3]).unwrap()
+                plan_arrange(template, screen, &[current.rect; 3]).unwrap()
             } else {
                 vec![plan_single(template, screen, current).unwrap()]
             };
             for rect in rects {
+                if template == LayoutTemplate::Cascade {
+                    assert!(area.contains(rect.left, rect.top));
+                    assert_eq!(rect.width(), current.rect.width());
+                    assert_eq!(rect.height(), current.rect.height());
+                    continue;
+                }
                 assert!(
                     rect.left >= area.left
                         && rect.top >= area.top
@@ -858,9 +886,10 @@ mod tests {
             Some(5),
             &[],
             None,
+            |_| true,
         )
         .unwrap();
-        assert_eq!(plan.screen_index, 0);
+        assert_eq!(plan.screen, 0);
         assert_eq!(plan.participants.len(), 8);
         assert_eq!(plan.participants[0].hwnd, 5);
         assert_eq!(plan.rects.len(), 8);
@@ -917,9 +946,10 @@ mod tests {
             Some(1),
             &[1, 2, 3],
             Some(1),
+            |_| true,
         )
         .unwrap();
-        assert_eq!(plan.screen_index, 1);
+        assert_eq!(plan.screen, 1);
         assert_eq!(
             plan.participants
                 .iter()
@@ -944,13 +974,14 @@ mod tests {
             Some(1),
             &[1, 2, 3],
             None,
+            |_| true,
         )
         .unwrap();
-        assert_eq!(default_target.screen_index, 0);
+        assert_eq!(default_target.screen, 0);
     }
 
     #[test]
-    fn arrangement_plan_marks_windows_that_do_not_fit_as_skipped() {
+    fn arrangement_plan_keeps_all_eligible_windows_on_a_crowded_screen() {
         let screen = fixture_screen(0, 0, 1920, 1080);
         let rect = Rect {
             left: 100,
@@ -967,21 +998,65 @@ mod tests {
             Some(1),
             &[],
             None,
+            |_| true,
         )
         .unwrap();
-        assert_eq!(plan.participants.len(), 6);
-        assert_eq!(plan.skipped.len(), 2);
-        assert!(plan
-            .skipped
-            .iter()
-            .all(|item| item.reason == ArrangeSkipReason::NoRoom));
-        assert_eq!(
-            plan.skipped
-                .iter()
-                .map(|item| item.hwnd)
-                .collect::<Vec<_>>(),
-            vec![7, 8]
-        );
+        assert_eq!(plan.participants.len(), 8);
+        assert!(plan.skipped.is_empty());
+    }
+
+    #[test]
+    fn arrange_fixed_windows_keep_size_in_every_grid_including_xp_strips() {
+        let screen = fixture_screen(-1200, -200, 1200, 700);
+        let area = work_area(&screen);
+        let mut windows: Vec<_> = (1..=6).map(|hwnd| win(hwnd, 0, screen.rect)).collect();
+        windows[2].rect.right = 800;
+        windows[2].rect.bottom = 1000;
+        windows[4].rect = Rect {
+            left: -500,
+            top: 40,
+            right: -400,
+            bottom: 105,
+        };
+        for (template, cols, rows) in [
+            (LayoutTemplate::Stack, 2, 3),
+            (LayoutTemplate::Tile, 3, 2),
+            (LayoutTemplate::TileHorizontal, 1, 6),
+            (LayoutTemplate::TileVertical, 6, 1),
+        ] {
+            let plan = plan_arrangement(
+                &windows,
+                std::slice::from_ref(&screen),
+                ArrangeMode::CurrentScreen,
+                template,
+                Some(1),
+                &[],
+                None,
+                |hwnd| !matches!(hwnd, 3 | 5),
+            )
+            .unwrap();
+            assert!(plan.skipped.is_empty());
+            assert_eq!(plan.rects.len(), 6);
+            let cell = (
+                (area.width() / cols).max(160),
+                (area.height() / rows).max(160),
+            );
+            for (index, rect) in plan.rects.iter().enumerate() {
+                assert!(area.contains(rect.left, rect.top));
+                let expected = match index {
+                    2 => (2000, 1200),
+                    4 => (100, 65),
+                    _ => cell,
+                };
+                assert_eq!((rect.width(), rect.height()), expected);
+            }
+            let last = plan.rects[5];
+            assert_eq!(last.left, area.left + (cols - 1) * (area.width() / cols));
+            assert_eq!(last.top, area.top + (rows - 1) * (area.height() / rows));
+            if template == LayoutTemplate::TileHorizontal {
+                assert!(last.bottom > area.bottom);
+            }
+        }
     }
 
     #[test]
@@ -1017,6 +1092,7 @@ mod tests {
                 Some(1),
                 &[],
                 None,
+                |_| true,
             ),
             Err(ArrangeError::TooFewWindows)
         );

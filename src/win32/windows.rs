@@ -154,6 +154,13 @@ pub(super) unsafe fn process_path(pid: u32) -> Option<Vec<u16>> {
     Some(path)
 }
 
+pub(crate) fn is_resizable(hwnd: HWND) -> bool {
+    const GWL_STYLE: i32 = -16;
+    const WS_THICKFRAME: isize = 0x0004_0000;
+    // GetWindowLongPtrW returns zero on failure. Treat that as move-only.
+    unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_THICKFRAME != 0 }
+}
+
 pub(super) fn uses_workspace(hwnd: HWND) -> bool {
     const WS_EX_TOOLWINDOW: isize = 0x80;
     unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW == 0 }

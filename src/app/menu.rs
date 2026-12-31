@@ -9,6 +9,8 @@ use iced_cube::{context_menu, dropdown_menu};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum MenuItem {
     Screens,
+    ArrangeMenu,
+    Arrange(LayoutTemplate),
     Hide,
     HideSelected,
     MoreActions,
@@ -27,10 +29,12 @@ pub(super) const SINGLE_TEMPLATES: [LayoutTemplate; 7] = [
     LayoutTemplate::Center,
 ];
 
-pub(super) const ARRANGE_TEMPLATES: [LayoutTemplate; 3] = [
+pub(super) const ARRANGE_TEMPLATES: [LayoutTemplate; 5] = [
     LayoutTemplate::Cascade,
     LayoutTemplate::Stack,
     LayoutTemplate::Tile,
+    LayoutTemplate::TileHorizontal,
+    LayoutTemplate::TileVertical,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -222,6 +226,18 @@ impl App {
             }
         }
         entries.push(separator());
+        let scope = if batch {
+            "arrange_selected_windows"
+        } else {
+            "arrange_current_screen"
+        };
+        entries.push(submenu(
+            MenuItem::ArrangeMenu,
+            self.tr(scope),
+            ARRANGE_TEMPLATES
+                .into_iter()
+                .map(|template| item(MenuItem::Arrange(template), self.tr(template.label_key()))),
+        ));
         if batch {
             entries.push(
                 item(
@@ -305,6 +321,20 @@ impl App {
                     return Task::none();
                 }
                 let output = self.menu.state.update(event);
+                if let Some(dropdown_menu::Output::Activated(MenuItem::Arrange(template))) = output
+                {
+                    if self.is_batch_selection()
+                        && self.multi_select.selected.is_selected(target.hwnd)
+                    {
+                        self.preview_arrange_selected(template);
+                    } else if !self.is_batch_selection() && self.selected == Some(target.hwnd) {
+                        self.preview_arrange_current(template);
+                    } else {
+                        self.menu.cancel();
+                        self.status = self.tr("target_stale").into();
+                    }
+                    return Task::none();
+                }
                 if let Some(dropdown_menu::Output::Activated(MenuItem::Hide)) = output {
                     return self.hide_selected();
                 }

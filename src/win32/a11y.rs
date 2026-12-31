@@ -25,9 +25,10 @@ use windows::Win32::UI::Accessibility::{
     UIA_IsControlElementPropertyId, UIA_IsEnabledPropertyId,
     UIA_IsExpandCollapsePatternAvailablePropertyId, UIA_IsKeyboardFocusablePropertyId,
     UIA_IsSelectionItemPatternAvailablePropertyId, UIA_ListControlTypeId,
-    UIA_ListItemControlTypeId, UIA_MenuControlTypeId, UIA_NamePropertyId, UIA_PaneControlTypeId,
-    UIA_RadioButtonControlTypeId, UIA_SelectionItemPatternId, UIA_TabControlTypeId,
-    UIA_ToggleToggleStatePropertyId, UiaRect, UiaRootObjectId,
+    UIA_ListItemControlTypeId, UIA_MenuControlTypeId, UIA_MenuItemControlTypeId,
+    UIA_NamePropertyId, UIA_PaneControlTypeId, UIA_RadioButtonControlTypeId,
+    UIA_SelectionItemPatternId, UIA_TabControlTypeId, UIA_ToggleToggleStatePropertyId, UiaRect,
+    UiaRootObjectId,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::WM_GETOBJECT;
@@ -114,6 +115,7 @@ fn control_type(role: A11yRole) -> i32 {
         A11yRole::Button => UIA_ButtonControlTypeId.0,
         A11yRole::CheckBox => UIA_CheckBoxControlTypeId.0,
         A11yRole::Menu => UIA_MenuControlTypeId.0,
+        A11yRole::MenuItem => UIA_MenuItemControlTypeId.0,
     }
 }
 
@@ -420,6 +422,10 @@ mod tests {
             UIA_ListItemControlTypeId.0
         );
         assert_eq!(control_type(A11yRole::Menu), UIA_MenuControlTypeId.0);
+        assert_eq!(
+            control_type(A11yRole::MenuItem),
+            UIA_MenuItemControlTypeId.0
+        );
         assert_eq!(control_type(A11yRole::Pane), UIA_PaneControlTypeId.0);
     }
 }
