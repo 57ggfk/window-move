@@ -241,6 +241,23 @@ impl App {
                 };
                 return previews;
             }
+            Message::GlassBlurChanged(blur) => {
+                let blur = blur.clamp(crate::win32::GLASS_BLUR_MIN, crate::win32::GLASS_BLUR_MAX);
+                if blur != self.glass_blur {
+                    self.glass_blur = blur;
+                    // Cached sources are enough: no window is printed again.
+                    if !self.previews.refilter(blur) {
+                        return self.capture_previews();
+                    }
+                }
+            }
+            Message::GlassBlurReleased => {
+                let mut current = settings::load();
+                current.glass_blur = self.glass_blur;
+                if let Err(error) = settings::save(&current) {
+                    self.status = self.failure("save_failed", &error);
+                }
+            }
             Message::SettingsSection(section) => {
                 self.menu.cancel();
                 self.offscreen_panel = false;
@@ -499,9 +516,9 @@ impl App {
                 return self.desktop_changed(placements, reordered);
             }
             Message::ForegroundChanged(foreground) => self.foreground = foreground,
-            Message::PreviewReady(hwnd, generation, preview) => {
+            Message::PreviewReady(hwnd, generation, preview, grid) => {
                 self.drag_trace.ready(hwnd, generation);
-                return self.preview_ready(hwnd, generation, preview);
+                return self.preview_ready(hwnd, generation, preview, grid);
             }
             Message::CheckPreviews(now) => return self.check_previews(now),
             Message::ToggleManagerTopmost => {
@@ -557,6 +574,8 @@ impl App {
         self.thumb = super::ThumbnailMode::Large;
         self.direction = defaults.direction;
         self.privacy_mode = defaults.privacy_mode;
+        self.glass_blur = defaults.glass_blur;
+        self.previews.refilter(self.glass_blur);
         let task = self.save_ignore_settings(defaults);
         if self.status.is_empty() {
             self.status = self.tr("reset_done").into();

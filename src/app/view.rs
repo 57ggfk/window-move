@@ -5,7 +5,7 @@ use super::{shortcuts, App, Message, ThumbnailMode, ViewMode};
 use crate::layout::LayoutDirection;
 use crate::settings::{LanguageMode, PrivacyMode};
 use crate::templates::{ArrangeMode, ArrangeSkipReason};
-use iced::widget::{column, container, row, scrollable, text, Column};
+use iced::widget::{column, container, row, scrollable, slider, text, Column};
 use iced::{Alignment, Element, Length};
 use iced_cube::primitives::{
     button::{Size, Variant},
@@ -581,6 +581,30 @@ impl App {
             .size(Size::Sm)
             .variant(Variant::Outline)
             .on_press(Message::SettingsSection(None));
+        let blur_row = column![
+            row![
+                text(self.tr("glass_blur")).size(13).width(Length::Fill),
+                text(self.glass_blur.to_string()).size(13),
+            ]
+            .align_y(Alignment::Center),
+            slider(
+                crate::win32::GLASS_BLUR_MIN..=crate::win32::GLASS_BLUR_MAX,
+                self.glass_blur,
+                Message::GlassBlurChanged,
+            )
+            .step(1u32)
+            .on_release(Message::GlassBlurReleased)
+            .width(Length::Fill),
+            text(self.tr("glass_blur_hint"))
+                .size(11)
+                .width(Length::Fill),
+        ]
+        .spacing(4);
+        let blur_warning = (self.glass_blur < crate::win32::GLASS_BLUR_WARNING).then(|| {
+            text(self.tr("glass_blur_warning"))
+                .size(11)
+                .width(Length::Fill)
+        });
         let settings = column![
             self.appearance_settings(),
             iced_cube::separator(),
@@ -612,6 +636,8 @@ impl App {
             privacy(PrivacyMode::Glass, "privacy_glass"),
             privacy(PrivacyMode::Hidden, "privacy_hidden"),
             text(self.tr("privacy_hint")).size(12).width(Length::Fill),
+            blur_row,
+            blur_warning,
             text(self.tr("view_prefs")),
             action(self.thumbnail_tool().0)
                 .on_press(Message::ThumbnailModeSelected(self.thumbnail_tool().1)),

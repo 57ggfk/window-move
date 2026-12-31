@@ -11,23 +11,26 @@ use windows::Win32::System::Variant::{VARIANT, VT_I4};
 use windows::Win32::UI::Accessibility::UiaAppendRuntimeId;
 use windows::Win32::UI::Accessibility::{
     ExpandCollapseState, ExpandCollapseState_Collapsed, ExpandCollapseState_Expanded,
-    IExpandCollapseProvider, IExpandCollapseProvider_Impl, IRawElementProviderFragment,
-    IRawElementProviderFragmentRoot, IRawElementProviderFragmentRoot_Impl,
-    IRawElementProviderFragment_Impl, IRawElementProviderSimple, IRawElementProviderSimple_Impl,
-    ISelectionItemProvider, ISelectionItemProvider_Impl, NavigateDirection,
-    NavigateDirection_FirstChild, NavigateDirection_LastChild, NavigateDirection_NextSibling,
-    NavigateDirection_Parent, NavigateDirection_PreviousSibling, ProviderOptions,
-    ProviderOptions_ServerSideProvider, StructureChangeType_ChildrenInvalidated, ToggleState_Off,
-    ToggleState_On, UIA_AutomationIdPropertyId, UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId,
+    IExpandCollapseProvider, IExpandCollapseProvider_Impl, IRangeValueProvider,
+    IRangeValueProvider_Impl, IRawElementProviderFragment, IRawElementProviderFragmentRoot,
+    IRawElementProviderFragmentRoot_Impl, IRawElementProviderFragment_Impl,
+    IRawElementProviderSimple, IRawElementProviderSimple_Impl, ISelectionItemProvider,
+    ISelectionItemProvider_Impl, NavigateDirection, NavigateDirection_FirstChild,
+    NavigateDirection_LastChild, NavigateDirection_NextSibling, NavigateDirection_Parent,
+    NavigateDirection_PreviousSibling, ProviderOptions, ProviderOptions_ServerSideProvider,
+    StructureChangeType_ChildrenInvalidated, ToggleState_Off, ToggleState_On,
+    UIA_AutomationIdPropertyId, UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId,
     UIA_ComboBoxControlTypeId, UIA_ControlTypePropertyId, UIA_EditControlTypeId,
     UIA_ExpandCollapseExpandCollapseStatePropertyId, UIA_ExpandCollapsePatternId,
     UIA_GroupControlTypeId, UIA_HasKeyboardFocusPropertyId, UIA_IsContentElementPropertyId,
     UIA_IsControlElementPropertyId, UIA_IsEnabledPropertyId,
     UIA_IsExpandCollapsePatternAvailablePropertyId, UIA_IsKeyboardFocusablePropertyId,
-    UIA_IsSelectionItemPatternAvailablePropertyId, UIA_ListControlTypeId,
-    UIA_ListItemControlTypeId, UIA_MenuControlTypeId, UIA_MenuItemControlTypeId,
-    UIA_NamePropertyId, UIA_PaneControlTypeId, UIA_RadioButtonControlTypeId,
-    UIA_SelectionItemPatternId, UIA_TabControlTypeId, UIA_ToggleToggleStatePropertyId, UiaRect,
+    UIA_IsRangeValuePatternAvailablePropertyId, UIA_IsSelectionItemPatternAvailablePropertyId,
+    UIA_ListControlTypeId, UIA_ListItemControlTypeId, UIA_MenuControlTypeId,
+    UIA_MenuItemControlTypeId, UIA_NamePropertyId, UIA_PaneControlTypeId,
+    UIA_RadioButtonControlTypeId, UIA_RangeValueMaximumPropertyId, UIA_RangeValueMinimumPropertyId,
+    UIA_RangeValuePatternId, UIA_RangeValueValuePropertyId, UIA_SelectionItemPatternId,
+    UIA_SliderControlTypeId, UIA_TabControlTypeId, UIA_ToggleToggleStatePropertyId, UiaRect,
     UiaRootObjectId,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
@@ -50,7 +53,8 @@ thread_local! {
     IRawElementProviderFragment,
     IRawElementProviderFragmentRoot,
     ISelectionItemProvider,
-    IExpandCollapseProvider
+    IExpandCollapseProvider,
+    IRangeValueProvider
 )]
 struct ProviderNode {
     state: Arc<State>,
@@ -116,6 +120,7 @@ fn control_type(role: A11yRole) -> i32 {
         A11yRole::CheckBox => UIA_CheckBoxControlTypeId.0,
         A11yRole::Menu => UIA_MenuControlTypeId.0,
         A11yRole::MenuItem => UIA_MenuItemControlTypeId.0,
+        A11yRole::Slider => UIA_SliderControlTypeId.0,
     }
 }
 
@@ -173,6 +178,15 @@ impl IRawElementProviderSimple_Impl for ProviderNode_Impl {
             .into();
             return simple.cast::<IExpandCollapseProvider>().map(Into::into);
         }
+        if patternid == UIA_RangeValuePatternId && node.value.is_some() {
+            let simple: IRawElementProviderSimple = ProviderNode {
+                state: self.state.clone(),
+                node: self.node,
+                root: self.root,
+            }
+            .into();
+            return simple.cast::<IRangeValueProvider>().map(Into::into);
+        }
         Err(no_element())
     }
 
@@ -206,6 +220,12 @@ impl IRawElementProviderSimple_Impl for ProviderNode_Impl {
                 matches!(node.role, A11yRole::ListItem | A11yRole::RadioButton).into()
             }
             UIA_IsExpandCollapsePatternAvailablePropertyId => node.expanded.is_some().into(),
+            UIA_IsRangeValuePatternAvailablePropertyId => node.value.is_some().into(),
+            UIA_RangeValueValuePropertyId => node
+                .value
+                .map_or_else(VARIANT::default, |value| f64::from(value).into()),
+            UIA_RangeValueMinimumPropertyId => f64::from(node.minimum).into(),
+            UIA_RangeValueMaximumPropertyId => f64::from(node.maximum).into(),
             _ => VARIANT::default(),
         })
     }
@@ -329,6 +349,40 @@ impl IExpandCollapseProvider_Impl for ProviderNode_Impl {
             Some(true) => ExpandCollapseState_Expanded,
             _ => ExpandCollapseState_Collapsed,
         })
+    }
+}
+
+impl IRangeValueProvider_Impl for ProviderNode_Impl {
+    fn SetValue(&self, _value: f64) -> Result<()> {
+        // The slider is driven from the widget tree, not from UIA.
+        Ok(())
+    }
+
+    fn Value(&self) -> Result<f64> {
+        Ok(self
+            .data()
+            .and_then(|node| node.value)
+            .map_or(0.0, f64::from))
+    }
+
+    fn IsReadOnly(&self) -> Result<windows::core::BOOL> {
+        Ok(false.into())
+    }
+
+    fn Maximum(&self) -> Result<f64> {
+        Ok(self.data().map_or(0.0, |node| f64::from(node.maximum)))
+    }
+
+    fn Minimum(&self) -> Result<f64> {
+        Ok(self.data().map_or(0.0, |node| f64::from(node.minimum)))
+    }
+
+    fn LargeChange(&self) -> Result<f64> {
+        Ok(10.0)
+    }
+
+    fn SmallChange(&self) -> Result<f64> {
+        Ok(1.0)
     }
 }
 

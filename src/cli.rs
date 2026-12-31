@@ -155,6 +155,7 @@ fn thumbs() {
             &rules,
             settings.privacy_mode,
             LIST_PREVIEW_WIDTH,
+            settings.glass_blur,
             || true,
         ) {
             Some((cw, ch, pixels)) => {

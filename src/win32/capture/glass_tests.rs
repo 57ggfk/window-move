@@ -97,11 +97,16 @@ fn glass_obscures_colored_lettering_at_display_sizes() {
 fn check_glass(color: u32, name: &str) {
     let render = |ink| {
         let (w, h, bytes) = fixture(ink)
-            .glass(Rect {
-                right: WIDTH,
-                bottom: HEIGHT,
-                ..Rect::default()
-            })
+            .glass(
+                Rect {
+                    right: WIDTH,
+                    bottom: HEIGHT,
+                    ..Rect::default()
+                },
+                // The strongest slider value is the privacy floor: it must keep
+                // every lettering assertion true.
+                GlassParams::for_blur(GLASS_BLUR_MAX),
+            )
             .unwrap();
         RgbaImage::from_raw(w, h, bytes).unwrap()
     };
@@ -173,4 +178,45 @@ fn check_glass(color: u32, name: &str) {
         );
         assert!((30..=145).contains(&residual));
     }
+}
+
+#[test]
+fn blur_slider_trades_clarity_for_privacy_monotonically() {
+    let full = Rect {
+        right: WIDTH,
+        bottom: HEIGHT,
+        ..Rect::default()
+    };
+    let render = |ink, blur| {
+        let surface = fixture(ink);
+        let bytes =
+            unsafe { std::slice::from_raw_parts(surface.bits, (WIDTH * HEIGHT * 4) as usize) };
+        let dib =
+            ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(WIDTH as u32, HEIGHT as u32, bytes)
+                .unwrap();
+        let (w, h, grid) = glass_grid(&dib, full, AERO.work_edge).unwrap();
+        glass_filter(&grid, w, h, GlassParams::for_blur(blur))
+    };
+    // The lettering residual is what the text still contributes at one blur
+    // strength: a stronger setting must never leave more of it behind.
+    let residual = |blur| {
+        let lettered = render(Some(0), blur);
+        let blank = render(None, blur);
+        lettered
+            .chunks_exact(4)
+            .zip(blank.chunks_exact(4))
+            .map(|(a, b)| i16::from(a[0]).abs_diff(i16::from(b[0])))
+            .max()
+            .unwrap()
+    };
+    let mut previous = u16::MAX;
+    for blur in [0, 20, 40, 60, 80, 100] {
+        let current = residual(blur);
+        assert!(
+            current <= previous,
+            "blur {blur} left more lettering than a clearer setting"
+        );
+        previous = current;
+    }
+    assert!(residual(GLASS_BLUR_MIN) > residual(GLASS_BLUR_MAX));
 }

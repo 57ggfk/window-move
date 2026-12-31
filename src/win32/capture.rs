@@ -28,6 +28,85 @@ pub const ICON_SIZE: i32 = 32;
 const PW_RENDERFULLCONTENT: u32 = 0x00000002;
 const DIB_RGB_COLORS: u32 = 0;
 
+/// Tuning for the privacy glass. Every radius is expressed in source pixels
+/// and every gain acts on already low-passed pixels, so no source detail
+/// above the blur radius can reach the output.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct GlassParams {
+    /// Working long edge. The frame is area-averaged down to this size once and
+    /// every later step runs at this resolution, so nothing is ever
+    /// reconstructed from a coarse mosaic grid.
+    pub work_edge: u32,
+    /// Box-blur radius in working pixels for the neutral component. Lettering
+    /// is mostly neutral contrast, so this is the radius that hides text.
+    pub luma_radius: u32,
+    /// Box-blur radius in working pixels for chroma. Kept tighter than the
+    /// neutral radius so color areas and outlines stay crisp.
+    pub chroma_radius: u32,
+    /// Box-blur passes. Three passes of a box approximate a gaussian.
+    pub passes: u32,
+    /// Saturation multiplier around the luma axis.
+    pub saturation: f32,
+    /// Multiplicative background gain. OpenGlass calls this `blurBalance`.
+    pub brightness: f32,
+    /// Contrast multiplier around mid grey. Only acts after the low-pass.
+    pub contrast: f32,
+    /// Aero afterglow: a tint added in proportion to luminance, as in the
+    /// OpenGlass colorization shader. Scaling by luminance keeps a pure black
+    /// window pure black while bright areas pick up the glass color.
+    pub afterglow: [f32; 3],
+    /// Emitted alpha. 255 keeps the source colors from any theme tint, which
+    /// is what removed the grey haze.
+    pub alpha: u8,
+}
+
+/// Slider range and default. The slider drives both radii together, so one
+/// value covers everything from a clear view to strong privacy.
+pub(crate) const GLASS_BLUR_MIN: u32 = 0;
+pub(crate) const GLASS_BLUR_MAX: u32 = 100;
+pub(crate) const GLASS_BLUR_DEFAULT: u32 = 40;
+
+/// Lowest slider value that still hides small lettering on the fixture.
+pub(crate) const GLASS_BLUR_WARNING: u32 = 30;
+
+pub(crate) const AERO: GlassParams = GlassParams {
+    work_edge: 512,
+    luma_radius: 9,
+    chroma_radius: 5,
+    passes: 3,
+    saturation: 1.60,
+    brightness: 1.10,
+    contrast: 1.12,
+    // BGRA order: a cool blue-grey glass tint.
+    afterglow: [0.10, 0.07, 0.03],
+    alpha: 255,
+};
+
+impl GlassParams {
+    /// Map a slider value to the filter. Lower values keep the window clearer
+    /// and let lettering through; higher values trade clarity for privacy.
+    pub(crate) fn for_blur(blur: u32) -> Self {
+        let blur = blur.clamp(GLASS_BLUR_MIN, GLASS_BLUR_MAX);
+        // 0 -> luma 3 / chroma 2, 100 -> luma 22 / chroma 28. The chroma radius
+        // outgrows the neutral one towards the private end: a wide chroma blur
+        // is what keeps saturated lettering from surviving the neutral blur,
+        // and a wider neutral blur only flattens the color areas.
+        let luma = 3 + blur * 19 / 100;
+        let chroma = 2 + blur * 26 / 100;
+        Self {
+            luma_radius: luma,
+            chroma_radius: chroma,
+            // Saturation and contrast stay high at every setting: they act on
+            // the low-passed planes, so they never bring lettering back, and
+            // dropping them at the private end only washed the colors out.
+            saturation: 1.60,
+            contrast: 1.12,
+            brightness: 1.10,
+            ..AERO
+        }
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     pub(crate) static PRINTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -139,44 +218,175 @@ impl Surface {
         Some((width as u32, height as u32, output.pixels()?.to_vec()))
     }
 
-    fn glass(&self, frame: Rect) -> Option<(u32, u32, Vec<u8>)> {
+    fn glass_grid(&self, frame: Rect, work_edge: u32) -> Option<(u32, u32, Vec<u8>)> {
         // Borrow the temporary BGRA DIB. Never copy the full frame into a
         // thumbnail, even for tiny windows or a high-DPI layout.
-        let width = frame.width() as u32;
-        let height = frame.height() as u32;
         let dib = ImageBuffer::<Rgba<u8>, _>::from_raw(
             self.width as u32,
             self.height as u32,
             self.pixels()?,
         )?;
-        let source = imageops::crop_imm(&dib, frame.left as u32, frame.top as u32, width, height);
-        let edge = width.max(height);
-        let fit = |n: u32, limit: u32| {
-            let scaled = u64::from(n) * u64::from(limit) + u64::from(edge / 2);
-            (scaled / u64::from(edge)).max(1) as u32
-        };
-        // Keep at least 32 source pixels per long-edge cell on small windows.
-        let grid = (edge / 32).clamp(1, 25);
-        let mut cells = imageops::thumbnail(&*source, fit(width, grid), fit(height, grid));
-        for pixel in cells.pixels_mut() {
-            pixel[3] = 255;
+        glass_grid(&dib, frame, work_edge)
+    }
+
+    fn glass(&self, frame: Rect, params: GlassParams) -> Option<(u32, u32, Vec<u8>)> {
+        let (width, height, grid) = self.glass_grid(frame, params.work_edge)?;
+        Some((width, height, glass_filter(&grid, width, height, params)))
+    }
+}
+
+/// Area-average a BGRA frame down to the working size. The result is the only
+/// input the blur ever reads, so it can be cached and re-filtered at any blur
+/// strength without capturing the window again.
+pub(crate) fn glass_grid(
+    dib: &ImageBuffer<Rgba<u8>, &[u8]>,
+    frame: Rect,
+    work_edge: u32,
+) -> Option<(u32, u32, Vec<u8>)> {
+    let width = frame.width() as u32;
+    let height = frame.height() as u32;
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let source = imageops::crop_imm(dib, frame.left as u32, frame.top as u32, width, height);
+    let edge = width.max(height);
+    let fit = |n: u32, limit: u32| {
+        let scaled = u64::from(n) * u64::from(limit) + u64::from(edge / 2);
+        (scaled / u64::from(edge)).max(1) as u32
+    };
+    // One area average to the working size. Never upscale a small window: the
+    // averaged frame already holds everything the blur can pass.
+    let work = work_edge.max(1).min(edge);
+    let (w, h) = (fit(width, work), fit(height, work));
+    let mut grid: ImageBuffer<Rgba<u8>, Vec<u8>> = imageops::thumbnail(&*source, w, h);
+    for pixel in grid.pixels_mut() {
+        // BI_RGB's fourth byte is reserved and must not average into anything.
+        pixel[3] = 255;
+    }
+    Some((w, h, grid.into_raw()))
+}
+
+/// Low-pass and grade an already averaged grid. The grid is split into a
+/// neutral and a chroma plane; the neutral plane is blurred wider than the
+/// offsets, so lettering contrast collapses while colored areas and their
+/// edges stay tight.
+pub(crate) fn glass_filter(grid: &[u8], width: u32, height: u32, params: GlassParams) -> Vec<u8> {
+    let count = (width * height) as usize;
+    let mut neutral = vec![0f32; count];
+    let mut offsets = vec![[0f32; 3]; count];
+    for (index, pixel) in grid.chunks_exact(4).take(count).enumerate() {
+        let channels = [
+            f32::from(pixel[0]),
+            f32::from(pixel[1]),
+            f32::from(pixel[2]),
+        ];
+        let luma = 0.114 * channels[0] + 0.587 * channels[1] + 0.299 * channels[2];
+        neutral[index] = luma;
+        offsets[index] = [channels[0] - luma, channels[1] - luma, channels[2] - luma];
+    }
+    box_blur(
+        &mut neutral,
+        width,
+        height,
+        params.luma_radius,
+        params.passes,
+    );
+    for channel in 0..3 {
+        let mut plane: Vec<f32> = offsets.iter().map(|offset| offset[channel]).collect();
+        box_blur(
+            &mut plane,
+            width,
+            height,
+            params.chroma_radius,
+            params.passes,
+        );
+        for (offset, value) in offsets.iter_mut().zip(plane) {
+            offset[channel] = value;
         }
-        // Keep color boundaries tighter than the neutral component shared by
-        // all three channels. Both blurs work only on the reduced grid.
-        let mut color = imageops::blur(&cells, 0.85);
-        let soft = imageops::blur(&cells, 1.10);
-        let sum = |p: &Rgba<u8>| i16::from(p[0]) + i16::from(p[1]) + i16::from(p[2]);
-        for (pixel, smooth) in color.pixels_mut().zip(soft.pixels()) {
-            // Replace the mean with the softer one to obscure text contrast.
-            let offset = (sum(smooth) - sum(pixel)) / 3;
-            for channel in &mut pixel.0[..3] {
-                *channel = (i16::from(*channel) + offset).clamp(0, 255) as u8;
+    }
+
+    let mut out = vec![0u8; count * 4];
+    for (index, pixel) in out.chunks_exact_mut(4).enumerate() {
+        let luma = neutral[index];
+        let mut channels = [
+            luma + offsets[index][0],
+            luma + offsets[index][1],
+            luma + offsets[index][2],
+        ];
+        grade(&mut channels, params);
+        pixel[0] = channels[0] as u8;
+        pixel[1] = channels[1] as u8;
+        pixel[2] = channels[2] as u8;
+        pixel[3] = params.alpha;
+    }
+    out
+}
+
+/// Privacy glass over a BGRA buffer: average to the working size once, then
+/// low-pass and grade. Every step runs at the working resolution, so the
+/// output has no mosaic steps and no source detail above the neutral radius
+/// survives.
+pub(crate) fn glass_pixels(
+    dib: &ImageBuffer<Rgba<u8>, &[u8]>,
+    frame: Rect,
+    params: GlassParams,
+) -> Option<(u32, u32, Vec<u8>)> {
+    let (width, height, grid) = glass_grid(dib, frame, params.work_edge)?;
+    Some((width, height, glass_filter(&grid, width, height, params)))
+}
+
+/// Separable box blur with clamped edges, repeated `passes` times. A running
+/// prefix sum keeps each pass linear in the pixel count.
+fn box_blur(plane: &mut [f32], width: u32, height: u32, radius: u32, passes: u32) {
+    if radius == 0 || passes == 0 || width == 0 || height == 0 {
+        return;
+    }
+    let (w, h, r) = (width as usize, height as usize, radius as usize);
+    let mut scratch = vec![0f32; plane.len()];
+    let mut prefix = vec![0f32; w.max(h) + 1];
+    for _ in 0..passes {
+        // Horizontal pass.
+        for y in 0..h {
+            let row = y * w;
+            prefix[0] = 0.0;
+            for x in 0..w {
+                prefix[x + 1] = prefix[x] + plane[row + x];
             }
-            pixel[3] = 194;
+            for x in 0..w {
+                let left = x.saturating_sub(r);
+                let right = (x + r).min(w - 1);
+                scratch[row + x] = (prefix[right + 1] - prefix[left]) / (right - left + 1) as f32;
+            }
         }
-        let (w, h) = (fit(width, 256), fit(height, 256));
-        let glass = imageops::resize(&color, w, h, imageops::FilterType::Triangle);
-        Some((w, h, glass.into_raw()))
+        // Vertical pass.
+        for x in 0..w {
+            prefix[0] = 0.0;
+            for y in 0..h {
+                prefix[y + 1] = prefix[y] + scratch[y * w + x];
+            }
+            for y in 0..h {
+                let top = y.saturating_sub(r);
+                let bottom = (y + r).min(h - 1);
+                plane[y * w + x] = (prefix[bottom + 1] - prefix[top]) / (bottom - top + 1) as f32;
+            }
+        }
+    }
+}
+
+/// Grade one low-passed BGRA triple following the Aero colorization shader in
+/// OpenGlass: saturate around the luma axis, lift contrast around mid grey,
+/// scale the background by `brightness` and add `afterglow` in proportion to
+/// luminance. Every term is zero at zero luminance, so a pure black window
+/// stays pure black.
+fn grade(channels: &mut [f32; 3], params: GlassParams) {
+    let luma = 0.114 * channels[0] + 0.587 * channels[1] + 0.299 * channels[2];
+    for (index, channel) in channels.iter_mut().enumerate() {
+        let saturated = luma + (*channel - luma) * params.saturation;
+        let contrasted = 127.5 + (saturated - 127.5) * params.contrast;
+        let glow = luma * params.afterglow[index];
+        *channel = (contrasted * params.brightness + glow)
+            .round()
+            .clamp(0.0, 255.0);
     }
 }
 
@@ -205,15 +415,16 @@ pub(crate) fn capture_allowed(hwnd: HWND) -> bool {
     }
 }
 
-pub fn capture_window(
+/// Print a window into an off-screen surface after the same permission and
+/// geometry checks the capture path has always applied. The returned rectangle
+/// is the visible source area inside that surface.
+fn print_surface(
     win: &WindowInfo,
     rules: &[IgnoreRule],
-    mode: PrivacyMode,
-    max_width: i32,
-    active: impl Fn() -> bool,
-) -> Option<(u32, u32, Vec<u8>)> {
+    active: &impl Fn() -> bool,
+) -> Option<(Surface, Rect)> {
     let hwnd = win.hwnd;
-    if mode == PrivacyMode::Hidden || !active() || !may_capture(win, rules) {
+    if !active() || !may_capture(win, rules) {
         return None;
     }
     let physical = frame::PhysicalPixels::enter();
@@ -231,11 +442,62 @@ pub fn capture_window(
     {
         return None;
     }
+    Some((surface, before.source))
+}
+
+/// A captured window averaged to the glass working size. The blur and grade
+/// read only this grid, so a stored grid can be re-filtered at another blur
+/// strength without printing the window again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GlassGrid {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+}
+
+impl GlassGrid {
+    pub fn filter(&self, params: GlassParams) -> (u32, u32, Vec<u8>) {
+        (
+            self.width,
+            self.height,
+            glass_filter(&self.pixels, self.width, self.height, params),
+        )
+    }
+}
+
+/// Capture only the averaged grid, so the caller can re-filter it at any blur
+/// strength without printing the window again.
+pub fn capture_glass_grid(
+    win: &WindowInfo,
+    rules: &[IgnoreRule],
+    active: impl Fn() -> bool,
+) -> Option<GlassGrid> {
+    let (surface, source) = print_surface(win, rules, &active)?;
+    let (width, height, pixels) = surface.glass_grid(source, AERO.work_edge)?;
+    Some(GlassGrid {
+        width,
+        height,
+        pixels,
+    })
+}
+
+pub fn capture_window(
+    win: &WindowInfo,
+    rules: &[IgnoreRule],
+    mode: PrivacyMode,
+    max_width: i32,
+    blur: u32,
+    active: impl Fn() -> bool,
+) -> Option<(u32, u32, Vec<u8>)> {
+    if mode == PrivacyMode::Hidden {
+        return None;
+    }
+    let (surface, source) = print_surface(win, rules, &active)?;
     // BI_RGB's fourth byte is reserved. Neither it nor black RGB identifies padding.
     if mode == PrivacyMode::Glass {
-        surface.glass(before.source)
+        surface.glass(source, GlassParams::for_blur(blur))
     } else {
-        surface.thumbnail(before.source, max_width)
+        surface.thumbnail(source, max_width)
     }
 }
 
@@ -563,19 +825,44 @@ mod tests {
                 pixel[..3].copy_from_slice(&color);
             }
             surface
-                .glass(Rect {
-                    right: 512,
-                    bottom: 256,
-                    ..Rect::default()
-                })
+                .glass(
+                    Rect {
+                        right: 512,
+                        bottom: 256,
+                        ..Rect::default()
+                    },
+                    AERO,
+                )
                 .unwrap()
         };
         let (width, height, pixels) = sample(false);
-        assert_eq!((width, height), (256, 128));
-        assert_eq!(pixels, sample(true).2);
-        assert!(pixels[0] > pixels[2] + 100);
-        assert!(pixels[1022] > pixels[1020] + 100);
-        assert!(pixels.chunks_exact(4).all(|p| (150..220).contains(&p[3])));
+        assert_eq!((width, height), (512, 256));
+        let at = |x: u32, y: u32| {
+            let offset = ((y * width + x) * 4) as usize;
+            &pixels[offset..offset + 4]
+        };
+        // The left half is blue-dominant and the right half red-dominant in
+        // the BGRA DIB. A one-pixel alternation is below the working
+        // resolution: inverting its phase moves the single sample that lands
+        // on the colour boundary, which is worth a couple of levels and
+        // nothing more.
+        let inverted = sample(true).2;
+        let mut largest = 0;
+        for y in 0..height as usize {
+            for x in 0..width as usize {
+                let offset = (y * width as usize + x) * 4;
+                for channel in 0..3 {
+                    largest =
+                        largest.max(pixels[offset + channel].abs_diff(inverted[offset + channel]));
+                }
+            }
+        }
+        assert!(largest <= 16, "alternation leaked {largest}");
+        assert!(at(width / 4, height / 2)[0] > at(width / 4, height / 2)[2] + 100);
+        assert!(at(width * 3 / 4, height / 2)[2] > at(width * 3 / 4, height / 2)[0] + 100);
+        assert!(pixels
+            .chunks_exact(4)
+            .all(|p| p[3] == AERO.alpha && p[3] > 220));
         for (w, h) in [(2, 2), (1, 900), (900, 1), (200, 400)] {
             let surface = Surface::new(w, h).unwrap();
             let bytes =
@@ -586,11 +873,13 @@ mod tests {
                 bottom: h,
                 ..Rect::default()
             };
-            let (_, _, black) = surface.glass(full).unwrap();
-            assert!(black.chunks_exact(4).all(|p| p[0] <= 3 && p[3] == 194));
+            let (_, _, black) = surface.glass(full, AERO).unwrap();
+            assert!(black
+                .chunks_exact(4)
+                .all(|p| p[0] <= 3 && p[1] <= 3 && p[2] <= 3 && p[3] == AERO.alpha));
             unsafe { std::ptr::write_bytes(surface.bits, 100, (w * h * 4) as usize) };
-            let (width, height, _) = surface.glass(full).unwrap();
-            assert_eq!(width.max(height), 256);
+            let (width, height, _) = surface.glass(full, AERO).unwrap();
+            assert_eq!(width.max(height), AERO.work_edge.min(w.max(h) as u32));
             assert!(width.min(height) >= 1);
         }
     }
@@ -624,9 +913,11 @@ mod tests {
             }
             assert_eq!(bytes[((h / 2 * w + w / 2) * 4) as usize], 0);
         }
-        let (w, h, pixels) = surface.glass(source).unwrap();
-        assert_eq!((w, h), (256, 179));
-        assert!(pixels.chunks_exact(4).all(|p| p[0] < 50 && p[3] == 194));
+        let (w, h, pixels) = surface.glass(source, AERO).unwrap();
+        assert_eq!((w, h), (100, 70));
+        assert!(pixels
+            .chunks_exact(4)
+            .all(|p| p[0] < 50 && p[3] == AERO.alpha));
     }
 
     #[test]

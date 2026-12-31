@@ -294,15 +294,31 @@ impl Preview {
         source: Source,
         width: i32,
         icon_width: i32,
+        blur: u32,
         active: impl Fn() -> bool,
-    ) -> Self {
+    ) -> (Self, Option<std::sync::Arc<win32::GlassGrid>>) {
         let mode = match source {
-            Source::Icon | Source::Hidden => return Self::icon_only(win, source, icon_width),
+            Source::Icon | Source::Hidden => {
+                return (Self::icon_only(win, source, icon_width), None)
+            }
             Source::Glass => PrivacyMode::Glass,
             Source::Normal => PrivacyMode::Normal,
         };
+        if source == Source::Glass {
+            return match win32::capture_glass_grid(win, rules, &active) {
+                Some(grid) => {
+                    let grid = std::sync::Arc::new(grid);
+                    let (frame, _) = Self::from_grid(&grid, blur);
+                    (frame, Some(grid))
+                }
+                None if active() && win32::is_managed(win, rules) => {
+                    (Self::icon_only(win, source, icon_width), None)
+                }
+                None => (Self::icon(source, None), None),
+            };
+        }
         if let Some((width, height, mut pixels)) =
-            win32::capture_window(win, rules, mode, width, &active)
+            win32::capture_window(win, rules, mode, width, blur, &active)
         {
             for pixel in pixels.chunks_exact_mut(4) {
                 pixel.swap(0, 2);
@@ -311,13 +327,26 @@ impl Preview {
                 }
             }
             let handle = image::Handle::from_rgba(width, height, pixels);
-            return Self::shared(source, handle);
+            return (Self::shared(source, handle), None);
         }
         if active() && win32::is_managed(win, rules) {
-            Self::icon_only(win, source, icon_width)
+            (Self::icon_only(win, source, icon_width), None)
         } else {
-            Self::icon(source, None)
+            (Self::icon(source, None), None)
         }
+    }
+
+    /// Filter a stored glass grid at one blur strength.
+    fn from_grid(
+        grid: &win32::GlassGrid,
+        blur: u32,
+    ) -> (Self, Option<std::sync::Arc<win32::GlassGrid>>) {
+        let (width, height, mut pixels) = grid.filter(win32::GlassParams::for_blur(blur));
+        for pixel in pixels.chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+        }
+        let handle = image::Handle::from_rgba(width, height, pixels);
+        (Self::shared(Source::Glass, handle), None)
     }
 
     fn icon_only(win: &WindowInfo, source: Source, width: i32) -> Self {
@@ -330,6 +359,9 @@ impl Preview {
 #[derive(Default)]
 pub(super) struct PreviewCache {
     pub(super) frames: HashMap<usize, Preview>,
+    /// Averaged glass sources, so the blur slider can re-filter a preview
+    /// without printing the window again.
+    pub(super) grids: HashMap<usize, std::sync::Arc<win32::GlassGrid>>,
     pub(super) requests: HashMap<usize, PreviewRequest>,
     pub(super) generation: u64,
     pub(super) revision: u64,
@@ -343,6 +375,7 @@ impl PreviewCache {
         self.recheck.store(false, Ordering::Relaxed);
         self.settling.clear();
         self.frames.clear();
+        self.grids.clear();
         self.requests.clear();
         self.revision += 1;
     }
@@ -352,7 +385,34 @@ impl PreviewCache {
         if self.frames.remove(&hwnd).is_some() {
             self.revision += 1;
         }
+        self.grids.remove(&hwnd);
         self.requests.remove(&hwnd);
+    }
+
+    /// Re-filter every stored glass source at a new blur strength. Returns
+    /// whether any preview changed.
+    pub(super) fn refilter(&mut self, blur: u32) -> bool {
+        let mut changed = false;
+        for (hwnd, grid) in &self.grids {
+            let Some(frame) = self.frames.get_mut(hwnd) else {
+                continue;
+            };
+            if !frame.captured || frame.source != Source::Glass {
+                continue;
+            }
+            let (width, height, mut pixels) = grid.filter(win32::GlassParams::for_blur(blur));
+            for pixel in pixels.chunks_exact_mut(4) {
+                pixel.swap(0, 2);
+            }
+            let handle = image::Handle::from_rgba(width, height, pixels);
+            frame.list = handle.clone();
+            frame.layout = handle;
+            changed = true;
+        }
+        if changed {
+            self.revision += 1;
+        }
+        changed
     }
 
     pub(super) fn retain_windows(&mut self, windows: &[WindowInfo]) {
@@ -469,6 +529,7 @@ impl App {
         hwnd: usize,
         generation: u64,
         frame: Preview,
+        grid: Option<std::sync::Arc<win32::GlassGrid>>,
     ) -> Task<Message> {
         let Some(request) = self.previews.requests.get(&hwnd) else {
             return Task::none();
@@ -497,7 +558,16 @@ impl App {
             self.previews.remove(hwnd);
             return Task::none();
         }
-        self.previews.accept(hwnd, generation, frame);
+        if self.previews.accept(hwnd, generation, frame) {
+            match grid {
+                Some(grid) => {
+                    self.previews.grids.insert(hwnd, grid);
+                }
+                None => {
+                    self.previews.grids.remove(&hwnd);
+                }
+            }
+        }
         Task::none()
     }
 
@@ -736,6 +806,7 @@ impl App {
             self.previews.requests.insert(hwnd, request);
             let win = win.clone();
             let rules = self.ignore_rules.clone();
+            let blur = self.glass_blur;
             tasks.push(
                 Task::future(async move {
                     let active = || {
@@ -751,11 +822,11 @@ impl App {
                     }
                     let frame = match kind {
                         RequestKind::Frame => {
-                            Preview::capture(&win, &rules, source, width, icon_width, &active)
+                            Preview::capture(&win, &rules, source, width, icon_width, blur, &active)
                         }
-                        RequestKind::IconOnly => Preview::icon_only(&win, source, width),
+                        RequestKind::IconOnly => (Preview::icon_only(&win, source, width), None),
                     };
-                    active().then_some(Message::PreviewReady(hwnd, generation, frame))
+                    active().then_some(Message::PreviewReady(hwnd, generation, frame.0, frame.1))
                 })
                 .and_then(Task::done),
             );
@@ -1840,4 +1911,52 @@ fn cross_screen_move_refreshes_only_the_target_without_waiting() {
     assert!(!app.previews.requests.contains_key(&11));
     assert_eq!(app.previews.settling.len(), 1);
     assert_eq!(app.previews.requests[&22].generation, other);
+}
+
+#[test]
+fn blur_slider_refilters_cached_glass_sources_without_printing() {
+    let grid = win32::GlassGrid {
+        width: 8,
+        height: 8,
+        // A left blue half and a right red half in BGRA.
+        pixels: (0..64)
+            .flat_map(|index| {
+                let x = index % 8;
+                if x < 4 {
+                    [200u8, 40, 20, 255]
+                } else {
+                    [20, 40, 200, 255]
+                }
+            })
+            .collect(),
+    };
+    let mut cache = PreviewCache {
+        source: Source::Glass,
+        ..PreviewCache::default()
+    };
+    let mut frame = captured_preview();
+    frame.source = Source::Glass;
+    cache.frames.insert(11, frame);
+    cache.grids.insert(11, std::sync::Arc::new(grid));
+    let revision = cache.revision;
+
+    assert!(cache.refilter(win32::GLASS_BLUR_MIN));
+    let clear = cache.frames[&11].list.clone();
+    assert!(
+        cache.revision > revision,
+        "refilter did not bump the revision"
+    );
+    assert!(cache.refilter(win32::GLASS_BLUR_MAX));
+    let private = cache.frames[&11].list.clone();
+    assert_ne!(clear, private, "the slider did not change the preview");
+    assert_eq!(cache.frames[&11].list, cache.frames[&11].layout);
+
+    // A window without a stored source cannot be re-filtered.
+    let mut other = PreviewCache::default();
+    other.frames.insert(22, captured_preview());
+    assert!(!other.refilter(win32::GLASS_BLUR_DEFAULT));
+    assert!(other.grids.is_empty());
+    // Removing a window drops its source as well.
+    cache.remove(11);
+    assert!(cache.grids.is_empty());
 }

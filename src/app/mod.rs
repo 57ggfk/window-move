@@ -134,6 +134,10 @@ enum Message {
     RemoveIgnoreRule(IgnoreRule),
     HideSelected,
     PrivacySelected(PrivacyMode),
+    /// Live slider value. Re-filters cached glass sources without recapturing.
+    GlassBlurChanged(u32),
+    /// Persist the slider value once the drag ends.
+    GlassBlurReleased,
     LanguageSelected(LanguageMode),
     ToggleStartup,
     CloseActionSelected(crate::settings::CloseAction),
@@ -195,7 +199,12 @@ enum Message {
         reordered: bool,
     },
     ForegroundChanged(Option<WindowTarget>),
-    PreviewReady(usize, u64, Preview),
+    PreviewReady(
+        usize,
+        u64,
+        Preview,
+        Option<std::sync::Arc<crate::win32::GlassGrid>>,
+    ),
     CheckPreviews(std::time::Instant),
 }
 
@@ -247,6 +256,8 @@ struct App {
     ignore_input: String,
     ignore_rules: Vec<IgnoreRule>,
     privacy_mode: PrivacyMode,
+    /// Frosted glass blur strength from the settings slider.
+    glass_blur: u32,
     language_mode: LanguageMode,
     language: Language,
     startup_mode: crate::settings::StartupMode,
@@ -287,6 +298,7 @@ impl App {
             ignore_input: settings.ignore_rules.join(";"),
             ignore_rules: parse_rules(&settings.ignore_rules.join(";")),
             privacy_mode: settings.privacy_mode,
+            glass_blur: settings.glass_blur,
             close_action: settings.close_action,
             tray_hint_shown: settings.tray_hint_shown,
             language_mode: settings.language,

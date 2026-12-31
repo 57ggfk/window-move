@@ -1013,7 +1013,12 @@ fn desktop_layout_toolbar_maximize_restore_refreshes_only_the_target() {
     assert!(!app.previews.frames.contains_key(&target));
     assert_eq!(PRINTS.get(), 0, "printed during maximize animation");
     assert_eq!(app.previews.requests[&other].generation, sibling);
-    let _ = app.update(Message::PreviewReady(target, old_generation, old_frame));
+    let _ = app.update(Message::PreviewReady(
+        target,
+        old_generation,
+        old_frame,
+        None,
+    ));
     assert!(!app.previews.frames.contains_key(&target));
     std::thread::sleep(Duration::from_millis(400));
 

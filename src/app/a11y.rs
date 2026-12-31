@@ -17,6 +17,7 @@ pub(crate) enum A11yRole {
     CheckBox,
     Menu,
     MenuItem,
+    Slider,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,6 +33,10 @@ pub(crate) struct A11yNode {
     pub(crate) selected: bool,
     pub(crate) expanded: Option<bool>,
     pub(crate) hwnd: Option<usize>,
+    /// Range value for sliders.
+    pub(crate) value: Option<u32>,
+    pub(crate) minimum: u32,
+    pub(crate) maximum: u32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -54,6 +59,9 @@ impl A11yTree {
                 selected: false,
                 expanded: None,
                 hwnd: None,
+                value: None,
+                minimum: 0,
+                maximum: 0,
             }],
         }
     }
@@ -98,11 +106,15 @@ impl A11yTree {
                     | A11yRole::Button
                     | A11yRole::CheckBox
                     | A11yRole::RadioButton
+                    | A11yRole::Slider
             ),
             focused: false,
             selected: false,
             expanded: None,
             hwnd: None,
+            value: None,
+            minimum: 0,
+            maximum: 0,
         });
         if let Some(parent) = parent {
             self.nodes[parent].children.push(index);
@@ -441,6 +453,24 @@ impl App {
                 );
                 tree.nodes[node].selected = self.close_action == action;
             }
+            let blur = tree.push(
+                Some(side_panel),
+                "window-move:settings:glass-blur",
+                format!(
+                    "{} · {} {}",
+                    self.tr("glass_blur"),
+                    self.glass_blur,
+                    if self.glass_blur < crate::win32::GLASS_BLUR_WARNING {
+                        self.tr("glass_blur_warning")
+                    } else {
+                        ""
+                    }
+                ),
+                A11yRole::Slider,
+            );
+            tree.nodes[blur].value = Some(self.glass_blur);
+            tree.nodes[blur].minimum = crate::win32::GLASS_BLUR_MIN;
+            tree.nodes[blur].maximum = crate::win32::GLASS_BLUR_MAX;
         } else if self.hidden_panel {
             self.hidden_accessibility(&mut tree, side_panel);
         } else if self.offscreen_panel {
@@ -697,6 +727,45 @@ mod tests {
             assert!(hide_restore.enabled && hide_restore.focusable);
             assert!(hide_restore.name.contains(restore));
             assert!(!get("toggle-reset").enabled && !get("toggle-reset").focusable);
+        }
+    }
+
+    #[test]
+    fn settings_expose_the_blur_slider_range_value_and_warning() {
+        let mut app = App::default();
+        assert!(app
+            .accessibility_tree()
+            .find("window-move:settings:glass-blur")
+            .is_none());
+        app.settings = Some(crate::app::view::Section::ForegroundHotKey);
+        for (language, label, warning) in [
+            (Language::ZhCn, "毛玻璃模糊度", "文字可能可辨"),
+            (Language::ZhTw, "毛玻璃模糊度", "文字可能可辨"),
+            (
+                Language::En,
+                "Frosted blur",
+                "text in the window may be readable",
+            ),
+        ] {
+            app.language = language;
+            // A low value carries the readability warning in its name.
+            app.glass_blur = crate::win32::GLASS_BLUR_WARNING - 1;
+            let tree = app.accessibility_tree();
+            let node = &tree.nodes[tree.find("window-move:settings:glass-blur").unwrap()];
+            assert_eq!(node.role, A11yRole::Slider);
+            assert!(node.focusable && node.enabled);
+            assert!(node.name.contains(label), "{}", node.name);
+            assert!(node.name.contains(warning), "{}", node.name);
+            assert_eq!(node.value, Some(app.glass_blur));
+            assert_eq!(node.minimum, crate::win32::GLASS_BLUR_MIN);
+            assert_eq!(node.maximum, crate::win32::GLASS_BLUR_MAX);
+            // A private value drops the warning but keeps the range.
+            app.glass_blur = crate::win32::GLASS_BLUR_MAX;
+            let tree = app.accessibility_tree();
+            let node = &tree.nodes[tree.find("window-move:settings:glass-blur").unwrap()];
+            assert!(node.name.contains(label));
+            assert!(!node.name.contains(warning), "{}", node.name);
+            assert_eq!(node.value, Some(crate::win32::GLASS_BLUR_MAX));
         }
     }
 
