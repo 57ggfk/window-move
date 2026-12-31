@@ -34,6 +34,7 @@ fn capture(target: WindowTarget, width: i32) -> Option<(u32, u32, Vec<u8>)> {
         &[],
         PrivacyMode::Normal,
         width,
+        GLASS_BLUR_DEFAULT,
         || true,
     )
 }
@@ -148,16 +149,23 @@ fn desktop_preview_rejects_resize_during_print() {
     let fixture = Fixture::new(0x00cf0000, 0);
     let win = window_info(target(fixture.0));
     PRINTS.set(0);
-    let result = capture_window(&win, &[], PrivacyMode::Normal, 320, || {
-        // The collector rechecks cancellation immediately after PrintWindow.
-        if PRINTS.get() == 1 {
-            assert_ne!(
-                unsafe { SetWindowPos(fixture.0, 0, 64, 64, 525, 450, 0x14) },
-                0
-            );
-        }
-        true
-    });
+    let result = capture_window(
+        &win,
+        &[],
+        PrivacyMode::Normal,
+        320,
+        GLASS_BLUR_DEFAULT,
+        || {
+            // The collector rechecks cancellation immediately after PrintWindow.
+            if PRINTS.get() == 1 {
+                assert_ne!(
+                    unsafe { SetWindowPos(fixture.0, 0, 64, 64, 525, 450, 0x14) },
+                    0
+                );
+            }
+            true
+        },
+    );
     assert_eq!(PRINTS.get(), 1);
     assert!(result.is_none());
     assert!(capture(win.target(), 320).is_some());

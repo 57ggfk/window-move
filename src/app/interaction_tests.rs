@@ -143,7 +143,7 @@ fn hiding_manager_stops_observation_and_discards_pending_and_late_captures() {
         captured: true,
         icon: None,
     };
-    let _ = app.update(Message::PreviewReady(7, generation, late.clone()));
+    let _ = app.update(Message::PreviewReady(7, generation, late.clone(), None));
     let _ = app.update(Message::DesktopWindowListChanged);
     let _ = app.update(Message::DesktopScreensChanged(Vec::new()));
     assert_eq!(app.windows.len(), 1);
@@ -154,7 +154,7 @@ fn hiding_manager_stops_observation_and_discards_pending_and_late_captures() {
     app.manager_state = lifecycle::ManagerState::Visible;
     assert_eq!(app.subscription().units(), subscriptions);
     assert_eq!(app.capture_previews().units(), 1);
-    let _ = app.update(Message::PreviewReady(7, generation, late));
+    let _ = app.update(Message::PreviewReady(7, generation, late, None));
     assert!(app.previews.frames.is_empty());
 }
 

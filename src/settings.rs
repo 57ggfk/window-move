@@ -147,6 +147,8 @@ pub struct Settings {
     pub tray_hint_shown: bool,
     pub ignore_rules: Vec<String>,
     pub privacy_mode: PrivacyMode,
+    /// Frosted glass blur strength, 0 (clearest) to 100 (most private).
+    pub glass_blur: u32,
     pub thumb: ThumbnailMode,
     pub direction: LayoutDirection,
 }
@@ -168,6 +170,7 @@ impl Default for Settings {
             tray_hint_shown: false,
             ignore_rules: Vec::new(),
             privacy_mode: PrivacyMode::Normal,
+            glass_blur: crate::win32::GLASS_BLUR_DEFAULT,
             thumb: ThumbnailMode::Large,
             direction: LayoutDirection::Auto,
         }
@@ -233,6 +236,12 @@ impl Settings {
                 }
                 "privacy_mode" => private = value.eq_ignore_ascii_case("true"),
                 "frosted_glass" => frosted_glass = value.eq_ignore_ascii_case("true"),
+                "glass_blur" => {
+                    if let Ok(parsed) = value.parse::<u32>() {
+                        settings.glass_blur = parsed
+                            .clamp(crate::win32::GLASS_BLUR_MIN, crate::win32::GLASS_BLUR_MAX);
+                    }
+                }
                 "thumb_mode" => settings.thumb = ThumbnailMode::parse(value),
                 "layout_direction" => {
                     settings.direction = match value.to_ascii_lowercase().as_str() {
@@ -263,7 +272,7 @@ impl Settings {
             "toggle={}\ntoggle_enabled={}\nmove_foreground={}\nmove_foreground_enabled={}\n\
              hide_foreground={}\nhide_foreground_enabled={}\ntheme={}\nlanguage={}\nstartup={}\n\
              close_action={}\ntray_hint_shown={}\nignore_rules={}\nprivacy_mode={}\n\
-             frosted_glass={}\nthumb_mode={}\nlayout_direction={}\n",
+             frosted_glass={}\nglass_blur={}\nthumb_mode={}\nlayout_direction={}\n",
             hotkeys.to_storage(),
             self.toggle_enabled,
             self.move_foreground
@@ -280,6 +289,7 @@ impl Settings {
             self.ignore_rules.join(";"),
             self.privacy_mode != PrivacyMode::Normal,
             self.privacy_mode == PrivacyMode::Glass,
+            self.glass_blur,
             self.thumb.storage(),
             match self.direction {
                 LayoutDirection::Auto => "auto",
@@ -437,6 +447,26 @@ mod tests {
             Settings::parse("privacy_mode=false").privacy_mode,
             PrivacyMode::Normal
         );
+    }
+
+    #[test]
+    fn glass_blur_round_trips_clamps_and_defaults() {
+        use crate::win32::{GLASS_BLUR_DEFAULT, GLASS_BLUR_MAX, GLASS_BLUR_MIN};
+        // A file written before the slider existed keeps the default.
+        assert_eq!(Settings::parse("").glass_blur, GLASS_BLUR_DEFAULT);
+        assert_eq!(Settings::default().glass_blur, GLASS_BLUR_DEFAULT);
+        for (text, expected) in [
+            ("glass_blur=0", GLASS_BLUR_MIN),
+            ("glass_blur=100", GLASS_BLUR_MAX),
+            ("glass_blur= 55 ", 55),
+            ("glass_blur=250", GLASS_BLUR_MAX),
+            ("glass_blur=invalid", GLASS_BLUR_DEFAULT),
+        ] {
+            assert_eq!(Settings::parse(text).glass_blur, expected, "{text}");
+        }
+        let saved = Settings::parse("glass_blur=25");
+        assert!(saved.serialize().contains("glass_blur=25\n"));
+        assert_eq!(Settings::parse(&saved.serialize()), saved);
     }
 
     #[test]
