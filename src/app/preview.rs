@@ -8,7 +8,8 @@ use iced::widget::image;
 use iced::Task;
 pub(super) use placeholder::pushpin;
 pub(super) use placeholder::{
-    draw_window_placeholder, fallback_icon, over, IconPlacement, PlaceholderCanvas,
+    draw_hidden_placeholder, draw_window_placeholder, fallback_icon, over, IconPlacement,
+    PlaceholderCanvas,
 };
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -35,6 +36,18 @@ pub(super) fn list_pin_edge(mode: ThumbnailMode) -> f32 {
         ThumbnailMode::Small => 16.0,
         ThumbnailMode::Compact => 10.0,
     }
+}
+
+pub(super) fn hidden_preview_title(win: &WindowInfo, language: crate::i18n::Language) -> String {
+    let title = win.title.trim();
+    if !title.is_empty() {
+        return title.to_string();
+    }
+    let program = win.program.trim();
+    if !program.is_empty() {
+        return program.to_string();
+    }
+    crate::i18n::tr(language, "untitled_window").to_owned()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,7 +166,7 @@ impl Source {
     }
 
     // Hidden is a display policy. It shares the icon worker with compact rows
-    // while still using the full placeholder and its own localized label.
+    // while still using the full placeholder with the target window title.
     fn request_source(self) -> Self {
         if self == Self::Hidden {
             Self::Icon
@@ -179,7 +192,6 @@ impl Source {
 
     pub(super) fn status(self, preview: Option<&Preview>) -> Option<&'static str> {
         match self {
-            Self::Hidden => Some("preview_hidden"),
             Self::Normal | Self::Glass
                 if preview.is_some_and(|p| p.source == self && !p.captured) =>
             {
@@ -1298,6 +1310,38 @@ fn picture_selection_separates_waiting_failure_icons_and_private_frames() {
                 source == Source::Glass
             );
         }
+    }
+}
+
+#[test]
+fn hidden_preview_title_prefers_real_title_then_program_then_localized_fallback() {
+    let rect = Rect {
+        right: 800,
+        bottom: 500,
+        ..Rect::default()
+    };
+    let mut win = preview_window(70, 7, rect, WindowState::Normal);
+    win.title = "  Quarterly report  ".into();
+    assert_eq!(
+        hidden_preview_title(&win, crate::i18n::Language::En),
+        "Quarterly report"
+    );
+    win.title = "   ".into();
+    win.program = "  editor.exe  ".into();
+    assert_eq!(
+        hidden_preview_title(&win, crate::i18n::Language::En),
+        "editor.exe"
+    );
+    win.program.clear();
+    for language in [
+        crate::i18n::Language::ZhCn,
+        crate::i18n::Language::ZhTw,
+        crate::i18n::Language::En,
+    ] {
+        assert_eq!(
+            hidden_preview_title(&win, language),
+            crate::i18n::tr(language, "untitled_window")
+        );
     }
 }
 

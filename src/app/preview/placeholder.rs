@@ -1,4 +1,5 @@
 use crate::theme::ThemePalette;
+use iced::advanced::text::{Alignment, LineHeight, Paragraph, Shaping, Wrapping};
 use iced::widget::{canvas, image, svg};
 use iced::{Color, Point, Rectangle, Size};
 
@@ -27,7 +28,7 @@ pub(in crate::app) enum IconPlacement {
 }
 
 impl IconPlacement {
-    pub(super) fn edge(self) -> f32 {
+    pub(in crate::app) fn edge(self) -> f32 {
         match self {
             Self::Centered { edge } | Self::TopLeft { edge, .. } => edge,
         }
@@ -40,6 +41,7 @@ pub(super) struct PlaceholderColors {
     pub(super) border: Color,
     pub(super) titlebar: Color,
     pub(super) skeleton: Color,
+    pub(super) text: Color,
 }
 
 impl PlaceholderColors {
@@ -54,6 +56,7 @@ impl PlaceholderColors {
             border: apply(self.border),
             titlebar: apply(self.titlebar),
             skeleton: apply(self.skeleton),
+            text: apply(self.text),
         }
     }
 }
@@ -86,6 +89,7 @@ pub(super) fn placeholder_colors(palette: ThemePalette) -> PlaceholderColors {
         border,
         titlebar: mix(surface, palette.card_border, 0.18),
         skeleton: mix(surface, palette.card_border, 0.29),
+        text: palette.screen_label,
     }
 }
 
@@ -104,6 +108,42 @@ fn raster_logical_side(handle: &image::Handle, display_scale: f32) -> Option<f32
         }
         _ => None,
     }
+}
+
+struct PlaceholderSurface {
+    inner: Rectangle,
+    inner_radius: f32,
+}
+
+fn draw_placeholder_surface(
+    frame: &mut canvas::Frame,
+    bounds: Rectangle,
+    colors: PlaceholderColors,
+) -> Option<PlaceholderSurface> {
+    if bounds.width <= 1.0 || bounds.height <= 1.0 {
+        return None;
+    }
+    let radius = (bounds.width.min(bounds.height) * 0.11).clamp(2.5, 7.5);
+    let base = canvas::Path::rounded_rectangle(bounds.position(), bounds.size(), radius.into());
+    frame.fill(&base, colors.border);
+    if bounds.width <= 2.0 || bounds.height <= 2.0 {
+        return None;
+    }
+    let inner = Rectangle {
+        x: bounds.x + 1.0,
+        y: bounds.y + 1.0,
+        width: bounds.width - 2.0,
+        height: bounds.height - 2.0,
+    };
+    let inner_radius = (radius - 1.0).max(0.0);
+    frame.fill(
+        &canvas::Path::rounded_rectangle(inner.position(), inner.size(), inner_radius.into()),
+        colors.surface,
+    );
+    Some(PlaceholderSurface {
+        inner,
+        inner_radius,
+    })
 }
 
 fn icon_bounds(
@@ -136,27 +176,12 @@ pub(in crate::app) fn draw_window_placeholder(
     display_scale: f32,
     opacity: f32,
 ) {
-    if bounds.width <= 1.0 || bounds.height <= 1.0 {
-        return;
-    }
     let colors = placeholder_colors(palette).with_opacity(opacity);
-    let radius = (bounds.width.min(bounds.height) * 0.11).clamp(2.5, 7.5);
-    let base = canvas::Path::rounded_rectangle(bounds.position(), bounds.size(), radius.into());
-    frame.fill(&base, colors.border);
-    if bounds.width <= 2.0 || bounds.height <= 2.0 {
+    let Some(surface) = draw_placeholder_surface(frame, bounds, colors) else {
         return;
-    }
-    let inner = Rectangle {
-        x: bounds.x + 1.0,
-        y: bounds.y + 1.0,
-        width: bounds.width - 2.0,
-        height: bounds.height - 2.0,
     };
-    let inner_radius = (radius - 1.0).max(0.0);
-    frame.fill(
-        &canvas::Path::rounded_rectangle(inner.position(), inner.size(), inner_radius.into()),
-        colors.surface,
-    );
+    let inner = surface.inner;
+    let inner_radius = surface.inner_radius;
 
     let titlebar = titlebar_height(inner.height, placement);
     if inner.height >= 24.0 && titlebar < inner.height - 1.0 {
@@ -211,12 +236,161 @@ pub(in crate::app) fn draw_window_placeholder(
     }
 }
 
+fn normalized_title(title: &str) -> String {
+    title.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn measure_title(text: &str, font_size: f32) -> f32 {
+    let text = iced::advanced::text::Text {
+        content: text,
+        bounds: Size::new(100_000.0, f32::INFINITY),
+        size: iced::Pixels(font_size),
+        line_height: LineHeight::Relative(1.2),
+        font: iced::Font::DEFAULT,
+        align_x: Alignment::Left,
+        align_y: iced::alignment::Vertical::Top,
+        shaping: Shaping::default(),
+        wrapping: Wrapping::None,
+    };
+    <iced::Renderer as iced::advanced::text::Renderer>::Paragraph::with_text(text).min_width()
+}
+
+fn fit_hidden_title(title: &str, max_width: f32, font_size: f32) -> String {
+    let title = normalized_title(title);
+    if title.is_empty() || max_width <= 0.0 {
+        return String::new();
+    }
+    if measure_title(&title, font_size) <= max_width {
+        return title;
+    }
+    const ELLIPSIS: &str = "...";
+    if measure_title(ELLIPSIS, font_size) > max_width {
+        return String::new();
+    }
+    let chars: Vec<char> = title.chars().collect();
+    let mut low = 0usize;
+    let mut high = chars.len();
+    while low < high {
+        let mid = (low + high + 1) / 2;
+        let prefix: String = chars[..mid].iter().collect();
+        let candidate = format!("{}...", prefix.trim_end());
+        if measure_title(&candidate, font_size) <= max_width {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    let prefix: String = chars[..low].iter().collect();
+    let prefix = prefix.trim_end();
+    if prefix.is_empty() {
+        ELLIPSIS.to_string()
+    } else {
+        format!("{prefix}...")
+    }
+}
+
+struct HiddenPlaceholderMetrics {
+    icon: Rectangle,
+    title_center: Point,
+    title_width: f32,
+    font_size: f32,
+}
+
+fn hidden_metrics(
+    inner: Rectangle,
+    requested_edge: f32,
+    icon: Option<&image::Handle>,
+    display_scale: f32,
+) -> HiddenPlaceholderMetrics {
+    let font_size = (inner.height * 0.17).clamp(10.0, 12.0);
+    let line_height = font_size * 1.2;
+    let mut gap = (inner.height * 0.05).clamp(2.0, 4.0);
+    let title_width = (inner.width - (inner.width * 0.08).clamp(4.0, 12.0) * 2.0).max(0.0);
+    let native_edge = icon.and_then(|handle| raster_logical_side(handle, display_scale));
+    let mut edge = native_edge
+        .map_or(requested_edge, |native| native.min(requested_edge))
+        .min(inner.width)
+        .min(inner.height)
+        .max(0.0);
+    let mut group_height = edge + gap + line_height;
+    if group_height > inner.height {
+        gap = gap.min((inner.height - edge - line_height).max(0.0));
+        group_height = edge + gap + line_height;
+    }
+    if group_height > inner.height {
+        edge = edge.min((inner.height - line_height - 1.0).max(0.0));
+        gap = 1.0_f32.min((inner.height - edge - line_height).max(0.0));
+        group_height = edge + gap + line_height;
+    }
+    let top = inner.y + (inner.height - group_height).max(0.0) / 2.0;
+    HiddenPlaceholderMetrics {
+        icon: Rectangle::new(
+            Point::new(inner.x + (inner.width - edge) / 2.0, top),
+            Size::new(edge, edge),
+        ),
+        title_center: Point::new(
+            inner.x + inner.width / 2.0,
+            top + edge + gap + line_height / 2.0,
+        ),
+        title_width,
+        font_size,
+    }
+}
+
+pub(in crate::app) fn draw_hidden_placeholder(
+    frame: &mut canvas::Frame,
+    bounds: Rectangle,
+    palette: ThemePalette,
+    icon: Option<&image::Handle>,
+    title: &str,
+    icon_edge: f32,
+    display_scale: f32,
+    opacity: f32,
+) {
+    let colors = placeholder_colors(palette).with_opacity(opacity);
+    let Some(surface) = draw_placeholder_surface(frame, bounds, colors) else {
+        return;
+    };
+    let metrics = hidden_metrics(surface.inner, icon_edge, icon, display_scale);
+    if metrics.icon.width > 0.0 {
+        if let Some(handle) = icon {
+            frame.draw_image(
+                metrics.icon,
+                canvas::Image::new(handle).opacity(opacity.clamp(0.0, 1.0)),
+            );
+        } else {
+            frame.draw_svg(
+                metrics.icon,
+                iced::advanced::svg::Svg::new(fallback_icon().clone())
+                    .opacity(opacity.clamp(0.0, 1.0)),
+            );
+        }
+    }
+    if metrics.title_width > 0.0 {
+        let title = fit_hidden_title(title, metrics.title_width, metrics.font_size);
+        if !title.is_empty() {
+            frame.fill_text(canvas::Text {
+                content: title,
+                position: metrics.title_center,
+                max_width: metrics.title_width,
+                color: colors.text,
+                size: iced::Pixels(metrics.font_size),
+                line_height: LineHeight::Relative(1.2),
+                align_x: Alignment::Center,
+                align_y: iced::alignment::Vertical::Center,
+                ..Default::default()
+            });
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(in crate::app) struct PlaceholderCanvas {
     pub(in crate::app) palette: ThemePalette,
     pub(in crate::app) icon: Option<image::Handle>,
     pub(in crate::app) placement: IconPlacement,
     pub(in crate::app) display_scale: f32,
+    pub(in crate::app) title: Option<String>,
 }
 
 impl canvas::Program<crate::app::Message> for PlaceholderCanvas {
@@ -231,15 +405,29 @@ impl canvas::Program<crate::app::Message> for PlaceholderCanvas {
         _cursor: iced::mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
-        draw_window_placeholder(
-            &mut frame,
-            Rectangle::new(Point::ORIGIN, bounds.size()),
-            self.palette,
-            self.icon.as_ref(),
-            self.placement,
-            self.display_scale,
-            1.0,
-        );
+        let bounds = Rectangle::new(Point::ORIGIN, bounds.size());
+        if let Some(title) = self.title.as_deref() {
+            draw_hidden_placeholder(
+                &mut frame,
+                bounds,
+                self.palette,
+                self.icon.as_ref(),
+                title,
+                self.placement.edge(),
+                self.display_scale,
+                1.0,
+            );
+        } else {
+            draw_window_placeholder(
+                &mut frame,
+                bounds,
+                self.palette,
+                self.icon.as_ref(),
+                self.placement,
+                self.display_scale,
+                1.0,
+            );
+        }
         vec![frame.into_geometry()]
     }
 }
@@ -380,6 +568,7 @@ fn placeholder_colors_are_theme_derived_and_fallback_is_cached() {
     assert_ne!(light.surface, dark.surface);
     assert_ne!(light.titlebar, dark.titlebar);
     assert_ne!(light.skeleton, dark.skeleton);
+    assert_ne!(light.text, dark.text);
     assert!(std::ptr::eq(fallback_icon(), fallback_icon()));
 }
 
@@ -403,20 +592,57 @@ fn render_placeholder(
     size: Size,
     scale: f32,
 ) -> (Size<u32>, Vec<u8>) {
+    render_canvas(
+        palette,
+        PlaceholderCanvas {
+            palette,
+            icon,
+            placement,
+            display_scale: scale,
+            title: None,
+        },
+        size,
+        scale,
+    )
+}
+
+#[cfg(test)]
+fn render_hidden_placeholder(
+    palette: ThemePalette,
+    icon: Option<image::Handle>,
+    title: &str,
+    edge: f32,
+    size: Size,
+    scale: f32,
+) -> (Size<u32>, Vec<u8>) {
+    render_canvas(
+        palette,
+        PlaceholderCanvas {
+            palette,
+            icon,
+            placement: IconPlacement::Centered { edge },
+            display_scale: scale,
+            title: Some(title.to_string()),
+        },
+        size,
+        scale,
+    )
+}
+
+#[cfg(test)]
+fn render_canvas(
+    palette: ThemePalette,
+    placeholder: PlaceholderCanvas,
+    size: Size,
+    scale: f32,
+) -> (Size<u32>, Vec<u8>) {
     use iced::advanced::renderer::{Headless, Style};
     use iced_runtime::{user_interface::Cache, UserInterface};
     let theme = palette.iced_theme();
     let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.0));
     let mut ui: UserInterface<crate::app::Message, iced::Theme, iced::Renderer> =
         UserInterface::build(
-            canvas(PlaceholderCanvas {
-                palette,
-                icon,
-                placement,
-                display_scale: scale,
-            })
-            .width(size.width)
-            .height(size.height),
+            canvas(placeholder).width(size.width).height(size.height),
             size,
             Cache::default(),
             &mut renderer,
@@ -459,6 +685,24 @@ fn color_bounds(
                 Some((left, top, right, bottom)) => {
                     (left.min(x), top.min(y), right.max(x), bottom.max(y))
                 }
+                None => (x, y, x, y),
+            });
+        }
+    }
+    bounds
+}
+
+#[cfg(test)]
+fn changed_bounds(left: &[u8], right: &[u8], size: Size<u32>) -> Option<(u32, u32, u32, u32)> {
+    let mut bounds: Option<(u32, u32, u32, u32)> = None;
+    for y in 0..size.height {
+        for x in 0..size.width {
+            let offset = ((y * size.width + x) * 4) as usize;
+            if left[offset..offset + 4] == right[offset..offset + 4] {
+                continue;
+            }
+            bounds = Some(match bounds {
+                Some((l, t, r, b)) => (l.min(x), t.min(y), r.max(x), b.max(y)),
                 None => (x, y, x, y),
             });
         }
@@ -575,4 +819,100 @@ fn placeholder_canvas_preserves_icon_transparency_and_vector_fallback() {
         white * 100 / ((size.width * size.height) as usize) < 20,
         "dark fallback still paints a white page"
     );
+}
+
+#[test]
+fn hidden_placeholder_centers_icon_and_title_and_uses_vector_fallback() {
+    let (_, light) = ThemePalette::resolve(crate::settings::ThemeMode::Light, false);
+    let (_, dark) = ThemePalette::resolve(crate::settings::ThemeMode::Dark, true);
+    let magenta_icon = transparent_icon(32, 2, [255, 0, 255, 255]);
+    for (name, palette) in [("light", light), ("dark", dark)] {
+        let size = Size::new(120.0, 68.0);
+        let (pixels, rgba) = render_hidden_placeholder(
+            palette,
+            Some(magenta_icon.clone()),
+            "Quarterly report",
+            32.0,
+            size,
+            1.0,
+        );
+        let (_, empty) =
+            render_hidden_placeholder(palette, Some(magenta_icon.clone()), "", 32.0, size, 1.0);
+        let icon = color_bounds(&rgba, pixels, magenta).expect("missing hidden icon");
+        let title = changed_bounds(&rgba, &empty, pixels).expect("missing hidden title");
+        assert!(
+            title.1 > icon.3,
+            "{name}: title {title:?} overlaps {icon:?}"
+        );
+        let center_x = (icon.0 + icon.2) as f32 / 2.0;
+        let center_y = (icon.1 + title.3) as f32 / 2.0;
+        assert!((center_x - 60.0).abs() <= 1.5, "{name}: {center_x}");
+        assert!((center_y - 34.0).abs() <= 2.0, "{name}: {center_y}");
+        assert!(
+            title.0 > 0 && title.2 + 1 < pixels.width && title.3 + 1 < pixels.height,
+            "{name}: title escaped placeholder: {title:?}"
+        );
+        let surface = placeholder_colors(palette).surface.into_rgba8();
+        let expected = [surface[0], surface[1], surface[2]];
+        for (x, y) in [(10, 10), (10, 57)] {
+            assert_eq!(
+                pixel(&rgba, pixels, x, y),
+                expected,
+                "{name}: hidden placeholder painted a skeleton or titlebar at {x},{y}"
+            );
+        }
+    }
+
+    let (pixels, rgba) =
+        render_hidden_placeholder(light, None, "Fallback", 32.0, Size::new(120.0, 68.0), 1.0);
+    let bounds = color_bounds(&rgba, pixels, fallback_blue).expect("missing vector fallback");
+    let width = bounds.2 - bounds.0 + 1;
+    let height = bounds.3 - bounds.1 + 1;
+    assert!((24..=31).contains(&width) && (24..=31).contains(&height));
+    let center_x = (bounds.0 + bounds.2) as f32 / 2.0;
+    assert!((center_x - 60.0).abs() <= 1.5, "{center_x}");
+
+    let (pixels, rgba) = render_hidden_placeholder(
+        light,
+        Some(magenta_icon),
+        "Scaled",
+        32.0,
+        Size::new(120.0, 68.0),
+        1.5,
+    );
+    let bounds = color_bounds(&rgba, pixels, magenta).expect("missing scaled hidden icon");
+    let center_x = (bounds.0 + bounds.2) as f32 / 2.0;
+    assert!((center_x - 90.0).abs() <= 2.0, "{center_x}");
+}
+
+#[test]
+fn hidden_title_truncates_to_width_and_stays_single_line() {
+    let long = "A very long window title\nwith 中文字符 and a lengthy suffix";
+    let fitted = fit_hidden_title(long, 90.0, 11.0);
+    assert!(fitted.ends_with("..."));
+    assert!(!fitted.contains('\n'));
+    assert!(measure_title(&fitted, 11.0) <= 90.0, "{fitted}");
+    assert_eq!(
+        fit_hidden_title("  Short\n 标题  ", 200.0, 11.0),
+        "Short 标题"
+    );
+    assert_eq!(fit_hidden_title("x", 0.0, 11.0), "");
+}
+
+#[test]
+fn hidden_placeholder_geometry_centers_the_icon_title_group() {
+    let inner = Rectangle::new(Point::new(1.0, 1.0), Size::new(198.0, 124.0));
+    let native = image::Handle::from_rgba(32, 32, vec![0; 32 * 32 * 4]);
+    let metrics = hidden_metrics(inner, 24.0, Some(&native), 1.0);
+    let line_height = metrics.font_size * 1.2;
+    let group_top = metrics.icon.y;
+    let group_bottom = metrics.title_center.y + line_height / 2.0;
+    let center_y = (group_top + group_bottom) / 2.0;
+    assert!((center_y - (inner.y + inner.height / 2.0)).abs() < 0.01);
+    assert_eq!(metrics.icon.width, 24.0);
+    assert_eq!(
+        metrics.icon.x + metrics.icon.width / 2.0,
+        inner.x + inner.width / 2.0
+    );
+    assert!(metrics.title_width > 0.0);
 }

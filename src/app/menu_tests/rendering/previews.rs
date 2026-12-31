@@ -389,8 +389,8 @@ fn privacy_and_icon_choices_have_three_translations() {
         "privacy_glass",
         "privacy_hidden",
         "privacy_hint",
-        "preview_hidden",
         "preview_unavailable",
+        "untitled_window",
         "privacy_saved",
         "privacy_error",
         "thumb_large",
@@ -628,8 +628,9 @@ fn desktop_glass_watcher_settles_then_revokes_a_stationary_frame() {
 }
 
 #[test]
-fn hidden_and_failed_previews_render_localized_status_in_both_views() {
+fn hidden_previews_render_title_while_failures_keep_status_in_both_views() {
     let mut app = scenario();
+    app.selected = None;
     app.windows.truncate(1);
     app.screens.truncate(1);
     app.windows[0].rect = Rect {
@@ -638,6 +639,8 @@ fn hidden_and_failed_previews_render_localized_status_in_both_views() {
         right: 1200,
         bottom: 800,
     };
+    app.windows[0].title = "Quarterly report".into();
+    app.windows[0].program = "editor.exe".into();
     app.thumb = ThumbnailMode::Large;
     let size = Size::new(980., 580.);
     app.layout_viewport = Size::new(720., 480.);
@@ -659,11 +662,7 @@ fn hidden_and_failed_previews_render_localized_status_in_both_views() {
         app.previews.frames.insert(11, failed.clone());
         assert_eq!(
             source.status(Some(&failed)),
-            Some(if mode == PrivacyMode::Hidden {
-                "preview_hidden"
-            } else {
-                "preview_unavailable"
-            })
+            (mode == PrivacyMode::Glass).then_some("preview_unavailable")
         );
         for view in [ViewMode::List, ViewMode::Layout] {
             for (language, dark) in [
@@ -684,6 +683,73 @@ fn hidden_and_failed_previews_render_localized_status_in_both_views() {
             }
         }
     }
+
+    app.privacy_mode = PrivacyMode::Hidden;
+    let handle = iced::widget::image::Handle::from_rgba(1, 1, vec![255, 0, 128, 255]);
+    app.previews.frames.insert(
+        11,
+        Preview {
+            source: Source::Icon,
+            list: handle.clone(),
+            layout: handle.clone(),
+            captured: false,
+            icon: None,
+        },
+    );
+    app.language = Language::En;
+    app.view = ViewSelector::new(Language::En, ViewMode::Layout, app.view.theme());
+    app.windows[0].title = "First hidden title".into();
+    let first = draw(&app, size, 1., "hidden-title-first");
+    app.windows[0].title = "Second hidden title".into();
+    let second = draw(&app, size, 1., "hidden-title-second");
+    assert_ne!(
+        first, second,
+        "layout hidden preview did not draw its title"
+    );
+
+    app.windows[0].title.clear();
+    app.windows[0].program.clear();
+    let mut fallbacks = Vec::new();
+    for language in [Language::ZhCn, Language::ZhTw, Language::En] {
+        app.language = language;
+        app.view = ViewSelector::new(language, ViewMode::Layout, app.view.theme());
+        fallbacks.push(draw(
+            &app,
+            size,
+            1.,
+            &format!("hidden-empty-title-{language:?}"),
+        ));
+    }
+    assert_ne!(
+        fallbacks[0], fallbacks[2],
+        "empty title fallback was not localized"
+    );
+
+    app.privacy_mode = PrivacyMode::Glass;
+    app.language = Language::En;
+    app.view = ViewSelector::new(Language::En, ViewMode::Layout, app.view.theme());
+    app.windows[0].title = "First failed title".into();
+    app.previews.frames.insert(
+        11,
+        Preview {
+            source: Source::Glass,
+            list: handle.clone(),
+            layout: handle,
+            captured: false,
+            icon: None,
+        },
+    );
+    let first = draw(&app, size, 1., "glass-failure-first");
+    app.windows[0].title = "Second failed title".into();
+    let second = draw(&app, size, 1., "glass-failure-second");
+    let first_difference = first
+        .chunks_exact(4)
+        .zip(second.chunks_exact(4))
+        .position(|(left, right)| left != right);
+    assert_eq!(
+        first_difference, None,
+        "glass failure drew the hidden title"
+    );
 }
 
 #[test]

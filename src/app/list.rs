@@ -1,5 +1,6 @@
 use super::preview::{
-    fitted_size, list_icon_placement, list_pin_edge, pushpin, Picture, PlaceholderCanvas,
+    fitted_size, hidden_preview_title, list_icon_placement, list_pin_edge, pushpin, Picture,
+    PlaceholderCanvas,
 };
 use super::view::truncate_title;
 use super::{shortcuts, App, Message, ThumbnailMode};
@@ -133,6 +134,8 @@ impl App {
                     icon: icon.cloned(),
                     placement: list_icon_placement(self.thumb),
                     display_scale: self.display_scale,
+                    title: (source == super::preview::Source::Hidden)
+                        .then(|| hidden_preview_title(win, self.language)),
                 })
                 .width(bounds.width)
                 .height(bounds.height)
