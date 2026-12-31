@@ -258,6 +258,18 @@ impl App {
                     self.status = self.failure("save_failed", &error);
                 }
             }
+            Message::ToggleDragThumbnail => {
+                if self.settings.is_none() {
+                    return Task::none();
+                }
+                self.show_cross_screen_drag_thumbnail = !self.show_cross_screen_drag_thumbnail;
+                let mut current = settings::load();
+                current.show_cross_screen_drag_thumbnail = self.show_cross_screen_drag_thumbnail;
+                self.status = match settings::save(&current) {
+                    Ok(()) => String::new(),
+                    Err(error) => self.failure("save_failed", &error),
+                };
+            }
             Message::SettingsSection(section) => {
                 self.menu.cancel();
                 self.offscreen_panel = false;
@@ -575,6 +587,7 @@ impl App {
         self.direction = defaults.direction;
         self.privacy_mode = defaults.privacy_mode;
         self.glass_blur = defaults.glass_blur;
+        self.show_cross_screen_drag_thumbnail = defaults.show_cross_screen_drag_thumbnail;
         self.previews.refilter(self.glass_blur);
         let task = self.save_ignore_settings(defaults);
         if self.status.is_empty() {

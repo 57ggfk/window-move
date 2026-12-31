@@ -2,7 +2,7 @@ use super::{App, Message};
 use crate::i18n::errors;
 use crate::layout::canvas_to_screen_with_origin;
 use crate::model::ScreenTarget;
-use crate::model::{Rect, WindowPlacement, WindowState, WindowTarget};
+use crate::model::{Rect, WindowInfo, WindowPlacement, WindowState, WindowTarget};
 use crate::win32;
 use iced::{Size, Task};
 use std::sync::{Arc, Mutex};
@@ -65,9 +65,42 @@ pub(super) struct Drag {
 }
 
 impl Drag {
-    fn move_to(&self, sample: Sample, rect: Rect) -> (i32, i32) {
+    fn move_to(&self, pointer: (i32, i32), rect: Rect) -> (i32, i32) {
         let (gx, gy) = self.grab_in(rect);
-        (sample.pointer.0 - gx, sample.pointer.1 - gy)
+        (pointer.0 - gx, pointer.1 - gy)
+    }
+
+    // Only project the canvas copy. The owner may constrain the requested
+    // position or resize on a DPI transition, so readback always wins once idle.
+    pub(super) fn project(
+        &self,
+        win: &mut WindowInfo,
+        screens: &[crate::model::Screen],
+        in_flight: bool,
+    ) {
+        let pointer = self
+            .pending
+            .map(|sample| sample.pointer)
+            .or(self.submitted.filter(|_| in_flight));
+        let Some(pointer) = pointer else { return };
+        if win.state != WindowState::Normal || win.target() != self.window {
+            return;
+        }
+        let (left, top) = self.move_to(pointer, win.rect);
+        win.rect = Rect {
+            left,
+            top,
+            right: left + win.rect.width(),
+            bottom: top + win.rect.height(),
+        };
+        // No HMONITOR yet. Use the same largest-overlap fallback as readback.
+        win.screen = WindowPlacement {
+            rect: win.rect,
+            monitor: 0,
+            state: win.state,
+            topmost: win.topmost,
+        }
+        .screen_index(screens);
     }
 
     fn apply(
@@ -104,7 +137,7 @@ impl Drag {
             self.hwnd,
             &|rect| {
                 check()?;
-                Ok(self.move_to(sample, rect))
+                Ok(self.move_to(sample.pointer, rect))
             },
             trace,
         )?;
@@ -501,7 +534,7 @@ impl App {
         };
         drag.submitted = Some(sample.pointer);
         let window = drag.window;
-        match move_to(drag.hwnd, &|rect| drag.move_to(sample, rect)) {
+        match move_to(drag.hwnd, &|rect| drag.move_to(sample.pointer, rect)) {
             Ok(placement) => self.apply_drag_placement(sample.input, placement),
             Err(error) => self.drag_failed(window, &error),
         }

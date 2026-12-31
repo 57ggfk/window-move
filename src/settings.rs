@@ -149,6 +149,7 @@ pub struct Settings {
     pub privacy_mode: PrivacyMode,
     /// Frosted glass blur strength, 0 (clearest) to 100 (most private).
     pub glass_blur: u32,
+    pub show_cross_screen_drag_thumbnail: bool,
     pub thumb: ThumbnailMode,
     pub direction: LayoutDirection,
 }
@@ -171,6 +172,7 @@ impl Default for Settings {
             ignore_rules: Vec::new(),
             privacy_mode: PrivacyMode::Normal,
             glass_blur: crate::win32::GLASS_BLUR_DEFAULT,
+            show_cross_screen_drag_thumbnail: false,
             thumb: ThumbnailMode::Large,
             direction: LayoutDirection::Auto,
         }
@@ -242,6 +244,9 @@ impl Settings {
                             .clamp(crate::win32::GLASS_BLUR_MIN, crate::win32::GLASS_BLUR_MAX);
                     }
                 }
+                "show_cross_screen_drag_thumbnail" => {
+                    settings.show_cross_screen_drag_thumbnail = parse_bool(value).unwrap_or(false);
+                }
                 "thumb_mode" => settings.thumb = ThumbnailMode::parse(value),
                 "layout_direction" => {
                     settings.direction = match value.to_ascii_lowercase().as_str() {
@@ -272,7 +277,8 @@ impl Settings {
             "toggle={}\ntoggle_enabled={}\nmove_foreground={}\nmove_foreground_enabled={}\n\
              hide_foreground={}\nhide_foreground_enabled={}\ntheme={}\nlanguage={}\nstartup={}\n\
              close_action={}\ntray_hint_shown={}\nignore_rules={}\nprivacy_mode={}\n\
-             frosted_glass={}\nglass_blur={}\nthumb_mode={}\nlayout_direction={}\n",
+             frosted_glass={}\nglass_blur={}\nshow_cross_screen_drag_thumbnail={}\n\
+             thumb_mode={}\nlayout_direction={}\n",
             hotkeys.to_storage(),
             self.toggle_enabled,
             self.move_foreground
@@ -290,6 +296,7 @@ impl Settings {
             self.privacy_mode != PrivacyMode::Normal,
             self.privacy_mode == PrivacyMode::Glass,
             self.glass_blur,
+            self.show_cross_screen_drag_thumbnail,
             self.thumb.storage(),
             match self.direction {
                 LayoutDirection::Auto => "auto",
@@ -361,6 +368,25 @@ pub fn validate(raw: &str, id: i32) -> Option<Option<HotKey>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drag_thumbnail_defaults_to_hidden_and_round_trips_with_old_settings() {
+        let legacy = "privacy_mode=true\nfrosted_glass=true\nglass_blur=250\n";
+        for (value, show) in [
+            ("", false),
+            ("show_cross_screen_drag_thumbnail=1", false),
+            ("show_cross_screen_drag_thumbnail=off", false),
+            ("show_cross_screen_drag_thumbnail=FALSE", false),
+            ("show_cross_screen_drag_thumbnail= True ", true),
+        ] {
+            let settings = Settings::parse(&format!("{legacy}{value}"));
+            assert_eq!(settings.privacy_mode, PrivacyMode::Glass);
+            assert_eq!(settings.glass_blur, 100);
+            let stored = settings.serialize();
+            assert!(stored.contains(&format!("show_cross_screen_drag_thumbnail={show}\n")));
+            assert_eq!(Settings::parse(&stored), settings);
+        }
+    }
 
     #[test]
     fn close_action_defaults_for_legacy_files_and_round_trips_independently() {

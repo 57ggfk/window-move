@@ -484,9 +484,26 @@ impl PreviewCache {
     }
 
     // Break both the worker ticket and the generation of an already queued reply.
-    pub(super) fn defer(&mut self, win: &WindowInfo, rules: &[IgnoreRule], now: Instant) {
+    pub(super) fn defer(
+        &mut self,
+        win: &WindowInfo,
+        rules: &[IgnoreRule],
+        now: Instant,
+        carry_drag_frame: bool,
+    ) {
         let hwnd = win.hwnd;
         let source = self.source.for_window(win).request_source();
+        // Transfer only a completed frame. The usual checks below still retire a
+        // resized, restored, protected or replaced window and invalidate old jobs.
+        if carry_drag_frame && self.frames.get(&hwnd).is_some_and(|frame| frame.captured) {
+            if let Some(PreviewSource::Frame { screen, .. }) = self
+                .requests
+                .get_mut(&hwnd)
+                .map(|request| &mut request.window)
+            {
+                *screen = win.screen;
+            }
+        }
         let compatible = self
             .requests
             .get(&hwnd)
@@ -1068,7 +1085,7 @@ fn failed_preview() -> Preview {
 }
 
 #[cfg(test)]
-fn captured_preview() -> Preview {
+pub(super) fn captured_preview() -> Preview {
     let handle = image::Handle::from_rgba(4, 4, vec![255; 64]);
     Preview {
         source: Source::Normal,

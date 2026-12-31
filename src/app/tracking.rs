@@ -331,7 +331,7 @@ impl App {
                                 .get(&win.target())
                                 .is_some_and(|rect| *rect != win.rect)
                         {
-                            self.previews.defer(win, &self.ignore_rules, now);
+                            self.previews.defer(win, &self.ignore_rules, now, false);
                         }
                     }
                 }
@@ -417,9 +417,10 @@ impl App {
         let source = self.preview_source();
         let win = &mut self.windows[index];
         let state_changed = win.state != placement.state;
+        let crossed = win.screen != screen;
         let restored = state_changed && placement.state == WindowState::Normal;
-        let changed = win.rect != placement.rect || state_changed || win.screen != screen;
-        let strip_changed = (state_changed || win.screen != screen)
+        let changed = win.rect != placement.rect || state_changed || crossed;
+        let strip_changed = (state_changed || crossed)
             && (win.state == WindowState::Minimized || placement.state == WindowState::Minimized);
         if strip_changed {
             self.last_click = None;
@@ -430,7 +431,7 @@ impl App {
                 self.previews.remove(hwnd);
             }
         }
-        if win.screen != screen
+        if crossed
             || (self.view.mode() == ViewMode::Layout
                 && (strip_changed || (changed && self.menu.state.is_open_on(&win.target()))))
         {
@@ -447,7 +448,8 @@ impl App {
             self.layout_scroll = self.layout_scroll.min(self.layout_max_scroll());
             self.reveal_strip_items();
         }
-        let dragging = self.drag.as_ref().is_some_and(|drag| drag.hwnd == hwnd);
+        let drag = self.drag.as_ref().filter(|drag| drag.hwnd == hwnd);
+        let dragging = drag.is_some();
         if (dragging || (changed && (external || state_changed)))
             && matches!(
                 source.for_window(&self.windows[index]),
@@ -458,6 +460,9 @@ impl App {
                 &self.windows[index],
                 &self.ignore_rules,
                 std::time::Instant::now(),
+                crossed
+                    && self.show_cross_screen_drag_thumbnail
+                    && drag.is_some_and(|drag| drag.moved && !drag.list && !drag.minimized),
             );
             return Task::none();
         }

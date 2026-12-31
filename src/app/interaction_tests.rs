@@ -293,7 +293,7 @@ fn list_view_hits_visible_drop_zones_in_both_directions() {
     );
 }
 
-fn layout() -> App {
+pub(super) fn layout() -> App {
     App {
         language: Language::ZhCn,
         view: App::new(&["layout".into()]).view,
@@ -352,6 +352,30 @@ fn click_and_jitter_never_request_a_move() {
         assert_eq!(app.windows, before);
         assert!(app.previews.requests.is_empty());
     }
+}
+
+#[test]
+fn layout_drag_thumbnail_follows_pending_motion_without_committing_it() {
+    let mut app = layout();
+    let before = app.windows[0].rect;
+    press(&mut app);
+    for dx in [2., 18., 24., 0.] {
+        let _ = app.update(pointer(135. + dx, 115., 540., 300.));
+        let canvas = app.layout_canvas();
+        let drawn = canvas.draw_order()[0];
+        let expected = if dx < 4. { 0 } else { (dx * 2.) as i32 };
+        assert_eq!(drawn.rect.left, before.left + expected);
+        assert_eq!(app.windows[0].rect, before);
+        assert!(app.last_move.is_none() && app.previews.requests.is_empty());
+    }
+    let _ = app.update(pointer(160., 115., 540., 300.));
+    let _ = app.update(pointer(-5., 115., 540., 300.));
+    assert_eq!(
+        app.layout_canvas().draw_order()[0].rect.left,
+        before.left + 50
+    );
+    let _ = app.update(Message::Blur);
+    assert_eq!(app.layout_canvas().draw_order()[0].rect, before);
 }
 
 #[test]
@@ -1082,16 +1106,21 @@ fn desktop_drag_release_barrier_and_stale_callbacks() {
     let frame = Message::DragFrame(app.drag_frame().unwrap());
     let work = app.update(frame.clone());
     assert!(app.drag_frame().is_none());
+    assert_eq!(app.layout_canvas().draw_order()[0].rect.left, middle);
+    assert_eq!(app.windows[0].rect, original.rect);
     assert_eq!(app.update(frame.clone()).units(), 0);
     for dx in [30., 16., 26., 36., 36.] {
         assert_eq!(app.update(moved(dx)).units(), 0);
     }
     let _ = app.update(Message::CardReleased(Point::new(-12., start.y)));
+    assert_eq!(app.layout_canvas().draw_order()[0].rect.left, last);
     let _ = app.update(moved(65.));
     assert_eq!(app.update(Message::DragEnd).units(), 0);
     let reply = task_output(work);
     assert_eq!(win32::window_placement(hwnd).unwrap().rect.left, middle);
     let end = app.update(reply.clone());
+    assert_eq!(app.layout_canvas().draw_order()[0].rect.left, last);
+    assert_eq!(app.windows[0].rect.left, middle);
     assert_eq!(app.update(reply.clone()).units(), 0);
     assert_eq!(app.update(Message::UndoMove).units(), 0);
     assert!(app.last_move.is_none());

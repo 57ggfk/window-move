@@ -1692,6 +1692,7 @@ fn settings_glass_blur_keeps_the_same_scroll_extent_in_all_languages() {
         let mut cache = Cache::default();
         for blur in 0..=100 {
             app.glass_blur = blur;
+            app.show_cross_screen_drag_thumbnail = blur % 2 == 0;
             let mut ui =
                 UserInterface::build(app.view(), Size::new(960., 540.), cache, &mut renderer);
             let mut scroll = SideScroll::default();
