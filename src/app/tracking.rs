@@ -416,10 +416,10 @@ impl App {
         let screen = placement.screen_index(&self.screens);
         let source = self.preview_source();
         let win = &mut self.windows[index];
-        let restored = win.state != placement.state && placement.state == WindowState::Normal;
-        let changed =
-            win.rect != placement.rect || win.state != placement.state || win.screen != screen;
-        let strip_changed = (win.state != placement.state || win.screen != screen)
+        let state_changed = win.state != placement.state;
+        let restored = state_changed && placement.state == WindowState::Normal;
+        let changed = win.rect != placement.rect || state_changed || win.screen != screen;
+        let strip_changed = (state_changed || win.screen != screen)
             && (win.state == WindowState::Minimized || placement.state == WindowState::Minimized);
         if strip_changed {
             self.last_click = None;
@@ -448,7 +448,7 @@ impl App {
             self.reveal_strip_items();
         }
         let dragging = self.drag.as_ref().is_some_and(|drag| drag.hwnd == hwnd);
-        if (dragging || (changed && external))
+        if (dragging || (changed && (external || state_changed)))
             && matches!(
                 source.for_window(&self.windows[index]),
                 super::preview::Source::Glass | super::preview::Source::Normal
@@ -879,6 +879,8 @@ mod preview_tests {
         let _ = app.capture_previews();
         assert_eq!(app.previews.requests[&21].generation, icon);
         let _ = app.sync_window(21, Some(placement(800, WindowState::Normal)));
+        assert!(!app.previews.requests.contains_key(&21));
+        let _ = app.check_previews(std::time::Instant::now() + std::time::Duration::from_secs(2));
         assert_ne!(icon, app.previews.requests[&21].generation);
         assert_eq!(
             app.previews.requests[&21].source,
@@ -1003,10 +1005,15 @@ mod preview_tests {
         // changes are exercised on a private desktop in rendering/previews.rs.
         assert!(app.previews.accept(1, first, frame(10)));
         let maximized = Some(placement(1920, WindowState::Maximized));
-        let _ = app.sync_window(1, maximized);
+        let work = app.sync_window(1, maximized);
+        assert_eq!(work.units(), 0);
+        assert!(!app.previews.frames.contains_key(&1));
+        assert!(!app.previews.requests.contains_key(&1));
+        assert_eq!(app.previews.requests[&2].generation, first);
+        app.windows.retain(|win| win.hwnd == 1);
+        let _ = app.check_previews(std::time::Instant::now() + std::time::Duration::from_secs(2));
         let next = app.previews.requests[&1].generation;
         assert_ne!(first, next);
-        assert_eq!(app.previews.requests[&2].generation, first);
         let updated = frame(200);
         assert!(app.previews.accept(1, next, updated.clone()));
         assert!(!app.previews.accept(1, first, frame(20)));
@@ -1014,9 +1021,15 @@ mod preview_tests {
         assert_eq!(app.previews.frames[&1].layout, updated.layout);
         let _ = app.sync_window(1, maximized);
         assert_eq!(app.previews.requests[&1].generation, next);
-        let _ = app.sync_window(1, Some(placement(800, WindowState::Normal)));
-        assert_ne!(app.previews.requests[&1].generation, next);
+        let work = app.sync_window(1, Some(placement(800, WindowState::Normal)));
+        assert_eq!(work.units(), 0);
+        assert!(!app.previews.requests.contains_key(&1));
+        assert!(!app.previews.frames.contains_key(&1));
+        let _ = app.check_previews(std::time::Instant::now() + std::time::Duration::from_secs(2));
+        let restored = app.previews.requests[&1].generation;
+        assert_ne!(restored, next);
         let _ = app.sync_window(1, None);
+        assert!(!app.previews.requests.contains_key(&1));
         assert!(!app.previews.accept(1, next, updated));
         assert!(!app.previews.frames.contains_key(&1));
     }
