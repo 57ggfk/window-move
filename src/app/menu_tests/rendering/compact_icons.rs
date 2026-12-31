@@ -353,12 +353,27 @@ fn non_compact_rows_keep_placeholders_and_captured_thumbnails() {
                                 _ => {
                                     let bounds = magenta_bounds(&rgba, pixels, region)
                                         .unwrap_or_else(|| panic!("{mode:?}: missing icon"));
-                                    assert_centered_bounds(
-                                        bounds,
-                                        mode,
-                                        scale,
-                                        &format!("{mode:?} {state:?}"),
-                                    );
+                                    if matches!(state, RowState::Hidden) {
+                                        let (left, top, width, height) = list_thumb_rect(mode);
+                                        let expected_x = (left as f32 + width as f32 / 2.0) * scale;
+                                        let expected_y = (top as f32 + height as f32 / 2.0) * scale;
+                                        let (center_x, center_y) = bounds_center(bounds);
+                                        assert!(
+                                            (center_x - expected_x).abs() <= 2.5,
+                                            "{mode:?} Hidden: icon center x {center_x} vs {expected_x}"
+                                        );
+                                        assert!(
+                                            center_y + 2.5 < expected_y,
+                                            "{mode:?} Hidden: icon center y {center_y} should sit above {expected_y} for the title"
+                                        );
+                                    } else {
+                                        assert_centered_bounds(
+                                            bounds,
+                                            mode,
+                                            scale,
+                                            &format!("{mode:?} {state:?}"),
+                                        );
+                                    }
                                 }
                             }
                         }
@@ -475,7 +490,7 @@ fn minimized_strip_app(dark: bool, thumb: ThumbnailMode, with_icon: bool) -> App
     app
 }
 
-fn container_bounds(app: &App, size: Size, id: &str) -> iced::Rectangle {
+pub(super) fn container_bounds(app: &App, size: Size, id: &str) -> iced::Rectangle {
     struct Bounds {
         target: Id,
         value: Option<iced::Rectangle>,

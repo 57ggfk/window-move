@@ -12,7 +12,7 @@ use iced_cube::primitives::{
     input::Shortcuts,
 };
 use iced_cube::toggle_group::{self, toggle_group};
-use iced_cube::{button, input, lucide, switch, toolbar};
+use iced_cube::{button, input, lucide, switch, toolbar, tooltip};
 
 /// Truncate a title so it fits within `max_chars` display columns.
 pub(super) fn truncate_title(title: &str, max_chars: usize) -> String {
@@ -71,13 +71,17 @@ fn action<'a>(
 }
 
 fn side_scroll(content: Column<'_, Message>) -> Element<'_, Message> {
+    side_list(content, shortcuts::SIDEBAR)
+}
+
+fn side_list<'a>(content: Column<'a, Message>, id: &'static str) -> Element<'a, Message> {
     container(
         scrollable(
             content
                 .padding(iced::Padding::ZERO.right(14))
                 .width(Length::Fill),
         )
-        .id(shortcuts::SIDEBAR)
+        .id(id)
         .height(Length::Fill),
     )
     .id("side-panel")
@@ -86,6 +90,20 @@ fn side_scroll(content: Column<'_, Message>) -> Element<'_, Message> {
     .height(Length::Fill)
     .style(container::bordered_box)
     .into()
+}
+
+fn side_page<'a>(
+    title: &'static str,
+    back: impl Into<Element<'a, Message>>,
+    body: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let header =
+        row![text(title).size(15).width(Length::Fill), back.into()].align_y(Alignment::Center);
+    column![header, body.into()]
+        .spacing(6)
+        .width(220)
+        .height(Length::Fill)
+        .into()
 }
 
 impl App {
@@ -100,15 +118,11 @@ impl App {
         };
         let side: Element<'_, Message> = match self.settings {
             Some(_) => self.settings_panel(),
+            None if self.hidden_panel => self.hidden_panel_view(),
             None if self.offscreen_panel => self.offscreen_panel_view(),
             None => self.side_panel(),
         };
-        let base: Element<'_, Message> = row![main, side].spacing(8).width(Length::Fill).into();
-        let content: Element<'_, Message> = if self.hidden_panel {
-            iced::widget::stack![base, iced::widget::opaque(self.hidden_panel_view())].into()
-        } else {
-            base
-        };
+        let content = row![main, side].spacing(8).width(Length::Fill);
         let status = if let Some(message) = self.hidden_error_message() {
             text(message)
         } else if !self.status.is_empty() {
@@ -563,16 +577,10 @@ impl App {
             .text_size(13)
             .spacing(6)
         };
-        let header = row![
-            text(self.tr("settings_center"))
-                .size(15)
-                .width(Length::Fill),
-            button(self.tr("back"))
-                .size(Size::Sm)
-                .variant(Variant::Outline)
-                .on_press(Message::SettingsSection(None))
-        ]
-        .align_y(Alignment::Center);
+        let back = button(self.tr("back"))
+            .size(Size::Sm)
+            .variant(Variant::Outline)
+            .on_press(Message::SettingsSection(None));
         let settings = column![
             self.appearance_settings(),
             iced_cube::separator(),
@@ -614,11 +622,7 @@ impl App {
                 .on_press(Message::RestoreDefaults),
         ]
         .spacing(8);
-        column![header, side_scroll(settings)]
-            .spacing(6)
-            .width(220)
-            .height(Length::Fill)
-            .into()
+        side_page(self.tr("settings_center"), back, side_scroll(settings))
     }
 
     fn thumbnail_tool(&self) -> (&'static str, ThumbnailMode) {
@@ -668,15 +672,15 @@ impl App {
         let topmost = switch(self.manager_topmost)
             .label(self.tr("always_on_top"))
             .on_toggle(|_| Message::ToggleManagerTopmost);
-        let hidden_icon: Element<'_, Message> = iced_cube::icon::icon(lucide!(EyeOff), 16.0).into();
-        let hidden = iced::widget::button(
-            row![hidden_icon, text(self.hidden.active_count())]
-                .spacing(3)
-                .align_y(Alignment::Center),
+        let hidden = tooltip::tooltip(
+            button(self.hidden.active_count().to_string())
+                .icon(lucide!(EyeOff))
+                .size(Size::Sm)
+                .variant(Variant::Ghost)
+                .on_press(Message::ShowHiddenPanel(!self.hidden_panel)),
+            self.hidden_trigger_label(),
         )
-        .padding([5, 7])
-        .style(iced::widget::button::secondary)
-        .on_press(Message::ShowHiddenPanel(!self.hidden_panel));
+        .position(tooltip::Position::Bottom);
         let tools = container(
             toolbar::toolbar(&self.view.tools)
                 .edge(false)
@@ -703,16 +707,10 @@ impl App {
 
     fn offscreen_panel_view(&self) -> Element<'_, Message> {
         let mut content = column![].spacing(6);
-        let header = row![
-            text(self.tr("offscreen_title"))
-                .size(15)
-                .width(Length::Fill),
-            button(self.tr("back"))
-                .size(Size::Sm)
-                .variant(Variant::Outline)
-                .on_press(Message::ShowOffscreenPanel(false))
-        ]
-        .align_y(Alignment::Center);
+        let back = button(self.tr("back"))
+            .size(Size::Sm)
+            .variant(Variant::Outline)
+            .on_press(Message::ShowOffscreenPanel(false));
         if self.offscreen_candidates().is_empty() {
             content = content.push(text(self.tr("offscreen_empty")).size(12));
         } else {
@@ -732,39 +730,44 @@ impl App {
                 );
             }
         }
-        column![header, side_scroll(content)]
-            .spacing(6)
-            .width(220)
-            .height(Length::Fill)
-            .into()
+        side_page(self.tr("offscreen_title"), back, side_scroll(content))
     }
 
     fn hidden_button(
         &self,
         focus: Focus,
-        key: &str,
+        key: &'static str,
         action: Option<Message>,
     ) -> Element<'_, Message> {
-        let fill = if focus == Focus::Back {
-            Length::Shrink
-        } else {
-            Length::Fill
+        // The English labels need different widths in the 220px sidebar.
+        let width = match focus {
+            Focus::Selected => Length::FillPortion(3),
+            Focus::All => Length::FillPortion(2),
+            _ => Length::Shrink,
         };
         let variant = if focus == Focus::Selected {
             Variant::Primary
         } else {
             Variant::Outline
         };
-        let button = button(self.tr(key))
-            .size(Size::Sm)
-            .variant(variant)
-            .on_press_maybe(action)
-            .width(fill);
-        let focused = self.hidden_focus == focus;
+        let label = text(self.tr(key)).size(13).wrapping(text::Wrapping::None);
+        let button = iced::widget::button(
+            container(label)
+                .center_x(width)
+                .center_y(Size::Sm.metrics().height),
+        )
+        .padding([0, if focus == Focus::Back { 12 } else { 3 }])
+        .style(move |theme, status| {
+            button::style(&iced_cube::theme::Tokens::of(theme), variant, status)
+        })
+        .on_press_maybe(action)
+        .width(width);
+        let focused = !self.blurred && self.hidden_focus == focus;
         let color = self.palette().selected_border;
         container(button)
+            .id(key)
             .padding(2)
-            .width(fill)
+            .width(width)
             .style(move |_| container::Style {
                 border: iced::Border {
                     color,
@@ -778,13 +781,7 @@ impl App {
 
     fn hidden_panel_view(&self) -> Element<'_, Message> {
         let count = self.hidden.active_count();
-        let header = row![
-            text(self.tr("hidden_title")).size(15).width(Length::Fill),
-            text(self.hidden_selection_label()).size(12),
-            self.hidden_button(Focus::Back, "back", Some(Message::ShowHiddenPanel(false)))
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center);
+        let back = self.hidden_button(Focus::Back, "back", Some(Message::ShowHiddenPanel(false)));
         let actions = row![
             self.hidden_button(
                 Focus::Selected,
@@ -805,7 +802,7 @@ impl App {
         for entry in self.hidden.active() {
             let id = entry.id();
             let selected = self.hidden_selected.contains(&id);
-            let focused = self.hidden_focus == Focus::Row(id);
+            let focused = !self.blurred && self.hidden_focus == Focus::Row(id);
             let fallback = super::preview::fallback_icon();
             let icon: Element<'_, Message> =
                 match self.hidden_icons.get(&id).and_then(Option::as_ref) {
@@ -856,22 +853,14 @@ impl App {
                     .on_press(Message::HiddenPress(id)),
             );
         }
-        let list = scrollable(rows.padding(iced::Padding::ZERO.right(14)))
-            .id(shortcuts::HIDDEN_LIST)
-            .height(Length::Shrink);
-        let panel = container(column![header, actions, list].spacing(6))
+        let body = column![
+            text(self.hidden_selection_label()).size(12),
+            actions,
+            side_list(rows, shortcuts::HIDDEN_LIST)
+        ]
+        .spacing(4);
+        container(side_page(self.tr("hidden_title"), back, body))
             .id("hidden-panel")
-            .padding(10)
-            .width(Length::Fill)
-            .max_width(380)
-            .max_height(560)
-            .style(container::bordered_box);
-        container(panel)
-            .padding(8)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .align_x(Alignment::End)
-            .align_y(Alignment::Start)
             .into()
     }
 }

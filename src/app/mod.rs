@@ -147,7 +147,7 @@ enum Message {
     ReconcileHidden,
     ShowHiddenPanel(bool),
     HiddenPress(crate::hidden::HiddenId),
-    HiddenKey(iced::keyboard::key::Named, bool),
+    HiddenFocus(hidden::Focus),
     HiddenIcon(crate::hidden::HiddenId, Option<iced::widget::image::Handle>),
     HiddenRestoreSelected,
     HiddenRestoreAll,

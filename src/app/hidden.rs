@@ -5,9 +5,11 @@ use crate::win32;
 use iced::keyboard::key::Named;
 use iced::widget::image;
 use iced::Task;
+use std::collections::BTreeSet;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Focus {
+    Outside,
     #[default]
     Back,
     Row(HiddenId),
@@ -19,6 +21,12 @@ pub(super) enum Focus {
 pub(super) enum LedgerError {
     Load(std::io::Error),
     Save(std::io::Error),
+}
+
+pub(super) fn toggle_row(selected: &mut BTreeSet<HiddenId>, id: HiddenId) {
+    if !selected.insert(id) {
+        selected.remove(&id);
+    }
 }
 
 impl App {
@@ -42,7 +50,7 @@ impl App {
             .retain(|id| self.hidden.current(*id).is_some_and(HiddenWindow::active));
         self.hidden_icons
             .retain(|id, _| self.hidden.current(*id).is_some());
-        if self.hidden_panel && !self.hidden_controls().contains(&self.hidden_focus) {
+        if self.hidden_panel && !self.hidden_focus_enabled(self.hidden_focus) {
             self.hidden_focus = Focus::Back;
         }
         self.last_hidden
@@ -66,9 +74,12 @@ impl App {
             }
         }
         self.check_hidden_windows(false, &[]);
-        self.hidden_panel = self.hidden.begin_session();
+        let recovery = self.hidden.begin_session();
+        if recovery {
+            self.set_hidden_panel(true);
+        }
         self.save_hidden();
-        if self.hidden_panel {
+        if recovery {
             let notice = self
                 .tr("hidden_crash_notice")
                 .replace("{count}", &self.hidden.active_count().to_string());
@@ -357,6 +368,28 @@ impl App {
         entry.display_title(self.privacy_mode)
     }
 
+    pub(super) fn set_hidden_panel(&mut self, open: bool) {
+        self.hidden_panel = open;
+        self.hidden_selected.clear();
+        self.hidden_focus = Focus::Back;
+        if open {
+            self.cancel_recording();
+            self.hotkey_focus = None;
+            self.settings = None;
+            self.offscreen_panel = false;
+            self.menu.cancel();
+        }
+    }
+
+    pub(super) fn hidden_trigger_label(&self) -> String {
+        let action = if self.hidden_panel {
+            "hidden_close"
+        } else {
+            "hidden_open"
+        };
+        format!("{} ({})", self.tr(action), self.hidden.active_count())
+    }
+
     pub(super) fn hidden_selected_count(&self) -> usize {
         self.hidden_selected.len()
     }
@@ -371,9 +404,7 @@ impl App {
             return;
         }
         self.hidden_focus = Focus::Row(id);
-        if !self.hidden_selected.insert(id) {
-            self.hidden_selected.remove(&id);
-        }
+        toggle_row(&mut self.hidden_selected, id);
     }
 
     #[cfg(test)]
@@ -381,52 +412,54 @@ impl App {
         self.hidden_selected.iter().map(|id| id.hwnd).collect()
     }
 
-    fn hidden_controls(&self) -> Vec<Focus> {
+    fn hidden_focus_enabled(&self, focus: Focus) -> bool {
+        match focus {
+            Focus::Outside | Focus::Back => true,
+            Focus::Row(id) => self.hidden.current(id).is_some_and(HiddenWindow::active),
+            Focus::Selected => !self.hidden_selected.is_empty(),
+            Focus::All => self.hidden.active_count() > 0,
+        }
+    }
+
+    pub(super) fn hidden_controls(&self, has_selection: bool) -> Vec<Focus> {
         let mut controls = vec![Focus::Back];
         controls.extend(self.hidden.active().map(|entry| Focus::Row(entry.id())));
-        if !self.hidden_selected.is_empty() {
-            controls.push(Focus::Selected);
-        }
-        if self.hidden.active_count() > 0 {
+        if controls.len() > 1 {
+            if has_selection {
+                controls.push(Focus::Selected);
+            }
             controls.push(Focus::All);
         }
         controls
     }
 
-    pub(super) fn hidden_key(&mut self, key: Named, backwards: bool) -> Task<Message> {
-        if !self.hidden_panel || self.blurred || self.composing {
+    pub(super) fn focus_hidden(&mut self, focus: Focus) -> Task<Message> {
+        if !self.hidden_panel || !self.hidden_focus_enabled(focus) {
             return Task::none();
         }
-        let controls = self.hidden_controls();
-        let index = controls
-            .iter()
-            .position(|focus| *focus == self.hidden_focus)
-            .unwrap_or(0);
-        let last_row = self.hidden.active_count();
-        self.hidden_focus = match key {
-            Named::Escape => return self.update(Message::ShowHiddenPanel(false)),
-            Named::Space | Named::Enter => {
-                let message = match controls[index] {
-                    Focus::Row(id) => Message::HiddenPress(id),
-                    Focus::Selected => Message::HiddenRestoreSelected,
-                    Focus::All => Message::HiddenRestoreAll,
-                    Focus::Back => Message::ShowHiddenPanel(false),
-                };
-                return self.update(message);
-            }
-            Named::Tab if backwards => controls[(index + controls.len() - 1) % controls.len()],
-            Named::Tab => controls[(index + 1) % controls.len()],
-            Named::Home => controls[1.min(last_row)],
-            Named::End => controls[last_row],
-            Named::ArrowDown if index > last_row => controls[1.min(last_row)],
-            Named::ArrowDown => controls[(index + 1).min(last_row)],
-            Named::ArrowUp if index == 0 => controls[last_row],
-            Named::ArrowUp if last_row > 0 => controls[(index - 1).clamp(1, last_row)],
-            _ => return Task::none(),
-        };
-        match self.hidden_focus {
+        self.hidden_focus = focus;
+        match focus {
             Focus::Row(id) => super::shortcuts::Reveal::hidden_row(id.hwnd).into_task(),
             _ => Task::none(),
+        }
+    }
+
+    pub(super) fn hidden_row_focus(&self, current: Focus, key: Named) -> Focus {
+        let rows: Vec<_> = self
+            .hidden
+            .active()
+            .map(|entry| Focus::Row(entry.id()))
+            .collect();
+        let Some(last) = rows.len().checked_sub(1) else {
+            return Focus::Back;
+        };
+        let index = rows.iter().position(|focus| *focus == current);
+        match key {
+            Named::Home => rows[0],
+            Named::End => rows[last],
+            Named::ArrowDown => rows[index.map_or(0, |i| (i + 1).min(last))],
+            Named::ArrowUp => rows[index.map_or(last, |i| i.saturating_sub(1))],
+            _ => current,
         }
     }
 

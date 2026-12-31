@@ -85,12 +85,6 @@ pub(super) fn composition(event: &Event) -> Option<bool> {
 
 impl App {
     pub(super) fn handle_shortcut(&mut self, key: Shortcut, focused: bool) -> Task<Message> {
-        if self.hidden_panel {
-            if key == Shortcut::Escape && focused && !self.blurred && !self.composing {
-                return self.update(Message::ShowHiddenPanel(false));
-            }
-            return Task::none();
-        }
         if key == Shortcut::Escape && self.drag.as_ref().is_some_and(|drag| drag.minimized) {
             return self.drag_end();
         }
@@ -119,6 +113,7 @@ impl App {
                 })
             }
             Shortcut::Find => iced::widget::operation::focus(SEARCH),
+            Shortcut::Escape if self.hidden_panel => self.update(Message::ShowHiddenPanel(false)),
             Shortcut::Escape => {
                 if self.arrange_preview.is_some() {
                     self.cancel_arrange();

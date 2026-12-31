@@ -44,7 +44,6 @@ impl App {
             Message::Blur
                 | Message::Composing(true)
                 | Message::SettingsSection(_)
-                | Message::ShowHiddenPanel(_)
                 | Message::ShowOffscreenPanel(_)
                 | Message::RestoreDefaults
         ) {
@@ -84,6 +83,7 @@ impl App {
                 | Message::StripScroll(..)
                 | Message::LayoutResized(_)
                 | Message::Tool(_)
+                | Message::ShowHiddenPanel(_)
                 | Message::Run(..)
         ) {
             self.last_click = None;
@@ -244,39 +244,36 @@ impl App {
             Message::SettingsSection(section) => {
                 self.menu.cancel();
                 self.offscreen_panel = false;
-                self.hidden_panel = false;
+                self.set_hidden_panel(false);
                 self.settings = section;
             }
             Message::ShowOffscreenPanel(open) => {
                 self.menu.cancel();
                 self.settings = None;
-                self.hidden_panel = false;
+                self.set_hidden_panel(false);
                 self.offscreen_panel = open;
             }
             Message::ReconcileHidden => self.reconcile_hidden(),
             Message::ShowHiddenPanel(open) => {
-                self.menu.cancel();
-                self.settings = None;
-                self.offscreen_panel = false;
                 if open {
                     self.reconcile_hidden();
                 }
-                self.hidden_panel = open;
-                self.hidden_focus = super::hidden::Focus::Back;
-                self.hidden_selected.clear();
+                self.set_hidden_panel(open);
                 if open {
                     return iced::advanced::widget::operate(
                         iced::advanced::widget::operation::focusable::unfocus(),
                     );
                 }
             }
-            Message::HiddenKey(key, backwards) => return self.hidden_key(key, backwards),
+            Message::HiddenFocus(focus) => return self.focus_hidden(focus),
             Message::HiddenIcon(id, icon) => {
                 if let Some(slot) = self.hidden_icons.get_mut(&id) {
                     *slot = icon;
                 }
             }
             Message::HiddenPress(id) => self.toggle_hidden_selection(id),
+            // A later press in the same iced batch can still target the old sidebar.
+            Message::HiddenRestoreSelected | Message::HiddenRestoreAll if !self.hidden_panel => {}
             Message::HiddenRestoreSelected => {
                 let targets: Vec<_> = self.hidden_selected.iter().copied().collect();
                 return self.restore_hidden_ids(&targets, false);
