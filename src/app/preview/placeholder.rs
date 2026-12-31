@@ -93,7 +93,7 @@ pub(in crate::app) fn placeholder_colors(palette: ThemePalette) -> PlaceholderCo
     }
 }
 
-fn titlebar_height(height: f32, placement: IconPlacement) -> f32 {
+pub(in crate::app) fn titlebar_height(height: f32, placement: IconPlacement) -> f32 {
     let base = (height * 0.22).clamp(8.0, 30.0);
     match placement {
         IconPlacement::Centered { .. } => base,
@@ -146,6 +146,38 @@ fn draw_placeholder_surface(
     })
 }
 
+fn draw_titlebar_strip(
+    frame: &mut canvas::Frame,
+    inner: Rectangle,
+    inner_radius: f32,
+    titlebar: f32,
+    colors: PlaceholderColors,
+) -> Option<Rectangle> {
+    if inner.height < 24.0 || titlebar >= inner.height - 1.0 {
+        return None;
+    }
+    let path = canvas::Path::rounded_rectangle(
+        inner.position(),
+        Size::new(inner.width, titlebar),
+        iced::border::Radius {
+            top_left: inner_radius,
+            top_right: inner_radius,
+            bottom_left: 0.0,
+            bottom_right: 0.0,
+        },
+    );
+    frame.fill(&path, colors.titlebar);
+    frame.fill_rectangle(
+        Point::new(inner.x, inner.y + titlebar - 0.5),
+        Size::new(inner.width, 1.0),
+        colors.border,
+    );
+    Some(Rectangle::new(
+        inner.position(),
+        Size::new(inner.width, titlebar),
+    ))
+}
+
 fn icon_bounds(
     bounds: Rectangle,
     placement: IconPlacement,
@@ -184,24 +216,7 @@ pub(in crate::app) fn draw_window_placeholder(
     let inner_radius = surface.inner_radius;
 
     let titlebar = titlebar_height(inner.height, placement);
-    if inner.height >= 24.0 && titlebar < inner.height - 1.0 {
-        let path = canvas::Path::rounded_rectangle(
-            inner.position(),
-            Size::new(inner.width, titlebar),
-            iced::border::Radius {
-                top_left: inner_radius,
-                top_right: inner_radius,
-                bottom_left: 0.0,
-                bottom_right: 0.0,
-            },
-        );
-        frame.fill(&path, colors.titlebar);
-        frame.fill_rectangle(
-            Point::new(inner.x, inner.y + titlebar - 0.5),
-            Size::new(inner.width, 1.0),
-            colors.border,
-        );
-    }
+    draw_titlebar_strip(frame, inner, inner_radius, titlebar, colors);
 
     let content_height = (inner.height - titlebar).max(0.0);
     if inner.width >= 72.0 && content_height >= 18.0 {
@@ -231,19 +246,28 @@ pub(in crate::app) fn draw_app_icon(
     opacity: f32,
 ) {
     let icon_bounds = icon_bounds(bounds, placement, icon, display_scale);
-    if icon_bounds.width > 0.0 {
-        if let Some(handle) = icon {
-            frame.draw_image(
-                icon_bounds,
-                canvas::Image::new(handle).opacity(opacity.clamp(0.0, 1.0)),
-            );
-        } else {
-            frame.draw_svg(
-                icon_bounds,
-                iced::advanced::svg::Svg::new(fallback_icon().clone())
-                    .opacity(opacity.clamp(0.0, 1.0)),
-            );
-        }
+    draw_icon_at(frame, icon_bounds, icon, opacity);
+}
+
+fn draw_icon_at(
+    frame: &mut canvas::Frame,
+    icon_bounds: Rectangle,
+    icon: Option<&image::Handle>,
+    opacity: f32,
+) {
+    if icon_bounds.width <= 0.0 {
+        return;
+    }
+    if let Some(handle) = icon {
+        frame.draw_image(
+            icon_bounds,
+            canvas::Image::new(handle).opacity(opacity.clamp(0.0, 1.0)),
+        );
+    } else {
+        frame.draw_svg(
+            icon_bounds,
+            iced::advanced::svg::Svg::new(fallback_icon().clone()).opacity(opacity.clamp(0.0, 1.0)),
+        );
     }
 }
 
@@ -363,20 +387,7 @@ pub(in crate::app) fn draw_hidden_placeholder(
         return;
     };
     let metrics = hidden_metrics(surface.inner, icon_edge, icon, display_scale);
-    if metrics.icon.width > 0.0 {
-        if let Some(handle) = icon {
-            frame.draw_image(
-                metrics.icon,
-                canvas::Image::new(handle).opacity(opacity.clamp(0.0, 1.0)),
-            );
-        } else {
-            frame.draw_svg(
-                metrics.icon,
-                iced::advanced::svg::Svg::new(fallback_icon().clone())
-                    .opacity(opacity.clamp(0.0, 1.0)),
-            );
-        }
-    }
+    draw_icon_at(frame, metrics.icon, icon, opacity);
     if metrics.title_width > 0.0 {
         let title = fit_hidden_title(title, metrics.title_width, metrics.font_size);
         if !title.is_empty() {
@@ -388,6 +399,104 @@ pub(in crate::app) fn draw_hidden_placeholder(
                 size: iced::Pixels(metrics.font_size),
                 line_height: LineHeight::Relative(1.2),
                 align_x: Alignment::Center,
+                align_y: iced::alignment::Vertical::Center,
+                ..Default::default()
+            });
+        }
+    }
+}
+
+struct HiddenCardMetrics {
+    icon: Rectangle,
+    title_x: f32,
+    title_center_y: f32,
+    title_width: f32,
+    font_size: f32,
+}
+
+fn hidden_card_metrics(
+    bounds: Rectangle,
+    inner: Rectangle,
+    titlebar: Rectangle,
+    placement: IconPlacement,
+    icon: Option<&image::Handle>,
+    display_scale: f32,
+    reserved_right: f32,
+) -> HiddenCardMetrics {
+    let (requested, inset) = match placement {
+        IconPlacement::TopLeft { edge, inset, .. } => (edge, inset),
+        IconPlacement::Centered { edge } => (edge, 5.0),
+    };
+    let native = icon.and_then(|handle| raster_logical_side(handle, display_scale));
+    let edge = native
+        .map_or(requested, |native| native.min(requested))
+        .min(requested)
+        .min((titlebar.height - 2.0).max(0.0))
+        .min(inner.width)
+        .max(0.0);
+    let icon_x = (bounds.x + inset.min(inner.width)).min(inner.x + inner.width - edge);
+    let icon = Rectangle::new(
+        Point::new(icon_x, titlebar.y + (titlebar.height - edge) / 2.0),
+        Size::new(edge, edge),
+    );
+    let padding = (inner.width * 0.04).clamp(4.0, 10.0);
+    let title_x = icon.x + icon.width + 6.0;
+    let right = inner.x + inner.width - padding - reserved_right.max(0.0);
+    let title_width = (right - title_x).max(0.0);
+    let max_font = (titlebar.height / 1.2 - 0.5).max(6.0);
+    let font_size = (inner.height * 0.17).clamp(10.0, 12.0).min(max_font);
+    HiddenCardMetrics {
+        icon,
+        title_x,
+        title_center_y: titlebar.y + titlebar.height / 2.0,
+        title_width,
+        font_size,
+    }
+}
+
+pub(in crate::app) fn draw_hidden_card_placeholder(
+    frame: &mut canvas::Frame,
+    bounds: Rectangle,
+    palette: ThemePalette,
+    icon: Option<&image::Handle>,
+    title: &str,
+    placement: IconPlacement,
+    display_scale: f32,
+    opacity: f32,
+    reserved_right: f32,
+) {
+    let colors = placeholder_colors(palette).with_opacity(opacity);
+    let Some(surface) = draw_placeholder_surface(frame, bounds, colors) else {
+        return;
+    };
+    let inner = surface.inner;
+    let titlebar = titlebar_height(inner.height, placement);
+    let Some(strip) = draw_titlebar_strip(frame, inner, surface.inner_radius, titlebar, colors)
+    else {
+        draw_app_icon(frame, bounds, icon, placement, display_scale, opacity);
+        return;
+    };
+    let metrics = hidden_card_metrics(
+        bounds,
+        inner,
+        strip,
+        placement,
+        icon,
+        display_scale,
+        reserved_right,
+    );
+    draw_icon_at(frame, metrics.icon, icon, opacity);
+    if metrics.title_width > 0.0 {
+        let title = fit_hidden_title(title, metrics.title_width, metrics.font_size);
+        if !title.is_empty() {
+            frame.fill_text(canvas::Text {
+                content: title,
+                position: Point::new(metrics.title_x, metrics.title_center_y),
+                max_width: metrics.title_width,
+                color: colors.text,
+                size: iced::Pixels(metrics.font_size),
+                line_height: LineHeight::Relative(1.2),
+                align_x: Alignment::Left,
                 align_y: iced::alignment::Vertical::Center,
                 ..Default::default()
             });
@@ -678,13 +787,26 @@ fn render_canvas(
     size: Size,
     scale: f32,
 ) -> (Size<u32>, Vec<u8>) {
+    render_program(palette, placeholder, size, scale)
+}
+
+#[cfg(test)]
+fn render_program<P>(
+    palette: ThemePalette,
+    program: P,
+    size: Size,
+    scale: f32,
+) -> (Size<u32>, Vec<u8>)
+where
+    P: canvas::Program<crate::app::Message> + 'static,
+{
     use iced::advanced::renderer::{Headless, Style};
     use iced_runtime::{user_interface::Cache, UserInterface};
     let theme = palette.iced_theme();
     let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.0));
     let mut ui: UserInterface<crate::app::Message, iced::Theme, iced::Renderer> =
         UserInterface::build(
-            canvas(placeholder).width(size.width).height(size.height),
+            canvas(program).width(size.width).height(size.height),
             size,
             Cache::default(),
             &mut renderer,
@@ -703,6 +825,71 @@ fn render_canvas(
     );
     let rgba = renderer.screenshot(physical, scale, palette.screen_bg);
     (physical, rgba)
+}
+
+#[cfg(test)]
+#[derive(Clone)]
+struct HiddenCardCanvas {
+    palette: ThemePalette,
+    icon: Option<image::Handle>,
+    title: String,
+    placement: IconPlacement,
+    display_scale: f32,
+    reserved_right: f32,
+}
+
+#[cfg(test)]
+impl canvas::Program<crate::app::Message> for HiddenCardCanvas {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &iced::Renderer,
+        _theme: &iced::Theme,
+        bounds: Rectangle,
+        _cursor: iced::mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let bounds = Rectangle::new(Point::ORIGIN, bounds.size());
+        draw_hidden_card_placeholder(
+            &mut frame,
+            bounds,
+            self.palette,
+            self.icon.as_ref(),
+            &self.title,
+            self.placement,
+            self.display_scale,
+            1.0,
+            self.reserved_right,
+        );
+        vec![frame.into_geometry()]
+    }
+}
+
+#[cfg(test)]
+fn render_hidden_card(
+    palette: ThemePalette,
+    icon: Option<image::Handle>,
+    title: &str,
+    placement: IconPlacement,
+    size: Size,
+    scale: f32,
+    reserved_right: f32,
+) -> (Size<u32>, Vec<u8>) {
+    render_program(
+        palette,
+        HiddenCardCanvas {
+            palette,
+            icon,
+            title: title.to_string(),
+            placement,
+            display_scale: scale,
+            reserved_right,
+        },
+        size,
+        scale,
+    )
 }
 
 #[cfg(test)]
@@ -998,6 +1185,200 @@ fn hidden_placeholder_geometry_centers_the_icon_title_group() {
         inner.x + inner.width / 2.0
     );
     assert!(metrics.title_width > 0.0);
+}
+
+#[test]
+fn hidden_card_geometry_centers_icon_and_title_inside_titlebar() {
+    fn placement_inset(placement: IconPlacement) -> f32 {
+        match placement {
+            IconPlacement::TopLeft { inset, .. } => inset,
+            IconPlacement::Centered { .. } => 5.0,
+        }
+    }
+    let native = image::Handle::from_rgba(32, 32, vec![0; 32 * 32 * 4]);
+    for (card_size, canvas_size, placement, expected_edge) in [
+        (
+            Size::new(120.0, 76.0),
+            Size::new(118.0, 74.0),
+            super::layout_icon_placement(Size::new(120.0, 76.0)),
+            13.84,
+        ),
+        (
+            Size::new(200.0, 126.0),
+            Size::new(198.0, 124.0),
+            super::layout_icon_placement(Size::new(200.0, 126.0)),
+            20.0,
+        ),
+        (
+            Size::new(320.0, 200.0),
+            Size::new(318.0, 198.0),
+            super::layout_icon_placement(Size::new(320.0, 200.0)),
+            24.0,
+        ),
+    ] {
+        let bounds = Rectangle::new(Point::ORIGIN, canvas_size);
+        let inner = Rectangle::new(
+            Point::new(1.0, 1.0),
+            Size::new(canvas_size.width - 2.0, canvas_size.height - 2.0),
+        );
+        let height = titlebar_height(inner.height, placement);
+        let strip = Rectangle::new(inner.position(), Size::new(inner.width, height));
+        assert_eq!(strip.x, inner.x);
+        assert_eq!(strip.y, inner.y);
+        assert_eq!(strip.width, inner.width);
+        let metrics = hidden_card_metrics(bounds, inner, strip, placement, Some(&native), 1.0, 0.0);
+        assert!(
+            (metrics.icon.width - expected_edge).abs() < 0.01,
+            "{card_size:?}: icon edge {} vs {expected_edge}",
+            metrics.icon.width
+        );
+        assert_eq!(metrics.icon.height, metrics.icon.width);
+        let icon_center_y = metrics.icon.y + metrics.icon.height / 2.0;
+        assert!(
+            (icon_center_y - (strip.y + strip.height / 2.0)).abs() < 0.01,
+            "{card_size:?}: icon center {icon_center_y} vs titlebar center {}",
+            strip.y + strip.height / 2.0
+        );
+        assert!(metrics.icon.y >= strip.y);
+        assert!(metrics.icon.y + metrics.icon.height <= strip.y + strip.height);
+        assert_eq!(metrics.icon.x, bounds.x + placement_inset(placement));
+        assert!(metrics.title_x > metrics.icon.x + metrics.icon.width);
+        assert_eq!(
+            metrics.title_center_y,
+            strip.y + strip.height / 2.0,
+            "{card_size:?}: title must be centered in the titlebar"
+        );
+        assert!(metrics.title_width > 0.0);
+
+        let reserved =
+            hidden_card_metrics(bounds, inner, strip, placement, Some(&native), 1.0, 22.0);
+        assert!(
+            (metrics.title_width - reserved.title_width - 22.0).abs() < 0.01,
+            "{card_size:?}: reserved pin space did not shorten the title"
+        );
+    }
+
+    let bounds = Rectangle::new(Point::ORIGIN, Size::new(198.0, 124.0));
+    let inner = Rectangle::new(Point::new(1.0, 1.0), Size::new(196.0, 122.0));
+    let placement = super::layout_icon_placement(Size::new(200.0, 126.0));
+    let strip = Rectangle::new(
+        inner.position(),
+        Size::new(inner.width, titlebar_height(inner.height, placement)),
+    );
+    let small_native = image::Handle::from_rgba(16, 16, vec![0; 16 * 16 * 4]);
+    let metrics = hidden_card_metrics(
+        bounds,
+        inner,
+        strip,
+        placement,
+        Some(&small_native),
+        2.0,
+        0.0,
+    );
+    assert_eq!(metrics.icon.width, 8.0);
+}
+
+#[test]
+fn hidden_card_renders_icon_and_title_centered_inside_titlebar() {
+    let (_, light) = ThemePalette::resolve(crate::settings::ThemeMode::Light, false);
+    let (_, dark) = ThemePalette::resolve(crate::settings::ThemeMode::Dark, true);
+    let magenta_icon = transparent_icon(32, 2, [255, 0, 255, 255]);
+    for (name, palette) in [("light", light), ("dark", dark)] {
+        for (card_size, canvas_size) in [
+            (Size::new(120.0, 76.0), Size::new(118.0, 74.0)),
+            (Size::new(200.0, 126.0), Size::new(198.0, 124.0)),
+            (Size::new(320.0, 200.0), Size::new(318.0, 198.0)),
+        ] {
+            let placement = super::layout_icon_placement(card_size);
+            let inner = Rectangle::new(
+                Point::new(1.0, 1.0),
+                Size::new(canvas_size.width - 2.0, canvas_size.height - 2.0),
+            );
+            let bar_height = titlebar_height(inner.height, placement);
+            let bar_top = inner.y;
+            let bar_bottom = inner.y + bar_height;
+            let bar_center = (bar_top + bar_bottom) / 2.0;
+            let (pixels, rgba) = render_hidden_card(
+                palette,
+                Some(magenta_icon.clone()),
+                "REPORT WINDOW",
+                placement,
+                canvas_size,
+                1.0,
+                0.0,
+            );
+            let (_, short) = render_hidden_card(
+                palette,
+                Some(magenta_icon.clone()),
+                "M",
+                placement,
+                canvas_size,
+                1.0,
+                0.0,
+            );
+            let icon = color_bounds(&rgba, pixels, magenta).expect("missing hidden card icon");
+            let title = changed_bounds(&rgba, &short, pixels).expect("missing hidden card title");
+            let icon_center_y = (icon.1 + icon.3) as f32 / 2.0;
+            assert!(
+                icon.1 as f32 >= bar_top - 1.0 && icon.3 as f32 <= bar_bottom + 1.0,
+                "{name} {card_size:?}: icon {icon:?} left titlebar {bar_top}..{bar_bottom}"
+            );
+            assert!(
+                (icon_center_y - bar_center).abs() <= 1.5,
+                "{name} {card_size:?}: icon center {icon_center_y} vs titlebar center {bar_center}"
+            );
+            let title_center_y = (title.1 + title.3) as f32 / 2.0;
+            assert!(
+                title.1 as f32 >= bar_top - 1.0 && title.3 as f32 <= bar_bottom + 1.0,
+                "{name} {card_size:?}: title {title:?} left titlebar {bar_top}..{bar_bottom}"
+            );
+            assert!(
+                (title_center_y - bar_center).abs() <= 3.0,
+                "{name} {card_size:?}: title center {title_center_y} vs titlebar center {bar_center}"
+            );
+            assert!(
+                title.0 > icon.2,
+                "{name} {card_size:?}: title {title:?} overlaps icon {icon:?}"
+            );
+            assert!(
+                title.2 + 1 < pixels.width && title.3 + 1 < pixels.height,
+                "{name} {card_size:?}: title escaped placeholder: {title:?}"
+            );
+            let colors = placeholder_colors(palette);
+            let titlebar = colors.titlebar.into_rgba8();
+            let surface = colors.surface.into_rgba8();
+            let fill_x = pixels.width - 12;
+            assert_eq!(
+                pixel(&rgba, pixels, fill_x, 2),
+                [titlebar[0], titlebar[1], titlebar[2]],
+                "{name} {card_size:?}: hidden card lost its titlebar strip"
+            );
+            let content_y = (bar_bottom + 8.0) as u32;
+            assert_eq!(
+                pixel(&rgba, pixels, pixels.width / 2, content_y),
+                [surface[0], surface[1], surface[2]],
+                "{name} {card_size:?}: hidden card painted content below the titlebar"
+            );
+        }
+
+        let medium = Size::new(198.0, 124.0);
+        let placement = super::layout_icon_placement(Size::new(200.0, 126.0));
+        let bar_height = titlebar_height(medium.height - 2.0, placement);
+        let bar_top = 1.0;
+        let bar_center = bar_top + bar_height / 2.0;
+        let (pixels, rgba) =
+            render_hidden_card(palette, None, "Fallback", placement, medium, 1.0, 0.0);
+        let bounds = color_bounds(&rgba, pixels, fallback_blue).expect("missing card fallback");
+        let center_y = (bounds.1 + bounds.3) as f32 / 2.0;
+        assert!(
+            bounds.1 as f32 >= bar_top - 1.0 && bounds.3 as f32 <= bar_top + bar_height + 1.0,
+            "{name}: fallback {bounds:?} left titlebar"
+        );
+        assert!(
+            (center_y - bar_center).abs() <= 1.5,
+            "{name}: fallback center {center_y} vs titlebar center {bar_center}"
+        );
+    }
 }
 
 #[test]
