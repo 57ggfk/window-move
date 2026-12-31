@@ -1,2 +1,14 @@
 /release/
 target/
+AGENTS.local.md
+/.worktrees/
+/.specify/feature.json
+/.specify/integration.json
+/.specify/.gitignore
+/.specify/scripts/
+/.specify/extensions/
+/.specify/integrations/
+/.specify/workflows/
+/.agents/skills/speckit-*/
+/.claude/commands/speckit.*
+/.codex/prompts/speckit.*

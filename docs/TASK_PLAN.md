@@ -25,6 +25,6 @@
 | R7 | 已完成 | [系统托盘、开机自启与更新检查](../specs/20261229-002348-tray-autostart-update/spec.md)：托盘唤出/退出、默认关闭的 HKCU Run 自启与三语主动更新检查已交付 |
 | R8 | 搁置 | Windows 虚拟桌面，独立评估支持版本与边界，暂不实现 |
 
-已完成或已具备的工程项（不重复排期）：[工程结构重构](../specs/20261225-125628-project-structure/spec.md)、[双架构首发工作流与发布](docs/RELEASE-NOTES-0.1.0.md)、Windows CI 构建/测试/产物检查。
+已完成或已具备的工程项（不重复排期）：[工程结构重构](../specs/20261225-125628-project-structure/spec.md)、[双架构首发工作流与发布](RELEASE-NOTES-0.1.0.md)、Windows CI 构建/测试/产物检查。
 
 每个增量按[贡献指南](../CONTRIBUTING.md)独立验证。不要把选型、原生操作修复和模块迁移合成一个变更。

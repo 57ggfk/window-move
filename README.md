@@ -60,6 +60,9 @@ pwsh -NoProfile -File ./scripts/smoke-full.ps1
 
 - [项目结构复盘与后续任务](docs/PROJECT-REVIEW.md)
 - [界面框架选型](docs/UI-FRAMEWORK-CHOICE.md)
+- [文档索引](docs/README.md)
+- [贡献指南](CONTRIBUTING.md)
+- [Windows 桌面验收](docs/MANUAL_TEST.md)
 - 规约与任务拆解：[`docs/SPEC-screen-manager.md`](docs/SPEC-screen-manager.md)
 
 ## 工作原理
