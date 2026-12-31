@@ -456,16 +456,7 @@ impl App {
             let blur = tree.push(
                 Some(side_panel),
                 "window-move:settings:glass-blur",
-                format!(
-                    "{} · {} {}",
-                    self.tr("glass_blur"),
-                    self.glass_blur,
-                    if self.glass_blur < crate::win32::GLASS_BLUR_WARNING {
-                        self.tr("glass_blur_warning")
-                    } else {
-                        ""
-                    }
-                ),
+                format!("{} · {}", self.tr("glass_blur"), self.glass_blur),
                 A11yRole::Slider,
             );
             tree.nodes[blur].value = Some(self.glass_blur);
@@ -731,41 +722,30 @@ mod tests {
     }
 
     #[test]
-    fn settings_expose_the_blur_slider_range_value_and_warning() {
+    fn settings_expose_the_glass_blur_slider_label_range_and_value() {
         let mut app = App::default();
         assert!(app
             .accessibility_tree()
             .find("window-move:settings:glass-blur")
             .is_none());
         app.settings = Some(crate::app::view::Section::ForegroundHotKey);
-        for (language, label, warning) in [
-            (Language::ZhCn, "毛玻璃模糊度", "文字可能可辨"),
-            (Language::ZhTw, "毛玻璃模糊度", "文字可能可辨"),
-            (
-                Language::En,
-                "Frosted blur",
-                "text in the window may be readable",
-            ),
+        for (language, label) in [
+            (Language::ZhCn, "毛玻璃模糊度"),
+            (Language::ZhTw, "毛玻璃模糊度"),
+            (Language::En, "Frosted blur"),
         ] {
             app.language = language;
-            // A low value carries the readability warning in its name.
-            app.glass_blur = crate::win32::GLASS_BLUR_WARNING - 1;
-            let tree = app.accessibility_tree();
-            let node = &tree.nodes[tree.find("window-move:settings:glass-blur").unwrap()];
-            assert_eq!(node.role, A11yRole::Slider);
-            assert!(node.focusable && node.enabled);
-            assert!(node.name.contains(label), "{}", node.name);
-            assert!(node.name.contains(warning), "{}", node.name);
-            assert_eq!(node.value, Some(app.glass_blur));
-            assert_eq!(node.minimum, crate::win32::GLASS_BLUR_MIN);
-            assert_eq!(node.maximum, crate::win32::GLASS_BLUR_MAX);
-            // A private value drops the warning but keeps the range.
-            app.glass_blur = crate::win32::GLASS_BLUR_MAX;
-            let tree = app.accessibility_tree();
-            let node = &tree.nodes[tree.find("window-move:settings:glass-blur").unwrap()];
-            assert!(node.name.contains(label));
-            assert!(!node.name.contains(warning), "{}", node.name);
-            assert_eq!(node.value, Some(crate::win32::GLASS_BLUR_MAX));
+            for blur in [0, 29, 30, 100] {
+                app.glass_blur = blur;
+                let tree = app.accessibility_tree();
+                let node = &tree.nodes[tree.find("window-move:settings:glass-blur").unwrap()];
+                assert_eq!(node.role, A11yRole::Slider);
+                assert!(node.focusable && node.enabled);
+                assert_eq!(node.name, format!("{label} · {blur}"));
+                assert_eq!(node.value, Some(blur));
+                assert_eq!(node.minimum, crate::win32::GLASS_BLUR_MIN);
+                assert_eq!(node.maximum, crate::win32::GLASS_BLUR_MAX);
+            }
         }
     }
 

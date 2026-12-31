@@ -516,9 +516,9 @@ impl App {
                 return self.desktop_changed(placements, reordered);
             }
             Message::ForegroundChanged(foreground) => self.foreground = foreground,
-            Message::PreviewReady(hwnd, generation, preview, grid) => {
+            Message::PreviewReady(hwnd, generation, preview, glass) => {
                 self.drag_trace.ready(hwnd, generation);
-                return self.preview_ready(hwnd, generation, preview, grid);
+                return self.preview_ready(hwnd, generation, preview, glass);
             }
             Message::CheckPreviews(now) => return self.check_previews(now),
             Message::ToggleManagerTopmost => {

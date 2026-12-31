@@ -257,6 +257,12 @@ pub(super) struct PreviewRequest {
 }
 
 #[derive(Debug, Clone)]
+pub(super) struct GlassCapture {
+    grid: Arc<win32::GlassGrid>,
+    blur: u32,
+}
+
+#[derive(Debug, Clone)]
 pub(super) struct Preview {
     pub(super) source: Source,
     pub(super) list: image::Handle,
@@ -296,7 +302,7 @@ impl Preview {
         icon_width: i32,
         blur: u32,
         active: impl Fn() -> bool,
-    ) -> (Self, Option<std::sync::Arc<win32::GlassGrid>>) {
+    ) -> (Self, Option<GlassCapture>) {
         let mode = match source {
             Source::Icon | Source::Hidden => {
                 return (Self::icon_only(win, source, icon_width), None)
@@ -307,9 +313,14 @@ impl Preview {
         if source == Source::Glass {
             return match win32::capture_glass_grid(win, rules, &active) {
                 Some(grid) => {
-                    let grid = std::sync::Arc::new(grid);
-                    let (frame, _) = Self::from_grid(&grid, blur);
-                    (frame, Some(grid))
+                    let frame = Self::from_grid(&grid, blur);
+                    (
+                        frame,
+                        Some(GlassCapture {
+                            grid: Arc::new(grid),
+                            blur,
+                        }),
+                    )
                 }
                 None if active() && win32::is_managed(win, rules) => {
                     (Self::icon_only(win, source, icon_width), None)
@@ -337,16 +348,13 @@ impl Preview {
     }
 
     /// Filter a stored glass grid at one blur strength.
-    fn from_grid(
-        grid: &win32::GlassGrid,
-        blur: u32,
-    ) -> (Self, Option<std::sync::Arc<win32::GlassGrid>>) {
+    fn from_grid(grid: &win32::GlassGrid, blur: u32) -> Self {
         let (width, height, mut pixels) = grid.filter(win32::GlassParams::for_blur(blur));
         for pixel in pixels.chunks_exact_mut(4) {
             pixel.swap(0, 2);
         }
         let handle = image::Handle::from_rgba(width, height, pixels);
-        (Self::shared(Source::Glass, handle), None)
+        Self::shared(Source::Glass, handle)
     }
 
     fn icon_only(win: &WindowInfo, source: Source, width: i32) -> Self {
@@ -361,7 +369,7 @@ pub(super) struct PreviewCache {
     pub(super) frames: HashMap<usize, Preview>,
     /// Averaged glass sources, so the blur slider can re-filter a preview
     /// without printing the window again.
-    pub(super) grids: HashMap<usize, std::sync::Arc<win32::GlassGrid>>,
+    pub(super) grids: HashMap<usize, Arc<win32::GlassGrid>>,
     pub(super) requests: HashMap<usize, PreviewRequest>,
     pub(super) generation: u64,
     pub(super) revision: u64,
@@ -400,13 +408,7 @@ impl PreviewCache {
             if !frame.captured || frame.source != Source::Glass {
                 continue;
             }
-            let (width, height, mut pixels) = grid.filter(win32::GlassParams::for_blur(blur));
-            for pixel in pixels.chunks_exact_mut(4) {
-                pixel.swap(0, 2);
-            }
-            let handle = image::Handle::from_rgba(width, height, pixels);
-            frame.list = handle.clone();
-            frame.layout = handle;
+            *frame = Preview::from_grid(grid, blur);
             changed = true;
         }
         if changed {
@@ -528,8 +530,8 @@ impl App {
         &mut self,
         hwnd: usize,
         generation: u64,
-        frame: Preview,
-        grid: Option<std::sync::Arc<win32::GlassGrid>>,
+        mut frame: Preview,
+        glass: Option<GlassCapture>,
     ) -> Task<Message> {
         let Some(request) = self.previews.requests.get(&hwnd) else {
             return Task::none();
@@ -558,10 +560,16 @@ impl App {
             self.previews.remove(hwnd);
             return Task::none();
         }
+        // The slider may have moved while this capture was in flight.
+        if let Some(capture) = &glass {
+            if capture.blur != self.glass_blur {
+                frame = Preview::from_grid(&capture.grid, self.glass_blur);
+            }
+        }
         if self.previews.accept(hwnd, generation, frame) {
-            match grid {
-                Some(grid) => {
-                    self.previews.grids.insert(hwnd, grid);
+            match glass {
+                Some(capture) => {
+                    self.previews.grids.insert(hwnd, capture.grid);
                 }
                 None => {
                     self.previews.grids.remove(&hwnd);

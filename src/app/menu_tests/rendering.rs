@@ -1681,6 +1681,33 @@ fn wheel_stays_over_actions_in_both_views() {
 }
 
 #[test]
+fn settings_glass_blur_keeps_the_same_scroll_extent_in_all_languages() {
+    let mut app = scenario();
+    app.settings = Some(view::Section::ForegroundHotKey);
+    app.privacy_mode = PrivacyMode::Glass;
+    let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.));
+    for language in [Language::ZhCn, Language::ZhTw, Language::En] {
+        app.language = language;
+        let mut extent = None;
+        let mut cache = Cache::default();
+        for blur in 0..=100 {
+            app.glass_blur = blur;
+            let mut ui =
+                UserInterface::build(app.view(), Size::new(960., 540.), cache, &mut renderer);
+            let mut scroll = SideScroll::default();
+            ui.operate(&renderer, &mut scroll);
+            assert!(scroll.limit > 0.);
+            assert_eq!(
+                *extent.get_or_insert(scroll.limit),
+                scroll.limit,
+                "{language:?} at {blur}"
+            );
+            cache = ui.into_cache();
+        }
+    }
+}
+
+#[test]
 fn settings_scroll_to_the_last_control_in_both_views() {
     for mode in [ViewMode::List, ViewMode::Layout] {
         for (size, scale) in [
