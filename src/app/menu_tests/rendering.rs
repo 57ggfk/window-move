@@ -1443,6 +1443,14 @@ fn partial_redraw_preserves_untouched_pixels() {
                 |layer| vec![layer.bounds],
                 iced_tiny_skia::Layer::damage,
             );
+            if name == "layout-hidden" {
+                assert!(
+                    dirty
+                        .iter()
+                        .all(|rect| rect.width.is_finite() && rect.height.is_finite()),
+                    "non-finite hidden title damage: {dirty:?}"
+                );
+            }
             let mut dirty = damage::group(dirty, bounds);
             if name == "row" && i > 0 {
                 // A title, preview or overlapping overlay changes part of the row.
