@@ -861,6 +861,33 @@ fn hidden_layout_cards_place_icon_and_title_centered_inside_the_titlebar() {
 
 #[test]
 #[ignore = "requires a private Windows desktop with disposable fixtures"]
+fn desktop_glass_uses_the_current_slider_value_when_a_capture_finishes() {
+    let _settings = crate::app::menu_tests::IsolatedSettings::new();
+    let (mut app, [hwnd]) = desktop_list();
+    app.privacy_mode = PrivacyMode::Glass;
+    app.glass_blur = win32::GLASS_BLUR_MIN;
+    PRINTS.set(0);
+    let pending = app.capture_previews();
+    let changed = app.update(Message::GlassBlurChanged(win32::GLASS_BLUR_MAX));
+    finish(&mut app, changed);
+    finish(&mut app, pending);
+    destroy_fixture(hwnd);
+    assert_eq!(PRINTS.get(), 1);
+    let grid = &app.previews.grids[&hwnd];
+    let (_, _, mut expected) = grid.filter(win32::GlassParams::for_blur(app.glass_blur));
+    for pixel in expected.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    let frame = &app.previews.frames[&hwnd];
+    assert_eq!(frame.layout, frame.list);
+    let iced::widget::image::Handle::Rgba { pixels, .. } = &frame.list else {
+        panic!("missing glass frame");
+    };
+    assert!(pixels.as_ref() == expected, "stale blur on new frame");
+}
+
+#[test]
+#[ignore = "requires a private Windows desktop with disposable fixtures"]
 fn desktop_glass_keeps_compatible_frames_during_drag_and_refresh() {
     use windows::Win32::UI::WindowsAndMessaging::{
         SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,

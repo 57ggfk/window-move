@@ -199,12 +199,7 @@ enum Message {
         reordered: bool,
     },
     ForegroundChanged(Option<WindowTarget>),
-    PreviewReady(
-        usize,
-        u64,
-        Preview,
-        Option<std::sync::Arc<crate::win32::GlassGrid>>,
-    ),
+    PreviewReady(usize, u64, Preview, Option<preview::GlassCapture>),
     CheckPreviews(std::time::Instant),
 }
 

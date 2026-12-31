@@ -36,7 +36,7 @@ pub(crate) use batch::{execute_batch, BatchMove};
 pub(crate) use capture::PRINTS;
 pub(crate) use capture::{
     capture_allowed, capture_glass_grid, capture_window, may_capture, window_icon, GlassGrid,
-    GlassParams, GLASS_BLUR_DEFAULT, GLASS_BLUR_MAX, GLASS_BLUR_MIN, GLASS_BLUR_WARNING, ICON_SIZE,
+    GlassParams, GLASS_BLUR_DEFAULT, GLASS_BLUR_MAX, GLASS_BLUR_MIN, ICON_SIZE,
 };
 pub(crate) use feedback::{activation_hint, double_click};
 pub(crate) use hidden::{hide_window, restore_batch, restore_hidden};

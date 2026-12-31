@@ -4,6 +4,83 @@ use image::RgbaImage;
 const WIDTH: i32 = 800;
 const HEIGHT: i32 = 500;
 
+#[test]
+fn glass_keeps_neutral_ramps_ordered_on_dark_mixed_and_pale_windows() {
+    for weight in [0.0, 0.5, 1.0] {
+        for depth in [0.0, 1.0] {
+            let neutral = |level| grade(level, [0.0; 3], depth, AERO.saturation, weight);
+            assert_eq!(neutral(0.0), [0; 3]);
+            let mut previous = [0; 3];
+            for level in 1..=255 {
+                let current = neutral(level as f32);
+                for channel in 0..3 {
+                    assert!(current[channel] >= previous[channel]);
+                    assert!(current[channel] < 255);
+                }
+                previous = current;
+            }
+            assert!(neutral(16.0)[2] >= 12);
+            assert!(neutral(255.0)[1] > neutral(248.0)[1]);
+        }
+    }
+}
+
+#[test]
+fn glass_preserves_light_panels_and_adds_a_subtle_cool_highlight() {
+    let (width, height) = (512, 48);
+    let source = RgbaImage::from_fn(width, height, |x, _| {
+        let level = [224, 240, 248, 255][(x / 128) as usize];
+        Rgba([level, level, level, 0])
+    });
+    let dib = ImageBuffer::from_raw(width, height, source.as_raw().as_slice()).unwrap();
+    let rect = Rect {
+        right: width as i32,
+        bottom: height as i32,
+        ..Rect::default()
+    };
+    for blur in [GLASS_BLUR_MIN, GLASS_BLUR_DEFAULT, 52, GLASS_BLUR_MAX] {
+        let (_, _, pixels) = glass_pixels(&dib, rect, GlassParams::for_blur(blur)).unwrap();
+        let glass = RgbaImage::from_raw(width, height, pixels).unwrap();
+        for y in [0, height / 2, height - 1] {
+            let panels = [64, 192, 320, 448].map(|x| glass[(x, y)]);
+            for pair in panels.windows(2) {
+                assert!(
+                    pair[1][1].saturating_sub(pair[0][1]) >= 6,
+                    "{blur} at {y}: {panels:?}"
+                );
+            }
+            let [blue, green, red, alpha] = panels[3].0;
+            assert!(blue < 255 && blue > green && green > red && red >= 200);
+            assert_eq!(alpha, 255);
+        }
+        let highlight = glass[(448, 0)][1].saturating_sub(glass[(448, height - 1)][1]);
+        assert!((5..=20).contains(&highlight));
+    }
+}
+
+#[test]
+fn glass_default_keeps_the_report_colors_vivid() {
+    let surface = fixture(None);
+    let (width, height, pixels) = surface
+        .glass(
+            Rect {
+                right: WIDTH,
+                bottom: HEIGHT,
+                ..Rect::default()
+            },
+            GlassParams::for_blur(GLASS_BLUR_DEFAULT),
+        )
+        .unwrap();
+    let glass = RgbaImage::from_raw(width, height, pixels).unwrap();
+    // Sample the blue sidebar, orange panel and green panel in BGRA order.
+    let blue = glass[(width / 10, height / 2)];
+    let orange = glass[(width * 2 / 5, height * 9 / 10)];
+    let green = glass[(width * 4 / 5, height * 9 / 10)];
+    assert!(blue[0] >= 230 && blue[2] < 40);
+    assert!(orange[2] >= 230 && orange[0] < 40);
+    assert!(green[1] >= 190 && green[2] < 40);
+}
+
 // Render disposable high-contrast glyphs directly into the same type of DIB
 // PrintWindow supplies. The fourth byte is deliberately left at zero.
 fn fixture(ink: Option<u32>) -> Surface {

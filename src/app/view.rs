@@ -600,11 +600,6 @@ impl App {
                 .width(Length::Fill),
         ]
         .spacing(4);
-        let blur_warning = (self.glass_blur < crate::win32::GLASS_BLUR_WARNING).then(|| {
-            text(self.tr("glass_blur_warning"))
-                .size(11)
-                .width(Length::Fill)
-        });
         let settings = column![
             self.appearance_settings(),
             iced_cube::separator(),
@@ -637,7 +632,6 @@ impl App {
             privacy(PrivacyMode::Hidden, "privacy_hidden"),
             text(self.tr("privacy_hint")).size(12).width(Length::Fill),
             blur_row,
-            blur_warning,
             text(self.tr("view_prefs")),
             action(self.thumbnail_tool().0)
                 .on_press(Message::ThumbnailModeSelected(self.thumbnail_tool().1)),

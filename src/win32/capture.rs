@@ -28,9 +28,8 @@ pub const ICON_SIZE: i32 = 32;
 const PW_RENDERFULLCONTENT: u32 = 0x00000002;
 const DIB_RGB_COLORS: u32 = 0;
 
-/// Tuning for the privacy glass. Every radius is expressed in source pixels
-/// and every gain acts on already low-passed pixels, so no source detail
-/// above the blur radius can reach the output.
+/// Tuning for the privacy glass. Radii are in working pixels and all color
+/// adjustments act on the low-passed planes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct GlassParams {
     /// Working long edge. The frame is area-averaged down to this size once and
@@ -40,21 +39,12 @@ pub(crate) struct GlassParams {
     /// Box-blur radius in working pixels for the neutral component. Lettering
     /// is mostly neutral contrast, so this is the radius that hides text.
     pub luma_radius: u32,
-    /// Box-blur radius in working pixels for chroma. Kept tighter than the
-    /// neutral radius so color areas and outlines stay crisp.
+    /// Box-blur radius for chroma, wider at strong privacy settings.
     pub chroma_radius: u32,
     /// Box-blur passes. Three passes of a box approximate a gaussian.
     pub passes: u32,
     /// Saturation multiplier around the luma axis.
     pub saturation: f32,
-    /// Multiplicative background gain. OpenGlass calls this `blurBalance`.
-    pub brightness: f32,
-    /// Contrast multiplier around mid grey. Only acts after the low-pass.
-    pub contrast: f32,
-    /// Aero afterglow: a tint added in proportion to luminance, as in the
-    /// OpenGlass colorization shader. Scaling by luminance keeps a pure black
-    /// window pure black while bright areas pick up the glass color.
-    pub afterglow: [f32; 3],
     /// Emitted alpha. 255 keeps the source colors from any theme tint, which
     /// is what removed the grey haze.
     pub alpha: u8,
@@ -66,19 +56,12 @@ pub(crate) const GLASS_BLUR_MIN: u32 = 0;
 pub(crate) const GLASS_BLUR_MAX: u32 = 100;
 pub(crate) const GLASS_BLUR_DEFAULT: u32 = 40;
 
-/// Lowest slider value that still hides small lettering on the fixture.
-pub(crate) const GLASS_BLUR_WARNING: u32 = 30;
-
 pub(crate) const AERO: GlassParams = GlassParams {
     work_edge: 512,
-    luma_radius: 9,
-    chroma_radius: 5,
+    luma_radius: 10,
+    chroma_radius: 8,
     passes: 3,
     saturation: 1.60,
-    brightness: 1.10,
-    contrast: 1.12,
-    // BGRA order: a cool blue-grey glass tint.
-    afterglow: [0.10, 0.07, 0.03],
     alpha: 255,
 };
 
@@ -87,21 +70,13 @@ impl GlassParams {
     /// and let lettering through; higher values trade clarity for privacy.
     pub(crate) fn for_blur(blur: u32) -> Self {
         let blur = blur.clamp(GLASS_BLUR_MIN, GLASS_BLUR_MAX);
-        // 0 -> luma 3 / chroma 2, 100 -> luma 22 / chroma 28. The chroma radius
-        // outgrows the neutral one towards the private end: a wide chroma blur
-        // is what keeps saturated lettering from surviving the neutral blur,
-        // and a wider neutral blur only flattens the color areas.
-        let luma = 3 + blur * 19 / 100;
-        let chroma = 2 + blur * 26 / 100;
+        let strength = blur as f32 / GLASS_BLUR_MAX as f32;
+        // Keep icon colors localized at 40 (10 / 8) but spread saturated
+        // lettering as well as neutral detail at 100 (22 / 32).
+        let chroma = 2.0 + strength * (5.0 + 25.0 * strength);
         Self {
-            luma_radius: luma,
-            chroma_radius: chroma,
-            // Saturation and contrast stay high at every setting: they act on
-            // the low-passed planes, so they never bring lettering back, and
-            // dropping them at the private end only washed the colors out.
-            saturation: 1.60,
-            contrast: 1.12,
-            brightness: 1.10,
+            luma_radius: 3 + blur * 19 / 100,
+            chroma_radius: chroma.round() as u32,
             ..AERO
         }
     }
@@ -266,10 +241,8 @@ pub(crate) fn glass_grid(
     Some((w, h, grid.into_raw()))
 }
 
-/// Low-pass and grade an already averaged grid. The grid is split into a
-/// neutral and a chroma plane; the neutral plane is blurred wider than the
-/// offsets, so lettering contrast collapses while colored areas and their
-/// edges stay tight.
+/// Low-pass and grade an already averaged grid. Neutral detail and color
+/// offsets have independent blur radii.
 pub(crate) fn glass_filter(grid: &[u8], width: u32, height: u32, params: GlassParams) -> Vec<u8> {
     let count = (width * height) as usize;
     let mut neutral = vec![0f32; count];
@@ -305,18 +278,22 @@ pub(crate) fn glass_filter(grid: &[u8], width: u32, height: u32, params: GlassPa
         }
     }
 
+    // Blend continuously from the colorful-window curve to the pale UI
+    // curve as the average blurred luminance rises from 175 to 230.
+    let mean = neutral.iter().sum::<f32>() / count.max(1) as f32;
+    let pale_weight = ((mean - 175.0) / 55.0).clamp(0.0, 1.0);
+    let last_row = height.saturating_sub(1).max(1) as f32;
     let mut out = vec![0u8; count * 4];
     for (index, pixel) in out.chunks_exact_mut(4).enumerate() {
-        let luma = neutral[index];
-        let mut channels = [
-            luma + offsets[index][0],
-            luma + offsets[index][1],
-            luma + offsets[index][2],
-        ];
-        grade(&mut channels, params);
-        pixel[0] = channels[0] as u8;
-        pixel[1] = channels[1] as u8;
-        pixel[2] = channels[2] as u8;
+        let depth = (index as u32 / width) as f32 / last_row;
+        let channels = grade(
+            neutral[index],
+            offsets[index],
+            depth,
+            params.saturation,
+            pale_weight,
+        );
+        pixel[..3].copy_from_slice(&channels);
         pixel[3] = params.alpha;
     }
     out
@@ -373,21 +350,28 @@ fn box_blur(plane: &mut [f32], width: u32, height: u32, radius: u32, passes: u32
     }
 }
 
-/// Grade one low-passed BGRA triple following the Aero colorization shader in
-/// OpenGlass: saturate around the luma axis, lift contrast around mid grey,
-/// scale the background by `brightness` and add `afterglow` in proportion to
-/// luminance. Every term is zero at zero luminance, so a pure black window
-/// stays pure black.
-fn grade(channels: &mut [f32; 3], params: GlassParams) {
-    let luma = 0.114 * channels[0] + 0.587 * channels[1] + 0.299 * channels[2];
-    for (index, channel) in channels.iter_mut().enumerate() {
-        let saturated = luma + (*channel - luma) * params.saturation;
-        let contrasted = 127.5 + (saturated - 127.5) * params.contrast;
-        let glow = luma * params.afterglow[index];
-        *channel = (contrasted * params.brightness + glow)
-            .round()
-            .clamp(0.0, 255.0);
-    }
+/// Map neutral white to a cool highlight with headroom in every channel.
+/// The steeper upper segment separates pale UI panels even after blurring.
+fn grade(luma: f32, offsets: [f32; 3], depth: f32, saturation: f32, pale_weight: f32) -> [u8; 3] {
+    // Tint fades to zero on black. Subtracting in BGR order leaves blue
+    // brightest, with a gentle falloff from the top of the pane.
+    let tint = [0.0, 6.0, 14.0];
+    std::array::from_fn(|i| {
+        let value = luma + offsets[i] * saturation;
+        // Lift midtones, then compress the range above 160. Neutral white
+        // reaches 246 instead of clipping the whole upper range to white.
+        let lift = (value - 48.0).clamp(0.0, 112.0) * 0.30;
+        let shoulder = (value - 160.0).clamp(0.0, 95.0) * 0.45;
+        let standard = value + lift - shoulder;
+
+        // Pale windows need more contrast above 210. Reserve space below
+        // that point so even the top of the gradient stays below 250.
+        let highlight = ((value - 210.0) / 45.0).max(0.0);
+        let pale = 0.88 * value + 25.0 * highlight * highlight;
+        let tone = standard + (pale - standard) * pale_weight;
+        let shade = (tint[i] + 10.0 * depth) * value / 255.0;
+        (tone - shade).round().clamp(0.0, 255.0) as u8
+    })
 }
 
 impl Drop for Surface {
