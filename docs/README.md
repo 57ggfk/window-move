@@ -11,7 +11,7 @@
 | Spec 与发布碎片 | [编号和目录](SPEC_NUMBERING.md) · [发布碎片](../changelog.d/README.md) |
 | 如何验证 | [Windows 桌面验收](MANUAL_TEST.md) · [项目结构复盘](PROJECT-REVIEW.md) |
 | 技术选型 | [UI 框架](UI-FRAMEWORK-CHOICE.md) · [iced-cube 评估](ICED-CUBE-EVALUATION.md) |
-| 发布记录 | [0.1.0 发布说明](RELEASE-NOTES-0.1.0.md) · [变更日志](../CHANGELOG.md) |
+| 发布记录 | [0.2.0 发布说明](RELEASE-NOTES-0.2.0.md) · [0.1.0 发布说明](RELEASE-NOTES-0.1.0.md) · [变更日志](../CHANGELOG.md) |
 | 早期原型 | [原型阶段规约](SPEC-screen-manager.md) |
 
 `PROJECT-REVIEW.md`、`UI-FRAMEWORK-CHOICE.md` 和 `SPEC-screen-manager.md` 保留早期探索与复盘上下文，其中旧文件结构和阶段性状态不代表当前实现。
