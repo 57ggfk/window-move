@@ -310,7 +310,6 @@ impl App {
         self.finish_drag();
         self.last_click = None;
         self.menu.cancel();
-        self.template_menu.cancel();
         self.arrange_preview = None;
         let selected = self.selected_window().map(WindowInfo::target);
         match win32::enumerate_screens() {

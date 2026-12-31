@@ -1,4 +1,4 @@
-use super::menu::{MenuItem, TemplateMenuItem, ARRANGE_TEMPLATES};
+use super::menu::MenuItem;
 use super::{App, ViewMode};
 use crate::model::WindowInfo;
 use crate::templates::LayoutTemplate;
@@ -166,28 +166,56 @@ impl App {
         }
     }
 
-    fn arrangement_menu_accessibility(&self, tree: &mut A11yTree, menu: usize) {
+    fn layout_menu_accessibility(&self, tree: &mut A11yTree, menu: usize) {
         let context = self.menu.state.menu();
-        let toolbar = &self.template_menu.state;
-        let current = context
-            .highlighted_at(0)
-            .and_then(|index| context.entries().get(index))
-            .and_then(|entry| entry.as_item());
-        let context_open =
-            context.depth() > 1 && current.is_some_and(|item| item.id == MenuItem::ArrangeMenu);
-        if !context_open && toolbar.depth() <= 1 {
-            return;
-        }
-        for (index, template) in ARRANGE_TEMPLATES.into_iter().enumerate() {
-            let node = tree.push(
+        let focused = context.highlighted().filter(|_| !self.blurred);
+        for (index, entry) in context.entries().iter().enumerate() {
+            let Some(parent) = entry.as_item() else {
+                continue;
+            };
+            let id = match parent.id {
+                MenuItem::Templates => "layout-templates",
+                MenuItem::ArrangeMenu => "arrange",
+                _ => continue,
+            };
+            let group = tree.push(
                 Some(menu),
-                format!("window-move:menu:{}", template.label_key()),
-                self.tr(template.label_key()),
+                format!("window-move:menu:{id}"),
+                &parent.label,
                 A11yRole::MenuItem,
             );
-            tree.nodes[node].focused = !self.blurred
-                && (context.highlighted() == Some(MenuItem::Arrange(template))
-                    || toolbar.highlighted() == Some(TemplateMenuItem::Arrange(index)));
+            let expanded = context.depth() > 1 && context.highlighted_at(0) == Some(index);
+            tree.nodes[group].expanded = Some(expanded);
+            tree.nodes[group].focused = focused == Some(parent.id);
+            if !expanded {
+                continue;
+            }
+            let iced_cube::dropdown_menu::Kind::Submenu(entries) = &parent.kind else {
+                continue;
+            };
+            for item in entries.iter().filter_map(|entry| entry.as_item()) {
+                let (MenuItem::Template(template) | MenuItem::Arrange(template)) = item.id else {
+                    continue;
+                };
+                let node = tree.push(
+                    Some(group),
+                    format!("window-move:menu:{}", template.label_key()),
+                    &item.label,
+                    A11yRole::MenuItem,
+                );
+                tree.nodes[node].focused = focused == Some(item.id);
+            }
+        }
+    }
+
+    fn layout_action_accessibility(&self, tree: &mut A11yTree, panel: usize) {
+        for template in LayoutTemplate::ALL {
+            tree.push(
+                Some(panel),
+                format!("window-move:action:template:{}", template.label_key()),
+                self.tr(template.label_key()),
+                A11yRole::Button,
+            );
         }
     }
 
@@ -305,13 +333,6 @@ impl App {
             crate::i18n::tr(language, "hidden_title"),
             self.hidden.active_count()
         );
-        let templates = tree.push(
-            Some(toolbar),
-            "window-move:toolbar:layout-templates",
-            crate::i18n::tr(language, "layout_templates"),
-            A11yRole::Button,
-        );
-        tree.nodes[templates].enabled = self.template_target().is_some();
         tree.push(
             Some(toolbar),
             "window-move:toolbar:settings",
@@ -454,16 +475,9 @@ impl App {
         } else if self.is_batch_selection() {
             tree.nodes[side_panel].name = self.tr("batch_title").into();
             if self.batch_preview().is_none() {
-                for template in ARRANGE_TEMPLATES {
-                    tree.push(
-                        Some(side_panel),
-                        format!("window-move:action:template:{}", template.label_key()),
-                        self.tr(template.label_key()),
-                        A11yRole::Button,
-                    );
-                }
+                self.layout_action_accessibility(&mut tree, side_panel);
             }
-        } else if self.template_target().is_some() {
+        } else if self.action_window().is_some() {
             for (index, _screen) in self.screens.iter().enumerate() {
                 tree.push(
                     Some(side_panel),
@@ -476,14 +490,7 @@ impl App {
                     A11yRole::Button,
                 );
             }
-            for template in LayoutTemplate::ALL {
-                tree.push(
-                    Some(side_panel),
-                    format!("window-move:action:template:{}", template.label_key()),
-                    crate::i18n::tr(language, template.label_key()),
-                    A11yRole::Button,
-                );
-            }
+            self.layout_action_accessibility(&mut tree, side_panel);
             tree.push(
                 Some(side_panel),
                 "window-move:action:move-to-cursor",
@@ -500,7 +507,7 @@ impl App {
             }
         }
 
-        if self.menu.state.is_open() || self.template_menu.state.is_open() {
+        if self.menu.state.is_open() {
             let menu = tree.push(
                 Some(root),
                 "window-move:menu",
@@ -508,7 +515,7 @@ impl App {
                 A11yRole::Menu,
             );
             tree.nodes[menu].expanded = Some(true);
-            self.arrangement_menu_accessibility(&mut tree, menu);
+            self.layout_menu_accessibility(&mut tree, menu);
         }
         tree
     }

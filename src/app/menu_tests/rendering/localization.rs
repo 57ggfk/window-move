@@ -202,17 +202,17 @@ fn choice_persistence_and_menu_invalidation() {
             .unwrap()
             .label
             .starts_with(&app.screen_label(0)));
-        let _ = app.update(Message::TemplateMenuToggle);
         assert_eq!(
-            app.template_menu
+            app.menu
                 .state
-                .item(menu::TemplateMenuItem::Single(0))
+                .menu()
+                .item(MenuItem::Template(LayoutTemplate::LeftHalf))
                 .unwrap()
                 .label,
             app.tr("template_left_half")
         );
         let _ = app.update(Message::LanguageSelected(language));
-        assert!(!app.template_menu.state.is_open());
+        assert!(!app.menu.state.is_open());
         let _ = app.update(Message::ThemeChanged(toggle_group::Event::Toggle(theme)));
         assert_eq!(app.view.theme(), theme);
         let reopened = App::new(&[]);
@@ -536,10 +536,9 @@ fn render_localized_fixtures() {
                     context_menu::Event::Open(target, Point::new(90., 50.)),
                 ));
                 draw(&app, size, scale, &name("layout-menu"));
-                app.menu.cancel();
-                let _ = app.update(Message::TemplateMenuToggle);
+                open_templates(&mut app);
                 draw(&app, size, scale, &name("templates"));
-                app.template_menu.cancel();
+                app.menu.cancel();
                 app.view
                     .group
                     .update(toggle_group::Event::Toggle(ViewMode::List));

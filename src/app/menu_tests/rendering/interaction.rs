@@ -128,11 +128,30 @@ fn desktop_find_select_move_template_undo_and_pin() {
     draw(&app, size, 1., "moved");
     let undone = click(&mut app, &mut cache, 1000., 736.);
     assert_eq!(win32::window_placement(hwnd), Some(before), "{undone:?}");
-    let templates = toolbar_point(&app, 4, 0.5);
-    let open = click(&mut app, &mut cache, templates.x, templates.y);
-    assert!(app.template_menu.state.is_open(), "{open:?}");
+    let menu_point = Point::new(100., 115.);
+    send(
+        &mut app,
+        &mut cache,
+        menu_point,
+        &[iced::Event::Mouse(ButtonPressed(Button::Right))],
+    );
+    assert!(app
+        .menu
+        .state
+        .is_open_on(&app.selected_window().unwrap().target()));
+    use super::super::batch::named;
+    use iced::keyboard::key::Named;
+    for key in [
+        Named::End,
+        Named::ArrowUp,
+        Named::ArrowUp,
+        Named::ArrowUp,
+        Named::ArrowRight,
+    ] {
+        send(&mut app, &mut cache, menu_point, &[named(key)]);
+    }
     draw(&app, size, 1., "choose");
-    let applied = click(&mut app, &mut cache, templates.x, 97.);
+    let applied = send(&mut app, &mut cache, menu_point, &[named(Named::Enter)]);
     let placed = win32::window_placement(hwnd).unwrap();
     let screen = app
         .screens
@@ -597,8 +616,8 @@ fn hidden_panel_consumes_clicks_and_escape_before_the_windows_below() {
 fn toolbar_actions_do_not_jump_when_switching_panels() {
     let mut app = scenario();
     let mut cache = Cache::default();
-    let settings = toolbar_point(&app, 6, 0.35);
-    let offscreen = toolbar_point(&app, 6, 0.16);
+    let settings = toolbar_point(&app, 5, 0.35);
+    let offscreen = toolbar_point(&app, 5, 0.16);
     let opened = click(&mut app, &mut cache, settings.x, settings.y);
     assert!(app.settings.is_some(), "{opened:?}");
     click(&mut app, &mut cache, settings.x, settings.y);
@@ -768,11 +787,13 @@ fn desktop_double_click_restores_activates_and_refreshes_stale_targets() {
 #[test]
 fn template_menu_does_not_follow_a_recycled_window_handle() {
     let mut app = scenario();
-    let _ = app.update(Message::TemplateMenuToggle);
+    open_templates(&mut app);
     app.windows[0].pid += 1;
-    let _ = app.update(Message::TemplateMenu(
-        app.template_menu.generation,
-        dropdown_menu::Event::Activate(menu::TemplateMenuItem::Single(0)),
+    let _ = app.update(Message::Menu(
+        app.menu.generation,
+        context_menu::Event::Menu(dropdown_menu::Event::Activate(MenuItem::Template(
+            LayoutTemplate::LeftHalf,
+        ))),
     ));
     assert_eq!(app.status, app.tr("target_stale"));
     assert!(app.last_move.is_none());
@@ -991,7 +1012,7 @@ fn opening_settings_starts_at_the_top_after_scrolling_actions() {
         Point::new(922., 310.),
         &[wheel(-2500.)],
     );
-    let settings = toolbar_point(&app, 6, 0.35);
+    let settings = toolbar_point(&app, 5, 0.35);
     click(&mut app, &mut cache, settings.x, settings.y);
     assert!(app.settings.is_some());
     let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.));

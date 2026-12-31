@@ -233,7 +233,6 @@ pub fn tr(language: Language, key: &str) -> &'static str {
             "undo_failed" => "撤销失败: {error}",
             "target_stale" => "目标窗口已失效，请重新选择",
             "layout_templates" => "布局模板",
-            "layout_templates_short" => "模板",
             "quick_arrange" => "快速排列",
             "arrange_current_screen" => "排列当前屏幕",
             "arrange_selected_windows" => "排列已选窗口",
@@ -481,7 +480,6 @@ pub fn tr(language: Language, key: &str) -> &'static str {
             "undo_failed" => "復原失敗: {error}",
             "target_stale" => "目標視窗已失效，請重新選取",
             "layout_templates" => "版面範本",
-            "layout_templates_short" => "範本",
             "quick_arrange" => "快速排列",
             "arrange_current_screen" => "排列目前螢幕",
             "arrange_selected_windows" => "排列已選視窗",
@@ -729,7 +727,6 @@ pub fn tr(language: Language, key: &str) -> &'static str {
             "undo_failed" => "Undo failed: {error}",
             "target_stale" => "Target window is gone; please reselect",
             "layout_templates" => "Layout templates",
-            "layout_templates_short" => "Templates",
             "quick_arrange" => "Quick arrange",
             "arrange_current_screen" => "Arrange current screen",
             "arrange_selected_windows" => "Arrange selected windows",
@@ -873,7 +870,6 @@ mod tests {
         }
         for key in [
             "layout_templates",
-            "layout_templates_short",
             "quick_arrange",
             "template_screen",
             "template_applied",

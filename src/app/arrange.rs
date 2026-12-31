@@ -48,7 +48,6 @@ impl App {
         screen: Option<usize>,
     ) {
         self.menu.cancel();
-        self.template_menu.cancel();
         self.multi_select.preview = None;
         match self.arrangement_plan(mode, template, screen) {
             Ok(plan) => {

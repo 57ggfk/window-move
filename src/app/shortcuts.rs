@@ -99,7 +99,6 @@ impl App {
             || self.composing
             || self.drag.is_some()
             || self.menu.state.is_open()
-            || self.template_menu.state.is_open()
             || (self.is_batch_selection()
                 && matches!(key, Shortcut::Activate | Shortcut::MoveToCursor))
             || (self.multi_select.preview.is_some() && key != Shortcut::Escape)
