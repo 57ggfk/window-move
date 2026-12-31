@@ -153,6 +153,45 @@ pub struct GlobalHotKey {
     hwnd: usize,
 }
 
+fn create_hotkey_window() -> io::Result<usize> {
+    let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
+    let class_name = utf16(HOTKEY_CLASS);
+    let class = WndClassW {
+        style: 0,
+        wnd_proc: Some(hotkey_proc),
+        cls_extra: 0,
+        wnd_extra: 0,
+        instance,
+        icon: 0,
+        cursor: 0,
+        background: 0,
+        menu_name: std::ptr::null(),
+        class_name: class_name.as_ptr(),
+        small_icon: 0,
+    };
+    unsafe { RegisterClassW(&class) };
+    let hwnd = unsafe {
+        CreateWindowExW(
+            0,
+            class_name.as_ptr(),
+            std::ptr::null(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            0,
+            instance,
+            std::ptr::null_mut(),
+        )
+    };
+    if hwnd == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(hwnd)
+}
+
 impl GlobalHotKey {
     pub fn new() -> io::Result<Self> {
         let singleton = match Singleton::acquire() {
@@ -165,42 +204,16 @@ impl GlobalHotKey {
             }
             Err(error) => return Err(error),
         };
-        let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
-        let class_name = utf16(HOTKEY_CLASS);
-        let class = WndClassW {
-            style: 0,
-            wnd_proc: Some(hotkey_proc),
-            cls_extra: 0,
-            wnd_extra: 0,
-            instance,
-            icon: 0,
-            cursor: 0,
-            background: 0,
-            menu_name: std::ptr::null(),
-            class_name: class_name.as_ptr(),
-            small_icon: 0,
-        };
-        unsafe { RegisterClassW(&class) };
-        let hwnd = unsafe {
-            CreateWindowExW(
-                0,
-                class_name.as_ptr(),
-                std::ptr::null(),
-                0,
-                0,
-                0,
-                0,
-                0,
-                HWND_MESSAGE,
-                0,
-                instance,
-                std::ptr::null_mut(),
-            )
-        };
-        if hwnd == 0 {
-            return Err(io::Error::last_os_error());
-        }
+        let hwnd = create_hotkey_window()?;
         Ok(Self { singleton, hwnd })
+    }
+
+    #[cfg(test)]
+    pub fn isolated() -> io::Result<Self> {
+        Ok(Self {
+            singleton: None,
+            hwnd: create_hotkey_window()?,
+        })
     }
 
     pub fn is_primary(&self) -> bool {

@@ -135,8 +135,11 @@ pub enum PrivacyMode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub toggle: Option<HotKey>,
+    pub toggle_enabled: bool,
     pub move_foreground: Option<HotKey>,
+    pub move_foreground_enabled: bool,
     pub hide_foreground: Option<HotKey>,
+    pub hide_foreground_enabled: bool,
     pub theme: ThemeMode,
     pub language: LanguageMode,
     pub startup: StartupMode,
@@ -153,8 +156,11 @@ impl Default for Settings {
         let hotkeys = GlobalHotKeyConfig::default();
         Self {
             toggle: hotkeys.toggle,
+            toggle_enabled: true,
             move_foreground: hotkeys.move_foreground,
+            move_foreground_enabled: true,
             hide_foreground: hotkeys.hide_foreground,
+            hide_foreground_enabled: true,
             theme: ThemeMode::System,
             language: LanguageMode::System,
             startup: StartupMode::Manual,
@@ -185,14 +191,29 @@ impl Settings {
                         settings.toggle = parsed;
                     }
                 }
+                "toggle_enabled" => {
+                    if let Some(enabled) = parse_bool(value) {
+                        settings.toggle_enabled = enabled;
+                    }
+                }
                 "move_foreground" => {
                     if let Some(parsed) = parse_hotkey(value, MOVE_FOREGROUND_ID) {
                         settings.move_foreground = parsed;
                     }
                 }
+                "move_foreground_enabled" => {
+                    if let Some(enabled) = parse_bool(value) {
+                        settings.move_foreground_enabled = enabled;
+                    }
+                }
                 "hide_foreground" => {
                     if let Some(parsed) = parse_hotkey(value, HIDE_FOREGROUND_ID) {
                         settings.hide_foreground = parsed;
+                    }
+                }
+                "hide_foreground_enabled" => {
+                    if let Some(enabled) = parse_bool(value) {
+                        settings.hide_foreground_enabled = enabled;
                     }
                 }
                 "theme" => settings.theme = ThemeMode::parse(value),
@@ -239,14 +260,18 @@ impl Settings {
             hide_foreground: self.hide_foreground,
         };
         format!(
-            "toggle={}\nmove_foreground={}\nhide_foreground={}\ntheme={}\nlanguage={}\nstartup={}\n\
+            "toggle={}\ntoggle_enabled={}\nmove_foreground={}\nmove_foreground_enabled={}\n\
+             hide_foreground={}\nhide_foreground_enabled={}\ntheme={}\nlanguage={}\nstartup={}\n\
              close_action={}\ntray_hint_shown={}\nignore_rules={}\nprivacy_mode={}\n\
              frosted_glass={}\nthumb_mode={}\nlayout_direction={}\n",
             hotkeys.to_storage(),
+            self.toggle_enabled,
             self.move_foreground
                 .map_or_else(|| "off".into(), HotKey::to_storage),
+            self.move_foreground_enabled,
             self.hide_foreground
                 .map_or_else(|| "off".into(), HotKey::to_storage),
+            self.hide_foreground_enabled,
             self.theme.storage(),
             self.language.storage(),
             self.startup.storage(),
@@ -261,6 +286,14 @@ impl Settings {
                 LayoutDirection::Portrait => "portrait",
             },
         )
+    }
+}
+
+fn parse_bool(raw: &str) -> Option<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
     }
 }
 
@@ -340,8 +373,11 @@ mod tests {
     fn defaults_are_stable_and_round_trip() {
         let defaults = Settings::default();
         assert_eq!(defaults.toggle, HotKey::parse("ctrl+alt+space"));
+        assert!(defaults.toggle_enabled);
         assert_eq!(defaults.move_foreground, HotKey::parse("ctrl+alt+m"));
+        assert!(defaults.move_foreground_enabled);
         assert_eq!(defaults.hide_foreground, None);
+        assert!(defaults.hide_foreground_enabled);
         assert_eq!(defaults.theme, ThemeMode::System);
         assert_eq!(defaults.language, LanguageMode::System);
         assert_eq!(defaults.startup, StartupMode::Manual);
@@ -412,6 +448,37 @@ mod tests {
         );
         assert_eq!(validate("ctrl+unknown", MOVE_FOREGROUND_ID), None);
         assert_eq!(validate("CTRL+ALT+M", MOVE_FOREGROUND_ID), None);
+    }
+
+    #[test]
+    fn hotkey_enabled_flags_default_true_and_round_trip_independently() {
+        let legacy = Settings::parse(
+            "toggle=ctrl+alt+space\nmove_foreground=ctrl+alt+m\nhide_foreground=ctrl+alt+j\n",
+        );
+        assert!(legacy.toggle_enabled);
+        assert!(legacy.move_foreground_enabled);
+        assert!(legacy.hide_foreground_enabled);
+
+        let disabled = Settings::parse(
+            "toggle=ctrl+alt+space\ntoggle_enabled=false\nmove_foreground=ctrl+alt+m\nmove_foreground_enabled=true\nhide_foreground=ctrl+alt+j\nhide_foreground_enabled=false\n",
+        );
+        assert!(!disabled.toggle_enabled);
+        assert_eq!(disabled.toggle, HotKey::parse("ctrl+alt+space"));
+        assert!(disabled.move_foreground_enabled);
+        assert!(!disabled.hide_foreground_enabled);
+        assert_eq!(disabled.hide_foreground, HotKey::parse("ctrl+alt+j"));
+        let serialized = disabled.serialize();
+        assert!(serialized.contains("toggle_enabled=false\n"));
+        assert!(serialized.contains("move_foreground_enabled=true\n"));
+        assert!(serialized.contains("hide_foreground_enabled=false\n"));
+        assert_eq!(Settings::parse(&serialized), disabled);
+
+        let invalid = Settings::parse(
+            "toggle_enabled=maybe\nmove_foreground_enabled=\nhide_foreground_enabled=1\n",
+        );
+        assert!(invalid.toggle_enabled);
+        assert!(invalid.move_foreground_enabled);
+        assert!(invalid.hide_foreground_enabled);
     }
 
     #[test]

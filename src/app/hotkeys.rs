@@ -12,7 +12,7 @@ impl App {
         // One busy chord must not disable another action.
         for (index, key) in self.configured.iter().enumerate() {
             let mut keys = self.hotkeys.keys();
-            keys[index] = *key;
+            keys[index] = self.hotkey_enabled(index).then_some(*key).flatten();
             self.hotkey_errors[index] = self
                 .hotkeys
                 .replace(keys[0], keys[1], keys[2], || Ok(()))
@@ -24,7 +24,12 @@ impl App {
         key.map_or_else(|| self.tr("hotkey_unset").to_owned(), |key| key.to_string())
     }
 
-    pub(super) fn save_global_hotkey(&mut self, action: Action, candidate: Option<HotKey>) -> bool {
+    pub(super) fn save_global_hotkey(
+        &mut self,
+        action: Action,
+        candidate: Option<HotKey>,
+        enabled: bool,
+    ) -> bool {
         let raw = candidate.map_or_else(|| "off".into(), HotKey::to_storage);
         let Some(key) = settings::validate(&raw, action.id()) else {
             self.status = self.tr("hotkey_invalid").into();
@@ -48,15 +53,20 @@ impl App {
             Action::Move => current.move_foreground = key,
             Action::Hide => current.hide_foreground = key,
         }
+        set_hotkey_enabled(&mut current, action, enabled);
         // Keep other unavailable settings on disk, but only stage the requested
         // change against registrations that actually succeeded.
         let mut next = self.hotkeys.keys();
-        next[index] = key;
+        next[index] = enabled.then_some(key).flatten();
         if let Err(error) = self
             .hotkeys
             .replace(next[0], next[1], next[2], || settings::save(&current))
         {
-            let active = self.hotkey_label(self.hotkeys.keys()[index]);
+            let active = if self.hotkey_disabled[index] {
+                self.tr("hotkey_disabled").to_owned()
+            } else {
+                self.hotkey_label(self.hotkeys.keys()[index])
+            };
             self.status = self
                 .tr("hotkey_save_failed")
                 .replace("{name}", name)
@@ -67,8 +77,58 @@ impl App {
         }
         self.hotkey_errors[index] = None;
         self.configured[index] = key;
-        self.status = format!("{name} · {value}");
+        self.hotkey_disabled[index] = !enabled;
+        self.status = if enabled {
+            format!("{name} · {value}")
+        } else {
+            format!("{name} · {value} · {}", self.tr("hotkey_disabled"))
+        };
         true
+    }
+
+    pub(super) fn toggle_global_hotkey(&mut self, action: Action, enabled: bool) -> bool {
+        let key = self.configured[action as usize];
+        if !self.save_global_hotkey(action, key, enabled) {
+            return false;
+        }
+        let name = self.tr(action.label());
+        let state = self.tr(if enabled {
+            "hotkey_enabled"
+        } else {
+            "hotkey_disabled"
+        });
+        self.status = format!("{name} · {state}");
+        true
+    }
+
+    pub(super) fn restore_global_hotkey(&mut self, action: Action) -> bool {
+        if !self.save_global_hotkey(action, action.default_key(), true) {
+            return false;
+        }
+        let name = self.tr(action.label());
+        let value = self.hotkey_label(action.default_key());
+        self.status = self
+            .tr("hotkey_restored")
+            .replace("{name}", name)
+            .replace("{key}", &value);
+        true
+    }
+
+    pub(super) fn hotkey_enabled(&self, index: usize) -> bool {
+        !self.hotkey_disabled[index]
+    }
+
+    pub(super) fn hotkey_is_default(&self, action: Action) -> bool {
+        let index = action as usize;
+        !self.hotkey_disabled[index] && self.configured[index] == action.default_key()
+    }
+
+    fn active_action(&self, id: i32) -> Option<Action> {
+        let keys = self.hotkeys.keys();
+        Action::ALL.into_iter().find(|action| {
+            let index = *action as usize;
+            self.hotkey_enabled(index) && keys[index].map(HotKey::registration_id) == Some(id)
+        })
     }
 
     pub(super) fn global_hotkey(&mut self, event: HotKeyEvent) -> Task<Message> {
@@ -84,13 +144,10 @@ impl App {
         if generation != self.hotkeys.generation() {
             return Task::none();
         }
-        let keys = self.hotkeys.keys();
-        let Some(action) = Action::ALL
-            .into_iter()
-            .find(|action| keys[*action as usize].map(HotKey::registration_id) == Some(id))
-        else {
+        let Some(action) = self.active_action(id) else {
             return Task::none();
         };
+        let keys = self.hotkeys.keys();
         if self.recording.is_some() {
             // Legacy files can bind Shift+Tab. If Windows eats the keydown,
             // preserve the recorder's back-tab behavior on the native path.
@@ -218,10 +275,36 @@ impl App {
     }
 }
 
+fn set_hotkey_enabled(settings: &mut settings::Settings, action: Action, enabled: bool) {
+    match action {
+        Action::Toggle => settings.toggle_enabled = enabled,
+        Action::Move => settings.move_foreground_enabled = enabled,
+        Action::Hide => settings.hide_foreground_enabled = enabled,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::app::shortcuts::Shortcut;
+
+    #[test]
+    fn default_hotkeys_and_disabled_dispatch_are_stable() {
+        assert_eq!(
+            Action::Toggle.default_key(),
+            HotKey::parse("ctrl+alt+space")
+        );
+        assert_eq!(Action::Move.default_key(), HotKey::parse("ctrl+alt+m"));
+        assert_eq!(Action::Hide.default_key(), None);
+
+        let key = HotKey::parse("ctrl+alt+j").unwrap();
+        let mut app = App::default();
+        app.configured[Action::Move as usize] = Some(key);
+        app.hotkeys.move_foreground = Some(key);
+        assert_eq!(app.active_action(key.registration_id()), Some(Action::Move));
+        app.hotkey_disabled[Action::Move as usize] = true;
+        assert_eq!(app.active_action(key.registration_id()), None);
+    }
 
     #[test]
     #[ignore = "requires a private Windows desktop"]
@@ -245,19 +328,31 @@ mod tests {
             .unwrap();
         assert!(result.success());
         let saved = std::fs::read_to_string(root.join("Window Move/settings.txt")).unwrap();
-        assert!(saved.contains("toggle=ctrl+alt+j\nmove_foreground=off"));
+        assert!(saved.contains(
+            "toggle=ctrl+alt+f10\ntoggle_enabled=true\n\
+             move_foreground=off\nmove_foreground_enabled=true\n\
+             hide_foreground=off\nhide_foreground_enabled=true\n"
+        ));
         std::fs::remove_dir_all(root).unwrap();
     }
 
     fn isolated_settings_child() {
         let root = std::env::current_dir().unwrap().join("target");
         assert!(settings::path().starts_with(root) && !settings::path().exists());
-        let guard = win32::GlobalHotKey::new().unwrap();
-        assert!(guard.is_primary());
+        let initial_toggle = HotKey::parse("ctrl+shift+f9");
+        let move_key = HotKey::parse("ctrl+alt+f9");
+        let initial = settings::Settings {
+            toggle: initial_toggle,
+            move_foreground: move_key,
+            hide_foreground: None,
+            ..Default::default()
+        };
+        settings::save(&initial).unwrap();
+        let guard = win32::GlobalHotKey::isolated().unwrap();
         let mut rival = win32::Bindings::new(guard.hwnd());
-        let space = HotKey::parse("ctrl+alt+space");
-        let move_key = HotKey::parse("ctrl+alt+m");
-        rival.replace(space, None, None, || Ok(())).unwrap();
+        rival
+            .replace(initial_toggle, None, None, || Ok(()))
+            .unwrap();
         let mut app = App::new(&[]);
         app.register_hotkeys(guard.hwnd());
         assert_eq!(app.hotkeys.toggle, None);
@@ -265,48 +360,110 @@ mod tests {
         use crate::app::recorder::{Control, Event};
         app.settings = Some(crate::app::view::Section::ForegroundHotKey);
         assert!(app.hotkey_errors[0].is_some());
-        assert_eq!(app.configured[0], space);
-        assert!(!settings::path().exists());
+        assert_eq!(app.configured[0], initial_toggle);
         let record = |app: &mut App, action, key| {
             let _ = app.update(Message::Recorder(Event::Activate(Control::Record(action))));
             let _ = app.update(Message::Recorder(Event::Capture(key)));
         };
-        record(&mut app, Action::Hide, space);
+        record(&mut app, Action::Hide, initial_toggle);
         assert!(app.status.contains(app.tr("toggle_hotkey")));
-        assert!(!settings::path().exists());
+        assert_eq!(settings::load(), initial);
         let _ = app.update(Message::Recorder(Event::Activate(Control::Retry(
             Action::Toggle,
         ))));
-        assert_eq!(app.configured[0], space);
+        assert_eq!(app.configured[0], initial_toggle);
         assert_eq!(app.hotkeys.toggle, None);
-        assert!(app.status.contains("Ctrl + Alt + Space"));
+        assert!(app
+            .status
+            .contains(&initial_toggle.expect("initial toggle").to_string()));
         assert!(app.hotkey_errors[0].is_some());
+        assert_eq!(settings::load(), initial);
         drop(rival);
         let _ = app.update(Message::Recorder(Event::Activate(Control::Retry(
             Action::Toggle,
         ))));
-        assert_eq!(app.hotkeys.toggle, space);
+        assert_eq!(app.hotkeys.toggle, initial_toggle);
         assert!(app.hotkey_errors[0].is_none());
-        let replacement = HotKey::parse("ctrl+alt+j");
+        let before_failure = settings::load();
+        let replacement = HotKey::parse("ctrl+shift+f10");
         let temp = settings::path().with_extension("txt.tmp");
         std::fs::create_dir(&temp).unwrap();
         record(&mut app, Action::Toggle, replacement);
-        assert_eq!(app.configured[0], space);
-        assert_eq!(app.hotkeys.toggle, space);
-        assert_eq!(settings::load().toggle, space);
-        assert!(app.status.contains("Ctrl + Alt + Space"));
+        assert_eq!(app.configured[0], initial_toggle);
+        assert_eq!(app.hotkeys.toggle, initial_toggle);
+        assert_eq!(settings::load(), before_failure);
+        assert!(app
+            .status
+            .contains(&initial_toggle.expect("initial toggle").to_string()));
         std::fs::remove_dir(temp).unwrap();
         record(&mut app, Action::Toggle, replacement);
         assert_eq!(app.hotkeys.toggle, replacement);
-        let hide = HotKey::parse("ctrl+alt+h");
+
+        let _ = app.update(Message::Recorder(Event::Activate(Control::Enable(
+            Action::Toggle,
+        ))));
+        assert_eq!(app.hotkeys.toggle, None);
+        assert_eq!(app.configured[0], replacement);
+        assert!(app.hotkey_disabled[0]);
+        assert_eq!(
+            app.active_action(replacement.expect("replacement").registration_id()),
+            None
+        );
+        let saved = settings::load();
+        assert_eq!(saved.toggle, replacement);
+        assert!(!saved.toggle_enabled);
+
+        let replacement_two = HotKey::parse("ctrl+alt+f10");
+        record(&mut app, Action::Toggle, replacement_two);
+        assert_eq!(app.hotkeys.toggle, None);
+        assert_eq!(app.configured[0], replacement_two);
+        let saved = settings::load();
+        assert_eq!(saved.toggle, replacement_two);
+        assert!(!saved.toggle_enabled);
+
+        let mut rival = win32::Bindings::new(guard.hwnd());
+        rival
+            .replace(replacement_two, None, None, || Ok(()))
+            .unwrap();
+        let _ = app.update(Message::Recorder(Event::Activate(Control::Enable(
+            Action::Toggle,
+        ))));
+        assert_eq!(app.hotkeys.toggle, None);
+        assert_eq!(app.configured[0], replacement_two);
+        assert!(app.hotkey_disabled[0]);
+        assert_eq!(settings::load().toggle, replacement_two);
+        assert!(!settings::load().toggle_enabled);
+        assert!(app
+            .status
+            .contains(&replacement_two.expect("replacement").to_string()));
+        drop(rival);
+        let _ = app.update(Message::Recorder(Event::Activate(Control::Enable(
+            Action::Toggle,
+        ))));
+        assert_eq!(app.hotkeys.toggle, replacement_two);
+        assert!(!app.hotkey_disabled[0]);
+        assert_eq!(settings::load().toggle, replacement_two);
+        assert!(settings::load().toggle_enabled);
+
+        let hide = HotKey::parse("ctrl+shift+f11");
         record(&mut app, Action::Hide, hide);
         assert_eq!(app.hotkeys.hide_foreground, hide);
         assert_eq!(settings::load().hide_foreground, hide);
-        for duplicate in [replacement, move_key] {
+        for duplicate in [replacement_two, move_key] {
             record(&mut app, Action::Hide, duplicate);
             assert_eq!(settings::load().hide_foreground, hide);
-            assert_eq!(app.hotkeys.keys(), [replacement, move_key, hide]);
+            assert_eq!(app.hotkeys.keys(), [replacement_two, move_key, hide]);
         }
+        let _ = app.update(Message::Recorder(Event::Activate(Control::Enable(
+            Action::Hide,
+        ))));
+        assert_eq!(app.hotkeys.hide_foreground, None);
+        assert_eq!(app.configured[2], hide);
+        assert!(app.hotkey_disabled[2]);
+        let saved = settings::load();
+        assert_eq!(saved.hide_foreground, hide);
+        assert!(!saved.hide_foreground_enabled);
+
         let _ = app.update(Message::Recorder(Event::Activate(Control::Clear(
             Action::Move,
         ))));
@@ -314,13 +471,30 @@ mod tests {
         drop(app);
         let mut reopened = App::new(&[]);
         reopened.register_hotkeys(guard.hwnd());
-        assert_eq!(reopened.hotkeys.toggle, HotKey::parse("ctrl+alt+j"));
+        assert_eq!(reopened.hotkeys.toggle, replacement_two);
         assert_eq!(reopened.hotkeys.move_foreground, None);
-        assert_eq!(reopened.hotkeys.hide_foreground, hide);
+        assert_eq!(reopened.hotkeys.hide_foreground, None);
+        assert_eq!(reopened.configured[2], hide);
+        assert!(reopened.hotkey_disabled[2]);
         reopened.settings = Some(crate::app::view::Section::ForegroundHotKey);
+
         record(&mut reopened, Action::Hide, None);
         assert_eq!(reopened.hotkeys.hide_foreground, None);
         assert_eq!(settings::load().hide_foreground, None);
+        assert!(!settings::load().hide_foreground_enabled);
+        let temp = settings::path().with_extension("txt.tmp");
+        std::fs::create_dir(&temp).unwrap();
+        let _ = reopened.update(Message::Recorder(Event::Activate(Control::Reset(
+            Action::Hide,
+        ))));
+        assert!(reopened.hotkey_disabled[2]);
+        assert!(!settings::load().hide_foreground_enabled);
+        std::fs::remove_dir(temp).unwrap();
+        let _ = reopened.update(Message::Recorder(Event::Activate(Control::Reset(
+            Action::Hide,
+        ))));
+        assert!(reopened.hotkey_is_default(Action::Hide));
+        assert!(settings::load().hide_foreground_enabled);
     }
 
     #[test]
