@@ -510,7 +510,23 @@ impl LayoutCanvas {
         let mut push_layer = |draw: &dyn Fn(&mut canvas::Frame)| {
             let mut frame = canvas::Frame::new(renderer, bounds.size());
             draw(&mut frame);
-            cache.frames.push(frame.into_geometry().cache(group, None));
+            let mut layer = frame.into_geometry().cache(group, None);
+            // All layout labels are single lines. tiny-skia's infinite text
+            // height otherwise yields NaN damage after translation, and the
+            // centered title's width extends from its anchor into the sidebar.
+            for text in std::sync::Arc::make_mut(&mut layer.text) {
+                if let iced::advanced::graphics::Text::Cached {
+                    bounds,
+                    line_height,
+                    clip_bounds,
+                    ..
+                } = text
+                {
+                    bounds.height = line_height.0;
+                    clip_bounds.width = layer.clip_bounds.width;
+                }
+            }
+            cache.frames.push(layer);
         };
         let palette = self.palette;
         push_layer(&|frame| {
