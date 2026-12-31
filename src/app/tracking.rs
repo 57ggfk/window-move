@@ -123,9 +123,11 @@ impl WatchDesktop {
                 // Probe the ledger independently. Deliver this after an ordinary refresh,
                 // which clears the status line, even if enumeration failed or was stable.
                 let hidden_changed = win32::tray::hidden_changed();
+                // A pending capture must also release the manager's temporary
+                // paint style during display reconfiguration.
+                let sampled_at = std::time::Instant::now();
+                let mut check = check_previews.swap(false, Ordering::Relaxed);
                 if let Ok(screens) = win32::enumerate_screens() {
-                    let sampled_at = std::time::Instant::now();
-                    let check = check_previews.swap(false, Ordering::Relaxed);
                     let reconcile = recheck.swap(false, Ordering::Relaxed);
                     let windows = win32::enumerate_windows_excluding(0, &screens, &rules);
                     // Display affinity can change without any placement or order event.
@@ -179,12 +181,11 @@ impl WatchDesktop {
                             break;
                         }
                     }
-                    if (check || !denied.is_subset(&blocked))
-                        && block_on(sender.send(Message::CheckPreviews(sampled_at))).is_err()
-                    {
-                        break;
-                    }
+                    check |= !denied.is_subset(&blocked);
                     blocked = denied;
+                }
+                if check && block_on(sender.send(Message::CheckPreviews(sampled_at))).is_err() {
+                    break;
                 }
                 if hidden_changed && block_on(sender.send(Message::ReconcileHidden)).is_err() {
                     break;

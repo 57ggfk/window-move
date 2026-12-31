@@ -16,6 +16,7 @@ pub(crate) mod hidden;
 mod hotkey_layout;
 mod language;
 mod manager_icon;
+mod occlusion;
 mod placement;
 mod screens;
 mod single_instance;
@@ -43,6 +44,9 @@ pub(crate) use hidden::{hide_window, restore_batch, restore_hidden};
 pub(crate) use hotkey_layout::character_vk;
 pub(crate) use language::user_default_ui_language;
 pub(crate) use manager_icon::set_manager_icons;
+#[cfg(test)]
+pub(crate) use occlusion::add_chromium_fixture;
+pub(crate) use occlusion::{overlaps_chromium, PreviewOcclusion};
 pub(crate) use placement::{capture_position, move_minimized, restore_position, WindowPosition};
 pub(crate) use screens::cursor_position;
 pub(crate) use screens::enumerate_screens;

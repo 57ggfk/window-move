@@ -62,6 +62,78 @@ pub(super) fn finish(app: &mut App, work: iced::Task<Message>) {
 
 #[test]
 #[ignore = "requires a private Windows desktop with disposable fixtures"]
+fn desktop_covered_web_previews_wait_for_paint_and_release_the_manager() {
+    use std::time::{Duration, Instant};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowDisplayAffinity, ShowWindow, GWL_EXSTYLE, SW_MAXIMIZE, WDA_EXCLUDEFROMCAPTURE,
+        WS_EX_LAYERED, WS_EX_TRANSPARENT,
+    };
+
+    let (mut app, [manager, web, native]) = desktop_list();
+    win32::add_chromium_fixture(web);
+    app.windows.retain(|win| win.hwnd != manager);
+    let _ = app.manager_ready(manager);
+    let manager = HWND(manager as _);
+    unsafe {
+        let _ = ShowWindow(manager, SW_MAXIMIZE);
+    }
+    let style = || unsafe { GetWindowLongPtrW(manager, GWL_EXSTYLE) as u32 };
+    let initial = style();
+    assert_eq!(initial & (WS_EX_TRANSPARENT | WS_EX_LAYERED).0, 0);
+    let placement = win32::window_placement(web).unwrap();
+    PRINTS.set(0);
+    let before = Instant::now();
+    let immediate = app.capture_previews();
+    finish(&mut app, immediate);
+    assert_eq!(PRINTS.get(), 1, "only the native window is ready");
+    assert!(app.previews.frames[&native].captured);
+    assert_eq!(style(), initial | WS_EX_TRANSPARENT.0);
+    assert_eq!(app.capture_previews().units(), 0);
+    assert_eq!(app.check_previews(before).units(), 0);
+    let now = Instant::now();
+    let ready = app.check_previews(now + Duration::from_millis(400));
+    finish(&mut app, ready);
+    assert!(app.previews.frames[&web].captured);
+    assert_eq!(PRINTS.get(), 2);
+    let _ = app.check_previews(now + Duration::from_secs(1));
+    assert_eq!(style(), initial);
+    assert_eq!(win32::window_placement(web), Some(placement));
+    assert_eq!(app.capture_previews().units(), 0);
+
+    app.privacy_mode = PrivacyMode::Glass;
+    let work = app.request_previews(Some(web));
+    assert_eq!(style(), initial | WS_EX_TRANSPARENT.0);
+    app.privacy_mode = PrivacyMode::Hidden;
+    let _ = app.capture_previews();
+    assert_eq!(style(), initial);
+    finish(&mut app, work);
+    let late = app.check_previews(Instant::now() + Duration::from_secs(2));
+    finish(&mut app, late);
+    assert_eq!(PRINTS.get(), 2);
+
+    unsafe { SetWindowDisplayAffinity(HWND(web as _), WDA_EXCLUDEFROMCAPTURE).unwrap() };
+    app.privacy_mode = PrivacyMode::Normal;
+    let blocked = app.request_previews(Some(web));
+    finish(&mut app, blocked);
+    assert_eq!(style(), initial);
+    assert!(!app.previews.frames[&web].captured);
+    assert_eq!(PRINTS.get(), 2);
+    // Layered windows would pass input through. A pre-existing paint style
+    // belongs to the host, even when setting a new bit would otherwise work.
+    for existing in [WS_EX_LAYERED, WS_EX_TRANSPARENT] {
+        let current = initial | existing.0;
+        unsafe { SetWindowLongPtrW(manager, GWL_EXSTYLE, current as isize) };
+        assert_eq!(style(), current);
+        assert!(win32::PreviewOcclusion::begin(manager.0 as usize).is_none());
+        assert_eq!(style(), current);
+    }
+    for hwnd in [native, web, manager.0 as usize] {
+        destroy_fixture(hwnd);
+    }
+}
+
+#[test]
+#[ignore = "requires a private Windows desktop with disposable fixtures"]
 fn desktop_tray_suspension_cancels_prints_until_the_same_manager_returns() {
     let (mut app, [manager, target]) = desktop_list();
     let _ = app.manager_ready(manager);
