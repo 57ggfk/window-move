@@ -78,6 +78,12 @@ pub enum ArrangeMode {
     Selected,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ArrangeOptions {
+    pub maximized: bool,
+    pub minimized: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArrangeSkipReason {
     Minimized,
@@ -97,6 +103,9 @@ pub struct ArrangeSkipped {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ArrangePlan {
+    pub options: ArrangeOptions,
+    pub sizes: Vec<ArrangeSize>,
+    pub blocked: Option<ArrangeError>,
     pub mode: ArrangeMode,
     pub template: LayoutTemplate,
     pub screen: usize,
@@ -135,49 +144,33 @@ pub fn target_screen_index(screens: &[Screen], monitor: usize) -> Option<usize> 
     screens.iter().position(|screen| screen.monitor == monitor)
 }
 
-/// Select windows eligible for a quick arrangement on `screen_index`.
-/// The selected window is always first when present; the rest follow hwnd order.
-#[cfg(test)]
-pub fn select_arrange_windows(
-    windows: &[WindowInfo],
-    screens: &[Screen],
-    screen_index: usize,
-    selected_hwnd: Option<usize>,
-) -> Vec<usize> {
-    let Some(screen) = screens.get(screen_index) else {
-        return Vec::new();
-    };
-    let mut candidates: Vec<&WindowInfo> = windows
-        .iter()
-        .filter(|win| {
-            win.state == WindowState::Normal
-                && !win.topmost
-                && win.screen == screen_index
-                && win.rect.width() > 1
-                && win.rect.height() > 1
-                && !is_offscreen(&win.rect, screens)
-                && screen.rect.intersects(&win.rect)
-        })
-        .collect();
-    candidates.sort_by_key(|win| win.hwnd);
-    let mut indices: Vec<usize> = Vec::new();
-    if let Some(hwnd) = selected_hwnd {
-        if let Some(pos) = candidates.iter().position(|win| win.hwnd == hwnd) {
-            let win = candidates.remove(pos);
-            indices.push(
-                windows
-                    .iter()
-                    .position(|item| item.hwnd == win.hwnd)
-                    .unwrap_or(0),
-            );
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArrangeSize {
+    pub normal: Rect,
+    pub min: (i32, i32),
+    pub max: (i32, i32),
+    pub resizable: bool,
+}
+
+impl ArrangeSize {
+    pub fn fixed(normal: Rect) -> Self {
+        let size = (normal.width(), normal.height());
+        Self {
+            normal,
+            min: size,
+            max: size,
+            resizable: false,
         }
     }
-    for win in candidates {
-        if let Some(index) = windows.iter().position(|item| item.hwnd == win.hwnd) {
-            indices.push(index);
+
+    pub fn flexible(normal: Rect) -> Self {
+        Self {
+            normal,
+            min: (1, 1),
+            max: (i32::MAX, i32::MAX),
+            resizable: true,
         }
     }
-    indices
 }
 
 fn arrangement_skip_reason(
@@ -185,11 +178,12 @@ fn arrangement_skip_reason(
     screens: &[Screen],
     screen: &Screen,
     require_on_target: bool,
+    options: ArrangeOptions,
 ) -> Option<ArrangeSkipReason> {
     match win.state {
-        WindowState::Minimized => return Some(ArrangeSkipReason::Minimized),
-        WindowState::Maximized => return Some(ArrangeSkipReason::Maximized),
-        WindowState::Normal => {}
+        WindowState::Minimized if !options.minimized => return Some(ArrangeSkipReason::Minimized),
+        WindowState::Maximized if !options.maximized => return Some(ArrangeSkipReason::Maximized),
+        _ => {}
     }
     if win.topmost {
         return Some(ArrangeSkipReason::Topmost);
@@ -204,8 +198,7 @@ fn arrangement_skip_reason(
     None
 }
 
-/// Build a preview in selection order. The caller supplies the current resize
-/// capability of each eligible window, independent of the screen geometry.
+/// Grids follow the selection. Cascades use the same identities as the layout view.
 pub fn plan_arrangement(
     windows: &[WindowInfo],
     screens: &[Screen],
@@ -214,7 +207,9 @@ pub fn plan_arrangement(
     target_hwnd: Option<usize>,
     selected_handles: &[usize],
     target_screen: Option<usize>,
-    can_resize: impl Fn(usize) -> bool,
+    options: ArrangeOptions,
+    z_order: &[WindowTarget],
+    size_for: impl Fn(&WindowInfo, &Screen) -> Option<ArrangeSize>,
 ) -> Result<ArrangePlan, ArrangeError> {
     if !template.is_arrangement() {
         return Err(ArrangeError::TooFewWindows);
@@ -282,7 +277,7 @@ pub fn plan_arrangement(
         }
     }
     for win in ordered {
-        match arrangement_skip_reason(win, screens, screen, require_on_target) {
+        match arrangement_skip_reason(win, screens, screen, require_on_target, options) {
             Some(reason) => skipped.push(ArrangeSkipped {
                 hwnd: win.hwnd,
                 title: win.title.clone(),
@@ -291,21 +286,60 @@ pub fn plan_arrangement(
             None => eligible.push(win.clone()),
         }
     }
-    if eligible.len() < 2 {
-        return Err(ArrangeError::TooFewWindows);
+    if template == LayoutTemplate::Cascade {
+        eligible = crate::layout::layout_front_to_back(&eligible, z_order)
+            .into_iter()
+            .cloned()
+            .collect();
     }
-    let originals: Vec<_> = eligible.iter().map(|win| win.rect).collect();
-    let mut rects =
-        plan_arrange(template, screen, &originals).map_err(|_| ArrangeError::ScreenTooSmall)?;
-    if template != LayoutTemplate::Cascade {
-        for (rect, window) in rects.iter_mut().zip(&eligible) {
-            if !can_resize(window.hwnd) {
-                rect.right = rect.left + window.rect.width();
-                rect.bottom = rect.top + window.rect.height();
-            }
+    let mut sizes = Vec::with_capacity(eligible.len());
+    eligible.retain(|win| {
+        if let Some(size) = size_for(win, screen) {
+            sizes.push(size);
+            true
+        } else {
+            skipped.push(ArrangeSkipped {
+                hwnd: win.hwnd,
+                title: win.title.clone(),
+                reason: ArrangeSkipReason::InvalidBounds,
+            });
+            false
         }
+    });
+    let mut planned = arrange_rects(template, screen, &sizes);
+    // Alternating large and tiny strips can leave no room for the small
+    // windows. Group similar limits only when the usual order cannot fit.
+    if matches!(planned, Err(TemplatesError::ScreenTooSmall))
+        && matches!(
+            template,
+            LayoutTemplate::TileHorizontal | LayoutTemplate::TileVertical
+        )
+    {
+        let mut pairs: Vec<_> = eligible.into_iter().zip(sizes).collect();
+        pairs.sort_by_key(|(_, size)| {
+            std::cmp::Reverse(if template == LayoutTemplate::TileHorizontal {
+                size.min.1
+            } else {
+                size.min.0
+            })
+        });
+        (eligible, sizes) = pairs.into_iter().unzip();
+        planned = arrange_rects(template, screen, &sizes);
     }
+    let (rects, blocked) = match planned {
+        Ok(rects) => (rects, None),
+        Err(TemplatesError::TooFewWindows) => {
+            if skipped.is_empty() {
+                return Err(ArrangeError::TooFewWindows);
+            }
+            (Vec::new(), Some(ArrangeError::TooFewWindows))
+        }
+        Err(_) => (Vec::new(), Some(ArrangeError::ScreenTooSmall)),
+    };
     Ok(ArrangePlan {
+        options,
+        sizes,
+        blocked,
         mode,
         template,
         screen: screen_index,
@@ -414,72 +448,8 @@ pub fn plan_single(
     })
 }
 
-/// Compute cell origins in virtual-screen pixels. Only the stride is constrained
-/// by the work area. Windows keep their requested size past its right/bottom edge.
-fn plan_arrange(
-    template: LayoutTemplate,
-    screen: &Screen,
-    originals: &[Rect],
-) -> Result<Vec<Rect>, TemplatesError> {
-    let count = originals.len();
-    if count < 2 || !template.is_arrangement() {
-        return Err(TemplatesError::TooFewWindows);
-    }
-    let area = work_area(screen);
-    if area.width() <= 0 || area.height() <= 0 {
-        return Err(TemplatesError::ScreenTooSmall);
-    }
-    if template == LayoutTemplate::Cascade {
-        let caption = (32 * screen.dpi.max(96) / 96) as i32;
-        let step = caption.min(area.width().min(area.height()) / count as i32);
-        return Ok(originals
-            .iter()
-            .enumerate()
-            .map(|(index, original)| {
-                let offset = index as i32 * step;
-                let left = area.left + offset;
-                let top = area.top + offset;
-                Rect {
-                    left,
-                    top,
-                    right: left + original.width(),
-                    bottom: top + original.height(),
-                }
-            })
-            .collect());
-    }
-
-    let short = count.isqrt();
-    let long = count.div_ceil(short);
-    let (columns, rows) = match template {
-        LayoutTemplate::Stack => (short, long),
-        LayoutTemplate::Tile => (long, short),
-        LayoutTemplate::TileHorizontal => (1, count),
-        LayoutTemplate::TileVertical => (count, 1),
-        _ => unreachable!(),
-    };
-    let stride_x = area.width() / columns as i32;
-    let stride_y = area.height() / rows as i32;
-    let width = stride_x.max(MIN_TEMPLATE_SIZE);
-    let height = stride_y.max(MIN_TEMPLATE_SIZE);
-    Ok((0..count)
-        .map(|index| {
-            let (column, row) = if template == LayoutTemplate::Stack {
-                (index / rows, index % rows)
-            } else {
-                (index % columns, index / columns)
-            };
-            let left = area.left + column as i32 * stride_x;
-            let top = area.top + row as i32 * stride_y;
-            Rect {
-                left,
-                top,
-                right: left + width,
-                bottom: top + height,
-            }
-        })
-        .collect())
-}
+mod arrangement;
+use arrangement::arrange_rects;
 
 /// A single undo record covering either one move or one template/arrangement.
 #[derive(Clone)]
@@ -498,6 +468,19 @@ impl UndoBatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn plan_arrange(
+        template: LayoutTemplate,
+        screen: &Screen,
+        originals: &[Rect],
+    ) -> Result<Vec<Rect>, TemplatesError> {
+        let sizes: Vec<_> = originals
+            .iter()
+            .copied()
+            .map(ArrangeSize::flexible)
+            .collect();
+        arrange_rects(template, screen, &sizes)
+    }
 
     fn fixture_screen(left: i32, top: i32, width: i32, height: i32) -> Screen {
         Screen {
@@ -630,7 +613,7 @@ mod tests {
     }
 
     #[test]
-    fn arrange_cascade_keeps_original_sizes_even_when_partially_offscreen() {
+    fn arrange_cascade_fits_large_windows_but_preserves_small_ones() {
         let mut screen = fixture_screen(-1200, -60, 1200, 800);
         screen.dpi = 144;
         screen.work_rect = Some(Rect {
@@ -654,15 +637,9 @@ mod tests {
             },
         ];
         let planned = plan_arrange(LayoutTemplate::Cascade, &screen, &originals).unwrap();
-        for (rect, before) in planned.iter().zip(originals) {
-            assert_eq!(
-                (rect.width(), rect.height()),
-                (before.width(), before.height())
-            );
-        }
-        assert_eq!((planned[0].left, planned[0].top), (-1132, -12));
-        assert_eq!((planned[1].left, planned[1].top), (-1084, 36));
-        assert!(planned[1].right > screen.rect.right && planned[1].bottom > screen.rect.bottom);
+        assert_eq!((planned[0].width(), planned[0].height()), (120, 75));
+        assert_eq!((planned[0].left, planned[0].top), (-1084, 36));
+        assert_eq!(planned[1], work_area(&screen));
     }
 
     #[test]
@@ -728,8 +705,8 @@ mod tests {
         let tile = plan_arrange(LayoutTemplate::Tile, &screen, &originals[..2]).unwrap();
         assert_eq!(tile[0].right, tile[1].left);
         let cascade = plan_arrange(LayoutTemplate::Cascade, &screen, &originals[..3]).unwrap();
-        assert!(cascade[0].left < cascade[1].left && cascade[1].left < cascade[2].left);
-        assert!(cascade[0].top < cascade[1].top && cascade[1].top < cascade[2].top);
+        assert!(cascade[0].left > cascade[1].left && cascade[1].left > cascade[2].left);
+        assert!(cascade[0].top > cascade[1].top && cascade[1].top > cascade[2].top);
         assert_eq!(cascade[0].width(), originals[0].width());
         assert_eq!(
             plan_arrange(LayoutTemplate::Tile, &screen, &originals[..1]),
@@ -738,62 +715,6 @@ mod tests {
         assert_eq!(
             plan_arrange(LayoutTemplate::LeftHalf, &screen, &originals[..2]),
             Err(TemplatesError::TooFewWindows)
-        );
-    }
-
-    #[test]
-    fn arrange_selection_is_stable_and_excludes_ineligible_windows() {
-        let screens = [
-            fixture_screen(0, 0, 1920, 1080),
-            fixture_screen(1920, 0, 1920, 1080),
-        ];
-        let rect = Rect {
-            left: 20,
-            top: 20,
-            right: 320,
-            bottom: 220,
-        };
-        let mut windows = vec![
-            win(7, 0, rect),
-            win(9, 0, rect),
-            win(5, 0, rect),
-            win(3, 0, rect),
-            win(11, 0, rect),
-            win(13, 0, rect),
-            win(15, 0, rect),
-            win(17, 1, rect),
-        ];
-        windows[1].state = WindowState::Minimized;
-        windows[2].topmost = true;
-        windows[3].rect = Rect {
-            left: 5000,
-            top: 20,
-            right: 5300,
-            bottom: 220,
-        };
-        let selected = select_arrange_windows(&windows, &screens, 0, None);
-        assert_eq!(
-            selected
-                .iter()
-                .map(|&i| windows[i].hwnd)
-                .collect::<Vec<_>>(),
-            vec![7, 11, 13, 15]
-        );
-        let with_selection = select_arrange_windows(&windows, &screens, 0, Some(13));
-        assert_eq!(
-            with_selection
-                .iter()
-                .map(|&i| windows[i].hwnd)
-                .collect::<Vec<_>>(),
-            vec![13, 7, 11, 15]
-        );
-        assert!(selected.iter().all(|&index| windows[index].hwnd != 9));
-        assert!(selected.iter().all(|&index| windows[index].hwnd != 5));
-        assert!(selected.iter().all(|&index| windows[index].hwnd != 3));
-        assert!(selected.iter().all(|&index| windows[index].hwnd != 17));
-        assert_eq!(
-            select_arrange_windows(&windows, &screens, 5, None),
-            Vec::<usize>::new()
         );
     }
 
@@ -834,12 +755,6 @@ mod tests {
                 vec![plan_single(template, screen, current).unwrap()]
             };
             for rect in rects {
-                if template == LayoutTemplate::Cascade {
-                    assert!(area.contains(rect.left, rect.top));
-                    assert_eq!(rect.width(), current.rect.width());
-                    assert_eq!(rect.height(), current.rect.height());
-                    continue;
-                }
                 assert!(
                     rect.left >= area.left
                         && rect.top >= area.top
@@ -849,6 +764,55 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn half_and_corner_templates_bound_large_windows_and_center_preserves_size() {
+        let screen = fixture_screen(-1440, -100, 1440, 900);
+        let area = work_area(&screen);
+        let mut window = WindowPlacement {
+            rect: screen.rect,
+            monitor: screen.monitor,
+            state: WindowState::Normal,
+            topmost: false,
+        };
+        for template in LayoutTemplate::ALL
+            .into_iter()
+            .filter(|t| !t.is_arrangement())
+        {
+            let planned = plan_single(template, &screen, window).unwrap();
+            if template == LayoutTemplate::Center {
+                assert_eq!(planned, area);
+            } else {
+                let half = matches!(
+                    template,
+                    LayoutTemplate::LeftHalf | LayoutTemplate::RightHalf
+                );
+                assert_eq!(planned.width(), area.width() / 2);
+                assert_eq!(
+                    planned.height(),
+                    if half {
+                        area.height()
+                    } else {
+                        area.height() / 2
+                    }
+                );
+            }
+            for state in [WindowState::Minimized, WindowState::Maximized] {
+                assert_eq!(
+                    plan_single(template, &screen, WindowPlacement { state, ..window }),
+                    Err(TemplatesError::WindowNotNormal)
+                );
+            }
+        }
+        window.rect = Rect {
+            left: 0,
+            top: 0,
+            right: 100,
+            bottom: 60,
+        };
+        let center = plan_single(LayoutTemplate::Center, &screen, window).unwrap();
+        assert_eq!((center.width(), center.height()), (100, 60));
     }
 
     #[test]
@@ -886,7 +850,9 @@ mod tests {
             Some(5),
             &[],
             None,
-            |_| true,
+            ArrangeOptions::default(),
+            &[],
+            |win, _| Some(ArrangeSize::flexible(win.rect)),
         )
         .unwrap();
         assert_eq!(plan.screen, 0);
@@ -946,7 +912,9 @@ mod tests {
             Some(1),
             &[1, 2, 3],
             Some(1),
-            |_| true,
+            ArrangeOptions::default(),
+            &[],
+            |win, _| Some(ArrangeSize::flexible(win.rect)),
         )
         .unwrap();
         assert_eq!(plan.screen, 1);
@@ -974,7 +942,9 @@ mod tests {
             Some(1),
             &[1, 2, 3],
             None,
-            |_| true,
+            ArrangeOptions::default(),
+            &[],
+            |win, _| Some(ArrangeSize::flexible(win.rect)),
         )
         .unwrap();
         assert_eq!(default_target.screen, 0);
@@ -998,7 +968,9 @@ mod tests {
             Some(1),
             &[],
             None,
-            |_| true,
+            ArrangeOptions::default(),
+            &[],
+            |win, _| Some(ArrangeSize::flexible(win.rect)),
         )
         .unwrap();
         assert_eq!(plan.participants.len(), 8);
@@ -1006,61 +978,101 @@ mod tests {
     }
 
     #[test]
-    fn arrange_fixed_windows_keep_size_in_every_grid_including_xp_strips() {
-        let screen = fixture_screen(-1200, -200, 1200, 700);
-        let area = work_area(&screen);
-        let mut windows: Vec<_> = (1..=6).map(|hwnd| win(hwnd, 0, screen.rect)).collect();
-        windows[2].rect.right = 800;
-        windows[2].rect.bottom = 1000;
-        windows[4].rect = Rect {
-            left: -500,
-            top: 40,
-            right: -400,
-            bottom: 105,
-        };
-        for (template, cols, rows) in [
-            (LayoutTemplate::Stack, 2, 3),
-            (LayoutTemplate::Tile, 3, 2),
-            (LayoutTemplate::TileHorizontal, 1, 6),
-            (LayoutTemplate::TileVertical, 6, 1),
-        ] {
-            let plan = plan_arrangement(
-                &windows,
-                std::slice::from_ref(&screen),
-                ArrangeMode::CurrentScreen,
-                template,
-                Some(1),
-                &[],
-                None,
-                |hwnd| !matches!(hwnd, 3 | 5),
-            )
-            .unwrap();
-            assert!(plan.skipped.is_empty());
-            assert_eq!(plan.rects.len(), 6);
-            let cell = (
-                (area.width() / cols).max(160),
-                (area.height() / rows).max(160),
-            );
-            for (index, rect) in plan.rects.iter().enumerate() {
-                assert!(area.contains(rect.left, rect.top));
-                let expected = match index {
-                    2 => (2000, 1200),
-                    4 => (100, 65),
-                    _ => cell,
-                };
-                assert_eq!((rect.width(), rect.height()), expected);
-            }
-            let last = plan.rects[5];
-            assert_eq!(last.left, area.left + (cols - 1) * (area.width() / cols));
-            assert_eq!(last.top, area.top + (rows - 1) * (area.height() / rows));
-            if template == LayoutTemplate::TileHorizontal {
-                assert!(last.bottom > area.bottom);
-            }
+    fn arrange_strips_regroup_tall_windows_only_when_selection_order_cannot_fit() {
+        let screen = fixture_screen(0, 0, 1643, 765);
+        let windows: Vec<_> = (1..=6).map(|hwnd| win(hwnd, 0, screen.rect)).collect();
+        let heights = [303, 39, 39, 175, 365, 39];
+        let plan = plan_arrangement(
+            &windows,
+            &[screen],
+            ArrangeMode::Selected,
+            LayoutTemplate::TileHorizontal,
+            Some(1),
+            &[1, 2, 3, 4, 5, 6],
+            None,
+            ArrangeOptions::default(),
+            &[],
+            |win, _| {
+                Some(ArrangeSize {
+                    min: (136, heights[win.hwnd - 1]),
+                    ..ArrangeSize::flexible(win.rect)
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(plan.blocked, None);
+        assert_eq!(plan.participants.len(), 6);
+        for (win, rect) in plan.participants.iter().zip(&plan.rects) {
+            assert_eq!(rect.height(), heights[win.hwnd - 1]);
         }
     }
 
     #[test]
-    fn arrangement_plan_needs_two_eligible_windows() {
+    fn arrange_crowded_strips_leave_every_center_exposed_or_block() {
+        let screen = fixture_screen(0, 0, 1643, 765);
+        let area = work_area(&screen);
+        let sizes = [365, 303, 175, 39, 39, 39].map(|height| ArrangeSize {
+            min: (136, height),
+            ..ArrangeSize::flexible(screen.rect)
+        });
+        let rows = arrange_rects(LayoutTemplate::TileHorizontal, &screen, &sizes).unwrap();
+        for (i, row) in rows.iter().enumerate() {
+            assert_eq!(row.height(), sizes[i].min.1);
+            assert!(row.top >= area.top && row.bottom <= area.bottom);
+            let center = row.top + row.height() / 2;
+            assert!(rows
+                .iter()
+                .enumerate()
+                .all(|(j, other)| j == i || !other.contains(row.left, center)));
+        }
+        let impossible = [ArrangeSize::fixed(area); 2];
+        assert_eq!(
+            arrange_rects(LayoutTemplate::TileHorizontal, &screen, &impossible),
+            Err(TemplatesError::ScreenTooSmall)
+        );
+    }
+
+    #[test]
+    fn arrange_fixed_windows_and_tracking_limits_fit_every_grid() {
+        let screen = fixture_screen(-1200, -200, 1200, 700);
+        let area = work_area(&screen);
+        let fixed = Rect {
+            left: 0,
+            top: 0,
+            right: 310,
+            bottom: 190,
+        };
+        let mut sizes = [ArrangeSize::flexible(screen.rect); 6];
+        sizes[1].min = (280, 243);
+        sizes[2] = ArrangeSize::fixed(fixed);
+        sizes[4].max = (195, 100);
+        for template in [
+            LayoutTemplate::Stack,
+            LayoutTemplate::Tile,
+            LayoutTemplate::TileHorizontal,
+            LayoutTemplate::TileVertical,
+        ] {
+            let rects = arrange_rects(template, &screen, &sizes).unwrap();
+            assert_eq!((rects[2].width(), rects[2].height()), (310, 190));
+            for (i, (rect, size)) in rects.iter().zip(sizes).enumerate() {
+                assert!(rect.left >= area.left && rect.right <= area.right);
+                assert!(rect.top >= area.top && rect.bottom <= area.bottom);
+                assert!((size.min.0..=size.max.0).contains(&rect.width()));
+                assert!((size.min.1..=size.max.1).contains(&rect.height()));
+                assert!(!rects[..i].iter().any(|other| rect.intersects(other)));
+            }
+        }
+        sizes[0] = ArrangeSize::fixed(screen.rect);
+        for template in [LayoutTemplate::Tile, LayoutTemplate::Cascade] {
+            assert_eq!(
+                arrange_rects(template, &screen, &sizes),
+                Err(TemplatesError::ScreenTooSmall)
+            );
+        }
+    }
+
+    #[test]
+    fn arrange_keeps_preview_when_including_minimized_could_enable_confirm() {
         let screen = fixture_screen(0, 0, 1920, 1080);
         let mut windows = vec![win(
             1,
@@ -1083,8 +1095,8 @@ mod tests {
             },
         ));
         windows[1].state = WindowState::Minimized;
-        assert_eq!(
-            plan_arrangement(
+        for minimized in [false, true] {
+            let preview = plan_arrangement(
                 &windows,
                 std::slice::from_ref(&screen),
                 ArrangeMode::CurrentScreen,
@@ -1092,9 +1104,19 @@ mod tests {
                 Some(1),
                 &[],
                 None,
-                |_| true,
-            ),
-            Err(ArrangeError::TooFewWindows)
-        );
+                ArrangeOptions {
+                    minimized,
+                    maximized: false,
+                },
+                &[],
+                |win, _| Some(ArrangeSize::flexible(win.rect)),
+            )
+            .unwrap();
+            assert_eq!(
+                preview.blocked,
+                (!minimized).then_some(ArrangeError::TooFewWindows)
+            );
+            assert_eq!(preview.rects.len(), if minimized { 2 } else { 0 });
+        }
     }
 }

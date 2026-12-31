@@ -1,4 +1,4 @@
-use super::ffi::{GetWindowPlacement, NativePlacement, RawRect, SetWindowPlacement};
+use super::ffi::{raw_to_rect, GetWindowPlacement, NativePlacement, RawRect, SetWindowPlacement};
 use super::{is_current, window_placement};
 use crate::i18n::errors;
 use crate::model::{Rect, Screen, ScreenTarget, WindowPlacement, WindowState, WindowTarget};
@@ -8,6 +8,7 @@ use std::mem;
 const SW_SHOWNOACTIVATE: u32 = 4;
 const SW_SHOWMINNOACTIVE: u32 = 7;
 const SW_SHOWMAXIMIZED: u32 = 3;
+const WPF_RESTORETOMAXIMIZED: u32 = 2;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct WindowPosition {
@@ -15,9 +16,54 @@ pub(crate) struct WindowPosition {
     screen: ScreenTarget,
     placement: WindowPlacement,
     native: NativePlacement,
+    pub(super) preserve_z_order: bool,
 }
 
 impl WindowPosition {
+    pub(super) fn normal_rect(self) -> Rect {
+        if self.placement.state == WindowState::Normal {
+            self.placement.rect
+        } else {
+            raw_to_rect(self.native.normal_position)
+        }
+    }
+
+    pub(super) fn restore_for_arrange(self) -> io::Result<WindowPlacement> {
+        if self.placement.state == WindowState::Normal {
+            return Ok(self.placement);
+        }
+        let mut native = self.native;
+        native.flags &= !WPF_RESTORETOMAXIMIZED;
+        native.show_cmd = SW_SHOWNOACTIVATE;
+        self.apply_placement(&native)?;
+        window_placement(self.target.hwnd)
+            .filter(|now| {
+                now.state == WindowState::Normal && !now.topmost && is_current(self.target)
+            })
+            .ok_or_else(|| io::Error::other(errors::RESTORE_FAILED))
+    }
+
+    fn apply_placement(self, native: &NativePlacement) -> io::Result<()> {
+        // Changing the show state can raise a window even with SW_SHOWNOACTIVATE.
+        // Anchor each change to the current neighbor, including when undoing it.
+        let above = self
+            .preserve_z_order
+            .then(|| super::windows::visible_predecessor(self.target.hwnd))
+            .flatten();
+        if unsafe { SetWindowPlacement(self.target.hwnd, native) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if let Some(above) = above {
+            if !is_current(self.target) || !is_current(above) {
+                return Err(io::Error::other(errors::ARRANGE_CHANGED));
+            }
+            if super::windows::visible_predecessor(self.target.hwnd) != Some(above) {
+                super::actions::return_below(self.target.hwnd, above.hwnd)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn placement(self) -> WindowPlacement {
         self.placement
     }
@@ -31,6 +77,15 @@ impl WindowPosition {
             || self.placement.monitor != position.monitor
             || self.placement.state != position.state
     }
+}
+
+pub(super) fn native_placement(hwnd: usize) -> io::Result<NativePlacement> {
+    let mut native: NativePlacement = unsafe { mem::zeroed() };
+    native.length = mem::size_of::<NativePlacement>() as u32;
+    if unsafe { GetWindowPlacement(hwnd, &mut native) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(native)
 }
 
 pub(crate) fn capture_position(
@@ -47,16 +102,13 @@ pub(crate) fn capture_position(
         .find(|screen| screen.monitor == placement.monitor)
         .ok_or_else(|| io::Error::other(errors::SCREEN_LOST))?
         .target();
-    let mut native: NativePlacement = unsafe { mem::zeroed() };
-    native.length = mem::size_of::<NativePlacement>() as u32;
-    if unsafe { GetWindowPlacement(target.hwnd, &mut native) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
+    let native = native_placement(target.hwnd)?;
     Ok(WindowPosition {
         target,
         screen,
         placement,
         native,
+        preserve_z_order: false,
     })
 }
 
@@ -76,9 +128,7 @@ pub(crate) fn restore_position(
         WindowState::Minimized => SW_SHOWMINNOACTIVE,
         WindowState::Maximized => SW_SHOWMAXIMIZED,
     };
-    if unsafe { SetWindowPlacement(position.target.hwnd, &native) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
+    position.apply_placement(&native)?;
     let current = capture_position(position.target, screens)?;
     if current.screen != position.screen
         || current.placement.state != position.placement.state
@@ -135,7 +185,6 @@ pub(crate) fn move_minimized(
         super::windows::uses_workspace(before.target.hwnd),
     );
     if point.is_some() {
-        const WPF_RESTORETOMAXIMIZED: u32 = 2;
         next.native.flags &= !WPF_RESTORETOMAXIMIZED;
         next.placement.state = WindowState::Normal;
     }

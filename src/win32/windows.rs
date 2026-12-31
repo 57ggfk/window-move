@@ -16,6 +16,27 @@ pub fn is_current(target: WindowTarget) -> bool {
     unsafe { IsWindowVisible(target.hwnd) != 0 && window_pid(target.hwnd) == Some(target.pid) }
 }
 
+/// Hidden owned windows (including an IME) can travel with their owner.
+/// Using one of those as the insert-after anchor would hide a real promotion.
+pub(super) fn visible_predecessor(mut hwnd: HWND) -> Option<WindowTarget> {
+    const GW_HWNDPREV: u32 = 3;
+    const GW_OWNER: u32 = 4;
+    let owner = hwnd;
+    for _ in 0..16_384 {
+        hwnd = unsafe { super::ffi::GetWindow(hwnd, GW_HWNDPREV) };
+        if hwnd == 0 || hwnd == owner {
+            break;
+        }
+        if unsafe { IsWindowVisible(hwnd) != 0 && super::ffi::GetWindow(hwnd, GW_OWNER) != owner } {
+            return Some(WindowTarget {
+                hwnd,
+                pid: window_pid(hwnd)?,
+            });
+        }
+    }
+    None
+}
+
 /// GetTopWindow starts at the front. EnumWindows supplies membership only.
 pub(crate) fn window_z_order(windows: &[WindowInfo]) -> Option<Vec<WindowTarget>> {
     const GW_HWNDNEXT: u32 = 2;
@@ -159,6 +180,78 @@ pub(crate) fn is_resizable(hwnd: HWND) -> bool {
     const WS_THICKFRAME: isize = 0x0004_0000;
     // GetWindowLongPtrW returns zero on failure. Treat that as move-only.
     unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_THICKFRAME != 0 }
+}
+
+fn min_track(dpi: u32) -> super::ffi::RawPoint {
+    use super::ffi::{GetModuleHandleW, GetProcAddress, GetSystemMetrics, RawPoint};
+    const SM_CXMINTRACK: i32 = 34;
+    const SM_CYMINTRACK: i32 = 35;
+    type Metric = unsafe extern "system" fn(i32, u32) -> i32;
+    // GetSystemMetricsForDpi is optional before Windows 10 1607.
+    unsafe {
+        let module = GetModuleHandleW(windows::core::w!("user32.dll").as_ptr());
+        let address = GetProcAddress(module, c"GetSystemMetricsForDpi".as_ptr());
+        let get = mem::transmute::<*const std::ffi::c_void, Option<Metric>>(address);
+        let metric = |id| get.map_or_else(|| GetSystemMetrics(id), |f| f(id, dpi));
+        RawPoint {
+            x: metric(SM_CXMINTRACK),
+            y: metric(SM_CYMINTRACK),
+        }
+    }
+}
+
+/// WM_GETMINMAXINFO uses five POINTs. Only tracking bounds constrain a
+/// normal window. The maximized size can include invisible frame margins.
+pub(crate) fn arrange_size(
+    win: &WindowInfo,
+    screen: &Screen,
+) -> Option<crate::templates::ArrangeSize> {
+    use crate::templates::ArrangeSize;
+    const WM_GETMINMAXINFO: u32 = 0x0024;
+    const SMTO_ABORTIFHUNG: u32 = 0x0002;
+    const SMTO_ERRORONEXIT: u32 = 0x0020;
+    let normal = if win.state == WindowState::Normal {
+        win.rect
+    } else {
+        raw_to_rect(
+            super::placement::native_placement(win.hwnd)
+                .ok()?
+                .normal_position,
+        )
+    };
+    if !normal.valid_restore_bounds() {
+        return None;
+    }
+    if !is_resizable(win.hwnd) {
+        return Some(ArrangeSize::fixed(normal));
+    }
+    let mut limits = ArrangeSize::flexible(normal);
+    let mut points = [super::ffi::RawPoint { x: 0, y: 0 }; 5];
+    // Leave enough space for the system's minimum title bar and frame
+    // when the application delegates sizing to DefWindowProc.
+    points[3] = min_track(screen.dpi);
+    points[4] = super::ffi::RawPoint {
+        x: i32::MAX,
+        y: i32::MAX,
+    };
+    let mut result = 0;
+    let read = unsafe {
+        super::ffi::SendMessageTimeoutW(
+            win.hwnd,
+            WM_GETMINMAXINFO,
+            0,
+            points.as_mut_ptr() as isize,
+            SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT,
+            80,
+            &mut result,
+        )
+    };
+    if read == 0 {
+        return Some(ArrangeSize::fixed(normal));
+    }
+    limits.min = (points[3].x.max(1), points[3].y.max(1));
+    limits.max = (points[4].x, points[4].y);
+    Some(limits)
 }
 
 pub(super) fn uses_workspace(hwnd: HWND) -> bool {

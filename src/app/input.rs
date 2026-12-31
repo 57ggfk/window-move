@@ -1,4 +1,5 @@
 use super::{
+    arrange::Choice,
     hidden::Focus as HiddenFocus,
     recorder::{Action, Control, Event as Recorder},
     shortcuts::{self, Shortcut},
@@ -38,6 +39,7 @@ impl App {
             recording: self.recording,
             hotkey_focus: self.hotkey_focus,
             hidden_focus: self.hidden_focus,
+            arrange_focus: self.visible_arrangement().and(self.arrange_focus),
             hidden_selected: Cow::Borrowed(&self.hidden_selected),
             last_modifiers,
         })
@@ -56,6 +58,7 @@ struct InputLayer<'a> {
     recording: Option<Action>,
     hotkey_focus: Option<Control>,
     hidden_focus: HiddenFocus,
+    arrange_focus: Option<Choice>,
     hidden_selected: Cow<'a, BTreeSet<HiddenId>>,
     last_modifiers: keyboard::Modifiers,
 }
@@ -82,13 +85,14 @@ impl Operation for ListBounds {
     }
 }
 
-// The sidebar's checkable rows use generation-aware focus, while the toolbar
-// and status bar use iced focus. Present both in one Tab traversal, visiting
-// Back, rows and enabled restore actions in that order within the sidebar.
-struct HiddenTab<'a> {
+// Sidebar checkboxes and hidden-window rows share the normal Tab traversal
+// with iced's focusable toolbar and status bar controls.
+struct PanelTab<'a, T> {
     operation: &'a mut dyn Operation,
-    controls: &'a [HiddenFocus],
-    focus: HiddenFocus,
+    controls: &'a [T],
+    focus: T,
+    outside: T,
+    id: &'static str,
     panel: Option<Rectangle>,
 }
 
@@ -106,9 +110,9 @@ impl Focusable for TabStop {
     }
 }
 
-impl Operation for HiddenTab<'_> {
+impl<T: Copy + Eq + Send + Sync> Operation for PanelTab<'_, T> {
     fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
-        if id == Some(&Id::new("hidden-panel")) {
+        if id == Some(&Id::new(self.id)) {
             self.panel = Some(bounds);
         }
     }
@@ -118,7 +122,7 @@ impl Operation for HiddenTab<'_> {
             return visit(self);
         };
         let previous = self.focus;
-        self.focus = HiddenFocus::Outside;
+        self.focus = self.outside;
         for &control in self.controls {
             let mut stop = TabStop(previous == control);
             self.operation.focusable(None, bounds, &mut stop);
@@ -518,6 +522,9 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
                 | Event::Touch(iced::touch::Event::FingerPressed { .. })
         ) {
             self.sync_hidden_focus(HiddenFocus::Outside, shell);
+            if self.arrange_focus.take().is_some() {
+                shell.publish(Message::ArrangeFocus(None));
+            }
         }
         if self.menu_open()
             && self.app.view.mode() == ViewMode::Layout
@@ -582,6 +589,17 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
                         &mut focusable::focus(shortcuts::SEARCH.into()),
                     );
                     shell.request_redraw();
+                }
+                shell.capture_event();
+                return;
+            }
+            if let (
+                Some(choice),
+                keyboard::Key::Named(keyboard::key::Named::Space | keyboard::key::Named::Enter),
+            ) = (self.arrange_focus, key)
+            {
+                if modifiers.is_empty() && !repeat && !self.composing && !self.menu_invalidated {
+                    shell.publish(Message::ArrangeToggle(choice));
                 }
                 shell.capture_event();
                 return;
@@ -781,7 +799,9 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
                 .then(|| self.app.hidden_controls(!self.hidden_selected.is_empty()));
             loop {
                 if let Some(controls) = &controls {
-                    let mut tab = HiddenTab {
+                    let mut tab = PanelTab {
+                        id: "hidden-panel",
+                        outside: HiddenFocus::Outside,
                         operation: focus.as_mut(),
                         controls,
                         focus: self.hidden_focus,
@@ -789,6 +809,20 @@ impl Widget<Message, Theme, Renderer> for InputLayer<'_> {
                     };
                     self.operate(tree, layout, renderer, &mut tab);
                     self.sync_hidden_focus(tab.focus, shell);
+                } else if self.app.visible_arrangement().is_some() {
+                    let mut tab = PanelTab {
+                        id: "arrange-options",
+                        outside: None,
+                        operation: focus.as_mut(),
+                        controls: &Choice::ALL.map(Some),
+                        focus: self.arrange_focus,
+                        panel: None,
+                    };
+                    self.operate(tree, layout, renderer, &mut tab);
+                    if self.arrange_focus != tab.focus {
+                        self.arrange_focus = tab.focus;
+                        shell.publish(Message::ArrangeFocus(tab.focus));
+                    }
                 } else {
                     self.operate(tree, layout, renderer, focus.as_mut());
                 }

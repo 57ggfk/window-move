@@ -61,8 +61,10 @@ pub(crate) use templates::apply_template;
 pub(crate) use theme::system_uses_dark;
 pub(crate) use tray::{set_language as set_tray_language, subscription as tray_subscription};
 pub(crate) use update_feed::fetch_latest_tag;
+#[cfg(test)]
+pub(crate) use windows::is_resizable;
 pub(crate) use windows::{
-    enumerate_windows, enumerate_windows_excluding, is_current, is_managed, is_resizable,
+    arrange_size, enumerate_windows, enumerate_windows_excluding, is_current, is_managed,
     window_placement, window_z_order,
 };
 

@@ -490,13 +490,41 @@ impl App {
                     tree.nodes[node].selected = index == preview.screen;
                 }
             }
-            for (id, key) in [("confirm", "batch_confirm"), ("cancel", "batch_cancel")] {
+            for choice in super::arrange::Choice::ALL {
+                let index = tree.push(
+                    Some(side_panel),
+                    format!("window-move:arrange:{}", choice.id()),
+                    self.tr(choice.label()),
+                    A11yRole::CheckBox,
+                );
+                tree.nodes[index].selected = choice.checked(preview);
+                tree.nodes[index].focused = !self.blurred && self.arrange_focus == Some(choice);
+            }
+            for (id, key, count) in [
+                (
+                    "participants",
+                    "arrange_participants",
+                    preview.participants.len(),
+                ),
+                ("skipped", "arrange_skipped", preview.skipped.len()),
+            ] {
                 tree.push(
+                    Some(side_panel),
+                    format!("window-move:arrange:{id}"),
+                    self.tr(key).replace("{count}", &count.to_string()),
+                    A11yRole::Group,
+                );
+            }
+            for (id, key) in [("confirm", "batch_confirm"), ("cancel", "batch_cancel")] {
+                let index = tree.push(
                     Some(side_panel),
                     format!("window-move:arrange:{id}"),
                     self.tr(key),
                     A11yRole::Button,
                 );
+                let enabled = id == "cancel" || preview.blocked.is_none();
+                tree.nodes[index].enabled = enabled;
+                tree.nodes[index].focusable = enabled;
             }
         } else if self.is_batch_selection() {
             tree.nodes[side_panel].name = self.tr("batch_title").into();
@@ -864,6 +892,13 @@ mod tests {
             let tree = app.accessibility_tree();
             let panel = &tree.nodes[tree.find("window-move:side-panel").unwrap()];
             assert!(panel.name.contains(horizontal));
+            for state in ["maximized", "minimized"] {
+                let id = format!("window-move:arrange:{state}");
+                let toggle = &tree.nodes[tree.find(&id).unwrap()];
+                assert_eq!(toggle.role, A11yRole::CheckBox);
+                assert!(!toggle.selected);
+                assert_eq!(toggle.name, app.tr(&format!("arrange_include_{state}")));
+            }
             assert!(tree.find("window-move:arrange:confirm").is_some());
             assert!(tree.find("window-move:arrange:cancel").is_some());
             assert!(tree

@@ -1,3 +1,4 @@
+use super::arrange::Choice;
 use super::commands::{Command, ACTIONS};
 use super::hidden::Focus;
 use super::menu::LayoutScope;
@@ -437,6 +438,32 @@ impl App {
             }
             panel = panel.push(row(screens).spacing(2).wrap());
         }
+        let mut choices = column![].spacing(2);
+        for choice in Choice::ALL {
+            let focused = !self.blurred && self.arrange_focus == Some(choice);
+            let color = self.palette().selected_border;
+            let checkbox = iced::widget::checkbox(choice.checked(preview))
+                .label(self.tr(choice.label()))
+                .size(15)
+                .text_size(12)
+                .spacing(6)
+                .on_toggle(move |_| Message::ArrangeToggle(choice));
+            choices = choices.push(
+                container(checkbox)
+                    .id(format!("arrange-{}", choice.id()))
+                    .padding(3)
+                    .width(Length::Fill)
+                    .style(move |_| container::Style {
+                        border: iced::Border {
+                            color,
+                            width: if focused { 1. } else { 0. },
+                            radius: 4.0.into(),
+                        },
+                        ..Default::default()
+                    }),
+            );
+        }
+        panel = panel.push(container(choices).id("arrange-options"));
         panel = panel.push(
             text(
                 self.tr("arrange_participants")
@@ -457,36 +484,34 @@ impl App {
             };
             panel = panel.push(text(label).size(12));
         }
-        if !preview.skipped.is_empty() {
+        panel = panel.push(
+            text(
+                self.tr("arrange_skipped")
+                    .replace("{count}", &preview.skipped.len().to_string()),
+            )
+            .size(12),
+        );
+        for item in &preview.skipped {
+            let reason = match item.reason {
+                ArrangeSkipReason::Minimized => "arrange_skip_minimized",
+                ArrangeSkipReason::Maximized => "arrange_skip_maximized",
+                ArrangeSkipReason::Topmost => "arrange_skip_topmost",
+                ArrangeSkipReason::Offscreen => "arrange_skip_offscreen",
+                ArrangeSkipReason::InvalidBounds => "arrange_skip_invalid",
+                ArrangeSkipReason::Missing => "arrange_skip_missing",
+            };
             panel = panel.push(
-                text(
-                    self.tr("arrange_skipped")
-                        .replace("{count}", &preview.skipped.len().to_string()),
-                )
-                .size(12),
+                text(format!(
+                    "{} · {}",
+                    truncate_title(&item.title, 22),
+                    self.tr(reason)
+                ))
+                .size(11),
             );
-            for item in &preview.skipped {
-                let reason = match item.reason {
-                    ArrangeSkipReason::Minimized => "arrange_skip_minimized",
-                    ArrangeSkipReason::Maximized => "arrange_skip_maximized",
-                    ArrangeSkipReason::Topmost => "arrange_skip_topmost",
-                    ArrangeSkipReason::Offscreen => "arrange_skip_offscreen",
-                    ArrangeSkipReason::InvalidBounds => "arrange_skip_invalid",
-                    ArrangeSkipReason::Missing => "arrange_skip_missing",
-                };
-                panel = panel.push(
-                    text(format!(
-                        "{} · {}",
-                        truncate_title(&item.title, 22),
-                        self.tr(reason)
-                    ))
-                    .size(11),
-                );
-            }
         }
         let confirm = button(self.tr("batch_confirm"))
             .size(Size::Sm)
-            .on_press(Message::ConfirmArrange);
+            .on_press_maybe(preview.blocked.is_none().then_some(Message::ConfirmArrange));
         let cancel = button(self.tr("batch_cancel"))
             .variant(Variant::Outline)
             .size(Size::Sm)

@@ -462,6 +462,8 @@ impl App {
             Message::ArrangeCurrentPreview(template) => self.preview_arrange_current(template),
             Message::ArrangeSelectedPreview(template) => self.preview_arrange_selected(template),
             Message::ArrangeScreen(screen) => self.set_arrange_screen(screen),
+            Message::ArrangeFocus(choice) => self.arrange_focus = choice,
+            Message::ArrangeToggle(choice) => self.toggle_arrange(choice),
             Message::ConfirmArrange => return self.confirm_arrange(),
             Message::CancelArrange => self.cancel_arrange(),
             Message::ResolveRestoreMatch(saved, candidate) => {
@@ -570,6 +572,8 @@ impl App {
         self.hotkey_errors = Default::default();
         self.startup_mode = defaults.startup;
         self.close_action = defaults.close_action;
+        self.arrange_options = defaults.arrange;
+        self.arrange_preview = None;
         self.cancel_recording();
         self.configured = [
             defaults.toggle,

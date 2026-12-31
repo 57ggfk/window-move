@@ -145,6 +145,7 @@ pub struct Settings {
     pub startup: StartupMode,
     pub close_action: CloseAction,
     pub tray_hint_shown: bool,
+    pub arrange: crate::templates::ArrangeOptions,
     pub ignore_rules: Vec<String>,
     pub privacy_mode: PrivacyMode,
     /// Frosted glass blur strength, 0 (clearest) to 100 (most private).
@@ -169,6 +170,7 @@ impl Default for Settings {
             startup: StartupMode::Manual,
             close_action: CloseAction::default(),
             tray_hint_shown: false,
+            arrange: Default::default(),
             ignore_rules: Vec::new(),
             privacy_mode: PrivacyMode::Normal,
             glass_blur: crate::win32::GLASS_BLUR_DEFAULT,
@@ -232,6 +234,12 @@ impl Settings {
                     };
                 }
                 "tray_hint_shown" => settings.tray_hint_shown = value.eq_ignore_ascii_case("true"),
+                "arrange_maximized" => {
+                    settings.arrange.maximized = parse_bool(value).unwrap_or_default()
+                }
+                "arrange_minimized" => {
+                    settings.arrange.minimized = parse_bool(value).unwrap_or_default()
+                }
                 "ignore_rules" | "exclude_rules" => {
                     settings.ignore_rules =
                         crate::ignore::serialize_rules(&crate::ignore::parse_rules(value));
@@ -276,6 +284,7 @@ impl Settings {
         format!(
             "toggle={}\ntoggle_enabled={}\nmove_foreground={}\nmove_foreground_enabled={}\n\
              hide_foreground={}\nhide_foreground_enabled={}\ntheme={}\nlanguage={}\nstartup={}\n\
+             arrange_maximized={}\narrange_minimized={}\n\
              close_action={}\ntray_hint_shown={}\nignore_rules={}\nprivacy_mode={}\n\
              frosted_glass={}\nglass_blur={}\nshow_cross_screen_drag_thumbnail={}\n\
              thumb_mode={}\nlayout_direction={}\n",
@@ -290,6 +299,8 @@ impl Settings {
             self.theme.storage(),
             self.language.storage(),
             self.startup.storage(),
+            self.arrange.maximized,
+            self.arrange.minimized,
             self.close_action.storage(),
             self.tray_hint_shown,
             self.ignore_rules.join(";"),
@@ -403,6 +414,30 @@ mod tests {
         assert_eq!(saved.toggle, None);
         assert_eq!(saved.startup, StartupMode::Auto);
         assert_eq!(Settings::parse(&saved.serialize()), saved);
+    }
+
+    #[test]
+    fn arrange_settings_default_to_skip_and_round_trip_independently() {
+        for (text, max, min) in [
+            ("", false, false),
+            (
+                "arrange_maximized=invalid\narrange_minimized=invalid",
+                false,
+                false,
+            ),
+            ("arrange_maximized=true", true, false),
+            ("arrange_minimized=true", false, true),
+            ("arrange_maximized=true\narrange_minimized=true", true, true),
+        ] {
+            let settings = Settings::parse(text);
+            assert!(settings
+                .serialize()
+                .contains(&format!("arrange_maximized={max}\n")));
+            assert!(settings
+                .serialize()
+                .contains(&format!("arrange_minimized={min}\n")));
+            assert_eq!(Settings::parse(&settings.serialize()), settings);
+        }
     }
 
     #[test]
