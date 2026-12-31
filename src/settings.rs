@@ -279,9 +279,9 @@ impl Settings {
         format!(
             "toggle={}\ntoggle_enabled={}\nmove_foreground={}\nmove_foreground_enabled={}\n\
              hide_foreground={}\nhide_foreground_enabled={}\ntheme={}\nlanguage={}\nstartup={}\n\
+             arrange_maximized={}\narrange_minimized={}\n\
              close_action={}\ntray_hint_shown={}\nignore_rules={}\nprivacy_mode={}\n\
-             frosted_glass={}\nglass_blur={}\nthumb_mode={}\nlayout_direction={}\n\
-             arrange_maximized={}\narrange_minimized={}\n",
+             frosted_glass={}\nglass_blur={}\nthumb_mode={}\nlayout_direction={}\n",
             hotkeys.to_storage(),
             self.toggle_enabled,
             self.move_foreground
@@ -293,6 +293,8 @@ impl Settings {
             self.theme.storage(),
             self.language.storage(),
             self.startup.storage(),
+            self.arrange.maximized,
+            self.arrange.minimized,
             self.close_action.storage(),
             self.tray_hint_shown,
             self.ignore_rules.join(";"),
@@ -304,8 +306,6 @@ impl Settings {
                 LayoutDirection::Auto => "auto",
                 LayoutDirection::Portrait => "portrait",
             },
-            self.arrange.maximized,
-            self.arrange.minimized,
         )
     }
 }
@@ -374,6 +374,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn close_action_defaults_for_legacy_files_and_round_trips_independently() {
+        for text in ["", "theme=dark\nstartup=auto", "close_action=other"] {
+            let stored = Settings::parse(text).serialize();
+            assert!(stored.contains("close_action=tray\n"), "{stored}");
+            assert!(stored.contains("tray_hint_shown=false\n"));
+        }
+        let saved = Settings::parse(
+            "toggle=off\nstartup=auto\nclose_action= EXIT \ntray_hint_shown=true\n",
+        );
+        assert!(saved.serialize().contains("close_action=exit\n"));
+        assert!(saved.serialize().contains("tray_hint_shown=true\n"));
+        assert_eq!(saved.toggle, None);
+        assert_eq!(saved.startup, StartupMode::Auto);
+        assert_eq!(Settings::parse(&saved.serialize()), saved);
+    }
+
+    #[test]
     fn arrange_settings_default_to_skip_and_round_trip_independently() {
         for (text, max, min) in [
             ("", false, false),
@@ -395,23 +412,6 @@ mod tests {
                 .contains(&format!("arrange_minimized={min}\n")));
             assert_eq!(Settings::parse(&settings.serialize()), settings);
         }
-    }
-
-    #[test]
-    fn close_action_defaults_for_legacy_files_and_round_trips_independently() {
-        for text in ["", "theme=dark\nstartup=auto", "close_action=other"] {
-            let stored = Settings::parse(text).serialize();
-            assert!(stored.contains("close_action=tray\n"), "{stored}");
-            assert!(stored.contains("tray_hint_shown=false\n"));
-        }
-        let saved = Settings::parse(
-            "toggle=off\nstartup=auto\nclose_action= EXIT \ntray_hint_shown=true\n",
-        );
-        assert!(saved.serialize().contains("close_action=exit\n"));
-        assert!(saved.serialize().contains("tray_hint_shown=true\n"));
-        assert_eq!(saved.toggle, None);
-        assert_eq!(saved.startup, StartupMode::Auto);
-        assert_eq!(Settings::parse(&saved.serialize()), saved);
     }
 
     #[test]
