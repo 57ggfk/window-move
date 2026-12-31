@@ -1,6 +1,6 @@
 use super::preview::{
-    draw_window_placeholder, fitted_size, layout_icon_placement, layout_pin_edge, pushpin, Picture,
-    Preview, Source,
+    draw_hidden_placeholder, draw_window_placeholder, fitted_size, hidden_preview_title,
+    layout_icon_placement, layout_pin_edge, pushpin, Picture, Preview, Source,
 };
 use super::{App, Drag, Message};
 use crate::layout::strip::Strip;
@@ -657,31 +657,44 @@ impl LayoutCanvas {
                 if available.width >= 1.0 && available.height >= 1.0 {
                     let placeholder =
                         Rectangle::new(Point::new(top_left.x + 1.0, top_left.y + 1.0), available);
-                    draw_window_placeholder(
-                        frame,
-                        placeholder,
-                        self.palette,
-                        icon,
-                        layout_icon_placement(size),
-                        self.scale,
-                        alpha,
-                    );
-                    // Centered small cards have no spare title bar beside the icon.
-                    if let Some(key) = self
-                        .source
-                        .status(self.previews.get(&card.target.hwnd))
-                        .filter(|_| available.width >= 158. && available.height >= 98.)
-                    {
-                        frame.fill_text(canvas::Text {
-                            content: crate::i18n::tr(self.language, key).into(),
-                            position: Point::new(placeholder.x + 34., placeholder.y + 5.),
-                            size: iced::Pixels(11.),
-                            color: iced::Color {
-                                a: alpha,
-                                ..palette.screen_label
-                            },
-                            ..Default::default()
-                        });
+                    if let Some(title) = card.hidden_title.as_deref() {
+                        draw_hidden_placeholder(
+                            frame,
+                            placeholder,
+                            self.palette,
+                            icon,
+                            title,
+                            layout_icon_placement(size).edge(),
+                            self.scale,
+                            alpha,
+                        );
+                    } else {
+                        draw_window_placeholder(
+                            frame,
+                            placeholder,
+                            self.palette,
+                            icon,
+                            layout_icon_placement(size),
+                            self.scale,
+                            alpha,
+                        );
+                        // Centered small cards have no spare title bar beside the icon.
+                        if let Some(key) = self
+                            .source
+                            .status(self.previews.get(&card.target.hwnd))
+                            .filter(|_| available.width >= 158. && available.height >= 98.)
+                        {
+                            frame.fill_text(canvas::Text {
+                                content: crate::i18n::tr(self.language, key).into(),
+                                position: Point::new(placeholder.x + 34., placeholder.y + 5.),
+                                size: iced::Pixels(11.),
+                                color: iced::Color {
+                                    a: alpha,
+                                    ..palette.screen_label
+                                },
+                                ..Default::default()
+                            });
+                        }
                     }
                     if card.topmost {
                         let edge = layout_pin_edge(size)
@@ -728,6 +741,7 @@ struct CardKey {
     selected: bool,
     dragging: bool,
     topmost: bool,
+    hidden_title: Option<String>,
 }
 
 #[derive(Default)]
@@ -774,6 +788,8 @@ impl LayoutCanvas {
                     .as_ref()
                     .is_some_and(|d| d.hwnd == win.hwnd && d.moved),
                 topmost: win.topmost,
+                hidden_title: (self.source == Source::Hidden)
+                    .then(|| hidden_preview_title(win, self.language)),
             });
         }
         CanvasKey {
@@ -843,5 +859,72 @@ impl LayoutCanvas {
             return None;
         }
         hit_test(&geo, self.draw_order().into_iter(), x, y)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::{ViewMode, ViewSelector};
+    use crate::settings::{PrivacyMode, ThemeMode};
+
+    #[test]
+    fn hidden_title_changes_layout_canvas_cache_key() {
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(720.0, 480.0));
+        let mut app = App {
+            screens: vec![Screen {
+                monitor: 1,
+                rect: Rect {
+                    left: 0,
+                    top: 0,
+                    right: 960,
+                    bottom: 640,
+                },
+                primary: true,
+                work_rect: None,
+                dpi: 96,
+            }],
+            windows: vec![WindowInfo {
+                hwnd: 11,
+                pid: 123,
+                title: "First hidden title".into(),
+                program: "fixture.exe".into(),
+                screen: 0,
+                rect: Rect {
+                    left: 100,
+                    top: 100,
+                    right: 500,
+                    bottom: 400,
+                },
+                state: WindowState::Normal,
+                topmost: false,
+            }],
+            layout_viewport: bounds.size(),
+            privacy_mode: PrivacyMode::Hidden,
+            view: ViewSelector::new(
+                crate::i18n::Language::En,
+                ViewMode::Layout,
+                ThemeMode::System,
+            ),
+            ..App::default()
+        };
+        let (geo, _, _) = scrolled_layout(
+            &app.screens,
+            &app.windows,
+            app.direction,
+            app.layout_scroll,
+            bounds.width,
+            bounds.height,
+        );
+        let first = app.layout_canvas().cache_key(bounds, &geo, None);
+        app.windows[0].title = "Second hidden title".into();
+        let second = app.layout_canvas().cache_key(bounds, &geo, None);
+        assert!(first != second);
+
+        app.privacy_mode = PrivacyMode::Normal;
+        let normal_first = app.layout_canvas().cache_key(bounds, &geo, None);
+        app.windows[0].title = "Third title".into();
+        let normal_second = app.layout_canvas().cache_key(bounds, &geo, None);
+        assert!(normal_first == normal_second);
     }
 }
