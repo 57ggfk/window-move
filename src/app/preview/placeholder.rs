@@ -35,11 +35,11 @@ impl IconPlacement {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct PlaceholderColors {
-    pub(super) surface: Color,
-    pub(super) border: Color,
-    pub(super) titlebar: Color,
-    pub(super) skeleton: Color,
+pub(in crate::app) struct PlaceholderColors {
+    pub(in crate::app) surface: Color,
+    pub(in crate::app) border: Color,
+    pub(in crate::app) titlebar: Color,
+    pub(in crate::app) skeleton: Color,
 }
 
 impl PlaceholderColors {
@@ -78,7 +78,7 @@ pub(in crate::app) fn over(background: Color, foreground: Color) -> Color {
     )
 }
 
-pub(super) fn placeholder_colors(palette: ThemePalette) -> PlaceholderColors {
+pub(in crate::app) fn placeholder_colors(palette: ThemePalette) -> PlaceholderColors {
     let surface = over(palette.screen_bg, palette.card_bg);
     let border = mix(surface, palette.card_border, 0.58);
     PlaceholderColors {
@@ -194,6 +194,17 @@ pub(in crate::app) fn draw_window_placeholder(
         }
     }
 
+    draw_app_icon(frame, bounds, icon, placement, display_scale, opacity);
+}
+
+pub(in crate::app) fn draw_app_icon(
+    frame: &mut canvas::Frame,
+    bounds: Rectangle,
+    icon: Option<&image::Handle>,
+    placement: IconPlacement,
+    display_scale: f32,
+    opacity: f32,
+) {
     let icon_bounds = icon_bounds(bounds, placement, icon, display_scale);
     if icon_bounds.width > 0.0 {
         if let Some(handle) = icon {
@@ -208,6 +219,37 @@ pub(in crate::app) fn draw_window_placeholder(
                     .opacity(opacity.clamp(0.0, 1.0)),
             );
         }
+    }
+}
+
+#[derive(Clone)]
+pub(in crate::app) struct IconCanvas {
+    pub(in crate::app) icon: Option<image::Handle>,
+    pub(in crate::app) placement: IconPlacement,
+    pub(in crate::app) display_scale: f32,
+}
+
+impl canvas::Program<crate::app::Message> for IconCanvas {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &iced::Renderer,
+        _theme: &iced::Theme,
+        bounds: Rectangle,
+        _cursor: iced::mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        draw_app_icon(
+            &mut frame,
+            Rectangle::new(Point::ORIGIN, bounds.size()),
+            self.icon.as_ref(),
+            self.placement,
+            self.display_scale,
+            1.0,
+        );
+        vec![frame.into_geometry()]
     }
 }
 
@@ -438,6 +480,47 @@ fn render_placeholder(
 }
 
 #[cfg(test)]
+fn render_icon(
+    palette: ThemePalette,
+    icon: Option<image::Handle>,
+    placement: IconPlacement,
+    size: Size,
+    scale: f32,
+) -> (Size<u32>, Vec<u8>) {
+    use iced::advanced::renderer::{Headless, Style};
+    use iced_runtime::{user_interface::Cache, UserInterface};
+    let theme = palette.iced_theme();
+    let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.0));
+    let mut ui: UserInterface<crate::app::Message, iced::Theme, iced::Renderer> =
+        UserInterface::build(
+            canvas(IconCanvas {
+                icon,
+                placement,
+                display_scale: scale,
+            })
+            .width(size.width)
+            .height(size.height),
+            size,
+            Cache::default(),
+            &mut renderer,
+        );
+    ui.draw(
+        &mut renderer,
+        &theme,
+        &Style {
+            text_color: theme.palette().text,
+        },
+        iced::mouse::Cursor::Unavailable,
+    );
+    let physical = Size::new(
+        (size.width * scale).round() as u32,
+        (size.height * scale).round() as u32,
+    );
+    let rgba = renderer.screenshot(physical, scale, palette.screen_bg);
+    (physical, rgba)
+}
+
+#[cfg(test)]
 fn pixel(rgba: &[u8], size: Size<u32>, x: u32, y: u32) -> [u8; 3] {
     let offset = ((y * size.width + x) * 4) as usize;
     [rgba[offset], rgba[offset + 1], rgba[offset + 2]]
@@ -574,5 +657,71 @@ fn placeholder_canvas_preserves_icon_transparency_and_vector_fallback() {
     assert!(
         white * 100 / ((size.width * size.height) as usize) < 20,
         "dark fallback still paints a white page"
+    );
+}
+
+#[test]
+fn icon_canvas_is_transparent_and_reuses_native_icon_fitting() {
+    let (_, light) = ThemePalette::resolve(crate::settings::ThemeMode::Light, false);
+    let (_, dark) = ThemePalette::resolve(crate::settings::ThemeMode::Dark, true);
+    let icon = transparent_icon(32, 4, [255, 0, 255, 255]);
+    for (name, palette) in [("light", light), ("dark", dark)] {
+        let (size, rgba) = render_icon(
+            palette,
+            Some(icon.clone()),
+            IconPlacement::Centered { edge: 32.0 },
+            Size::new(32.0, 32.0),
+            1.0,
+        );
+        let corner = pixel(&rgba, size, 0, 0);
+        let expected = [
+            (palette.screen_bg.r * 255.0).round() as u8,
+            (palette.screen_bg.g * 255.0).round() as u8,
+            (palette.screen_bg.b * 255.0).round() as u8,
+        ];
+        assert_eq!(corner, expected, "{name}: icon canvas painted a background");
+        let bounds = color_bounds(&rgba, size, magenta).expect("missing icon");
+        let (width, height) = (bounds.2 - bounds.0 + 1, bounds.3 - bounds.1 + 1);
+        assert!(
+            (23..=25).contains(&width) && (23..=25).contains(&height),
+            "{name}: icon size {width}x{height}"
+        );
+        let center_x = (bounds.0 + bounds.2) as f32 / 2.0;
+        let center_y = (bounds.1 + bounds.3) as f32 / 2.0;
+        assert!((center_x - 16.0).abs() <= 1.0 && (center_y - 16.0).abs() <= 1.0);
+
+        let (size, rgba) = render_icon(
+            palette,
+            None,
+            IconPlacement::Centered { edge: 32.0 },
+            Size::new(32.0, 32.0),
+            1.0,
+        );
+        assert_eq!(
+            pixel(&rgba, size, 0, 0),
+            expected,
+            "{name}: fallback painted a page"
+        );
+        let bounds = color_bounds(&rgba, size, fallback_blue).expect("missing fallback");
+        let width = bounds.2 - bounds.0 + 1;
+        let height = bounds.3 - bounds.1 + 1;
+        assert!(
+            (24..=32).contains(&width) && (24..=32).contains(&height),
+            "{name}: fallback size {width}x{height}"
+        );
+    }
+
+    let (size, rgba) = render_icon(
+        light,
+        Some(transparent_icon(16, 1, [255, 0, 255, 255])),
+        IconPlacement::Centered { edge: 32.0 },
+        Size::new(32.0, 32.0),
+        2.0,
+    );
+    let bounds = color_bounds(&rgba, size, magenta).expect("missing scaled icon");
+    let width = bounds.2 - bounds.0 + 1;
+    assert!(
+        (12..=15).contains(&width),
+        "16px source was upscaled to {width} physical pixels"
     );
 }
