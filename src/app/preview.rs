@@ -1343,3 +1343,456 @@ fn glass_rejects_wrong_identity_geometry_and_failed_replacements() {
         );
     }
 }
+
+#[test]
+fn local_maximize_and_restore_defer_targeted_refresh_and_reject_stale_frames() {
+    use std::time::{Duration, Instant};
+
+    let rect = Rect {
+        left: 80,
+        top: 80,
+        right: 800,
+        bottom: 560,
+    };
+    let maximized = Rect {
+        left: 0,
+        top: 0,
+        right: 1600,
+        bottom: 1000,
+    };
+    let mut app = preview_test_app(vec![preview_window(11, 1, rect, WindowState::Normal)]);
+    let _ = app.capture_previews();
+    let first_target = app.previews.requests[&11].generation;
+    assert!(app.previews.accept(11, first_target, captured_preview()));
+
+    let work = app.sync_window(
+        11,
+        Some(crate::model::WindowPlacement {
+            rect: maximized,
+            monitor: 1,
+            state: WindowState::Maximized,
+            topmost: false,
+        }),
+    );
+    assert_eq!(work.units(), 0);
+    assert!(!app.previews.frames.contains_key(&11));
+    assert!(!app.previews.requests.contains_key(&11));
+    assert!(app.previews.settling.contains_key(&app.windows[0].target()));
+    assert!(!app.previews.accept(11, first_target, captured_preview()));
+    assert_eq!(app.check_previews(Instant::now()).units(), 0);
+
+    let work = app.check_previews(Instant::now() + Duration::from_secs(2));
+    assert!(work.units() > 0);
+    let request = &app.previews.requests[&11];
+    assert_ne!(request.generation, first_target);
+    assert_eq!(request.source, Source::Normal);
+    assert_eq!(
+        request.window,
+        PreviewSource::Frame {
+            pid: 1,
+            size: (1600, 1000),
+            state: WindowState::Maximized,
+            screen: 0,
+        }
+    );
+    let maximized_generation = request.generation;
+    assert!(app
+        .previews
+        .accept(11, maximized_generation, captured_preview()));
+
+    let work = app.sync_window(
+        11,
+        Some(crate::model::WindowPlacement {
+            rect,
+            monitor: 1,
+            state: WindowState::Normal,
+            topmost: false,
+        }),
+    );
+    assert_eq!(work.units(), 0);
+    assert!(!app.previews.frames.contains_key(&11));
+    assert!(!app.previews.requests.contains_key(&11));
+    assert!(!app
+        .previews
+        .accept(11, maximized_generation, captured_preview()));
+    let work = app.check_previews(Instant::now() + Duration::from_secs(2));
+    assert!(work.units() > 0);
+    let request = &app.previews.requests[&11];
+    assert_ne!(request.generation, maximized_generation);
+    assert_eq!(
+        request.window,
+        PreviewSource::Frame {
+            pid: 1,
+            size: (720, 480),
+            state: WindowState::Normal,
+            screen: 0,
+        }
+    );
+}
+
+#[test]
+fn maximize_defer_leaves_sibling_frames_and_generation_untouched() {
+    let rect = Rect {
+        left: 80,
+        top: 80,
+        right: 800,
+        bottom: 560,
+    };
+    let maximized = Rect {
+        left: 0,
+        top: 0,
+        right: 1600,
+        bottom: 1000,
+    };
+    let mut app = preview_test_app(vec![
+        preview_window(11, 1, rect, WindowState::Normal),
+        preview_window(22, 2, rect, WindowState::Normal),
+    ]);
+    let _ = app.capture_previews();
+    let first_target = app.previews.requests[&11].generation;
+    let first_other = app.previews.requests[&22].generation;
+    assert!(app.previews.accept(11, first_target, captured_preview()));
+    assert!(app.previews.accept(22, first_other, captured_preview()));
+
+    let work = app.sync_window(
+        11,
+        Some(crate::model::WindowPlacement {
+            rect: maximized,
+            monitor: 1,
+            state: WindowState::Maximized,
+            topmost: false,
+        }),
+    );
+    assert_eq!(work.units(), 0);
+    assert!(!app.previews.frames.contains_key(&11));
+    assert!(!app.previews.requests.contains_key(&11));
+    assert!(app.previews.frames.contains_key(&22));
+    assert_eq!(app.previews.requests[&22].generation, first_other);
+    assert!(!app.previews.accept(11, first_target, captured_preview()));
+    assert_eq!(app.previews.settling.len(), 1);
+    assert!(app.previews.settling.contains_key(&app.windows[0].target()));
+    assert!(app.previews.recheck.load(Ordering::Relaxed));
+}
+
+#[test]
+fn topmost_toggle_does_not_defer_or_request_previews() {
+    let rect = Rect {
+        right: 800,
+        bottom: 560,
+        ..Rect::default()
+    };
+    let mut app = preview_test_app(vec![preview_window(11, 1, rect, WindowState::Normal)]);
+    let _ = app.capture_previews();
+    let generation = app.previews.requests[&11].generation;
+    assert!(app.previews.accept(11, generation, captured_preview()));
+    let work = app.sync_window(
+        11,
+        Some(crate::model::WindowPlacement {
+            rect,
+            monitor: 1,
+            state: WindowState::Normal,
+            topmost: true,
+        }),
+    );
+    assert_eq!(work.units(), 0);
+    assert!(app.previews.frames.contains_key(&11));
+    assert_eq!(app.previews.requests[&11].generation, generation);
+    assert!(app.previews.settling.is_empty());
+}
+
+#[test]
+fn hidden_privacy_maximize_and_restore_stay_on_icon_requests() {
+    let rect = Rect {
+        left: 80,
+        top: 80,
+        right: 800,
+        bottom: 560,
+    };
+    let maximized = Rect {
+        left: 0,
+        top: 0,
+        right: 1600,
+        bottom: 1000,
+    };
+    let mut app = preview_test_app(vec![preview_window(11, 1, rect, WindowState::Normal)]);
+    app.privacy_mode = PrivacyMode::Hidden;
+    let _ = app.capture_previews();
+    let generation = app.previews.requests[&11].generation;
+    assert_eq!(app.previews.requests[&11].source, Source::Icon);
+    assert_eq!(app.previews.requests[&11].kind, RequestKind::IconOnly);
+    assert!(app.previews.accept(11, generation, icon_preview()));
+
+    let work = app.sync_window(
+        11,
+        Some(crate::model::WindowPlacement {
+            rect: maximized,
+            monitor: 1,
+            state: WindowState::Maximized,
+            topmost: false,
+        }),
+    );
+    assert_eq!(work.units(), 0);
+    assert!(app.previews.frames.contains_key(&11));
+    assert_eq!(app.previews.requests[&11].generation, generation);
+    assert_eq!(app.previews.requests[&11].source, Source::Icon);
+    assert_eq!(app.previews.requests[&11].kind, RequestKind::IconOnly);
+    assert!(app.previews.settling.is_empty());
+
+    let work = app.sync_window(
+        11,
+        Some(crate::model::WindowPlacement {
+            rect,
+            monitor: 1,
+            state: WindowState::Normal,
+            topmost: false,
+        }),
+    );
+    assert_eq!(work.units(), 0);
+    assert!(app.previews.frames.contains_key(&11));
+    assert_eq!(app.previews.requests[&11].generation, generation);
+    assert_eq!(app.previews.requests[&11].source, Source::Icon);
+    assert!(app.previews.settling.is_empty());
+}
+
+#[test]
+fn glass_maximize_and_restore_defer_targeted_refresh_and_reject_stale_frames() {
+    use std::time::{Duration, Instant};
+
+    let rect = Rect {
+        left: 80,
+        top: 80,
+        right: 800,
+        bottom: 560,
+    };
+    let maximized = Rect {
+        left: 0,
+        top: 0,
+        right: 1600,
+        bottom: 1000,
+    };
+    let mut app = preview_test_app(vec![preview_window(11, 1, rect, WindowState::Normal)]);
+    app.privacy_mode = PrivacyMode::Glass;
+    let _ = app.capture_previews();
+    let first_generation = app.previews.requests[&11].generation;
+    let first = Preview {
+        source: Source::Glass,
+        ..captured_preview()
+    };
+    assert_eq!(app.previews.requests[&11].source, Source::Glass);
+    assert_eq!(app.previews.requests[&11].kind, RequestKind::Frame);
+    assert!(app.previews.accept(11, first_generation, first.clone()));
+
+    let work = app.sync_window(
+        11,
+        Some(crate::model::WindowPlacement {
+            rect: maximized,
+            monitor: 1,
+            state: WindowState::Maximized,
+            topmost: false,
+        }),
+    );
+    assert_eq!(work.units(), 0);
+    assert!(!app.previews.frames.contains_key(&11));
+    assert!(!app.previews.requests.contains_key(&11));
+    assert!(app.previews.settling.contains_key(&app.windows[0].target()));
+    assert!(!app.previews.accept(11, first_generation, first.clone()));
+    assert_eq!(app.check_previews(Instant::now()).units(), 0);
+
+    let work = app.check_previews(Instant::now() + Duration::from_secs(2));
+    assert!(work.units() > 0);
+    let request = &app.previews.requests[&11];
+    assert_eq!(request.source, Source::Glass);
+    assert_eq!(request.kind, RequestKind::Frame);
+    assert_ne!(request.generation, first_generation);
+    assert_eq!(
+        request.window,
+        PreviewSource::Frame {
+            pid: 1,
+            size: (1600, 1000),
+            state: WindowState::Maximized,
+            screen: 0,
+        }
+    );
+    let maximized_generation = request.generation;
+    assert!(!app.previews.accept(11, first_generation, first.clone()));
+    assert!(app.previews.accept(11, maximized_generation, first.clone()));
+
+    let work = app.sync_window(
+        11,
+        Some(crate::model::WindowPlacement {
+            rect,
+            monitor: 1,
+            state: WindowState::Normal,
+            topmost: false,
+        }),
+    );
+    assert_eq!(work.units(), 0);
+    assert!(!app.previews.frames.contains_key(&11));
+    assert!(!app.previews.requests.contains_key(&11));
+    assert!(!app.previews.accept(11, maximized_generation, first.clone()));
+    let work = app.check_previews(Instant::now() + Duration::from_secs(2));
+    assert!(work.units() > 0);
+    let request = &app.previews.requests[&11];
+    assert_eq!(request.source, Source::Glass);
+    assert_eq!(request.kind, RequestKind::Frame);
+    assert_ne!(request.generation, maximized_generation);
+    assert_eq!(
+        request.window,
+        PreviewSource::Frame {
+            pid: 1,
+            size: (720, 480),
+            state: WindowState::Normal,
+            screen: 0,
+        }
+    );
+}
+
+#[test]
+fn minimized_restore_defers_capture_and_drops_late_icon_or_content_frames() {
+    use std::time::{Duration, Instant};
+
+    let rect = Rect {
+        left: 80,
+        top: 80,
+        right: 800,
+        bottom: 560,
+    };
+    let mut app = preview_test_app(vec![preview_window(11, 1, rect, WindowState::Normal)]);
+    let _ = app.capture_previews();
+    let normal_generation = app.previews.requests[&11].generation;
+    assert!(app
+        .previews
+        .accept(11, normal_generation, captured_preview()));
+
+    let minimized = app.sync_window(
+        11,
+        Some(crate::model::WindowPlacement {
+            rect,
+            monitor: 1,
+            state: WindowState::Minimized,
+            topmost: false,
+        }),
+    );
+    assert!(minimized.units() > 0);
+    assert!(!app.previews.frames.contains_key(&11));
+    assert_eq!(app.previews.requests[&11].source, Source::Icon);
+    let icon_generation = app.previews.requests[&11].generation;
+    assert!(!app
+        .previews
+        .accept(11, normal_generation, captured_preview()));
+    assert!(app.previews.accept(11, icon_generation, icon_preview()));
+
+    let restored = app.sync_window(
+        11,
+        Some(crate::model::WindowPlacement {
+            rect,
+            monitor: 1,
+            state: WindowState::Normal,
+            topmost: false,
+        }),
+    );
+    assert_eq!(restored.units(), 0);
+    assert!(!app.previews.frames.contains_key(&11));
+    assert!(!app.previews.requests.contains_key(&11));
+    assert!(app.previews.settling.contains_key(&app.windows[0].target()));
+    assert!(!app.previews.accept(11, icon_generation, icon_preview()));
+    let work = app.check_previews(Instant::now() + Duration::from_secs(2));
+    assert!(work.units() > 0);
+    assert_eq!(app.previews.requests[&11].source, Source::Normal);
+    assert_eq!(
+        app.previews.requests[&11].window,
+        PreviewSource::Frame {
+            pid: 1,
+            size: (720, 480),
+            state: WindowState::Normal,
+            screen: 0,
+        }
+    );
+}
+
+#[test]
+fn cross_screen_move_refreshes_only_the_target_without_waiting() {
+    let rect = Rect {
+        left: 80,
+        top: 80,
+        right: 800,
+        bottom: 560,
+    };
+    let shifted = Rect {
+        left: 1680,
+        top: 80,
+        right: 2400,
+        bottom: 560,
+    };
+    let mut app = preview_test_app(vec![
+        preview_window(11, 1, rect, WindowState::Normal),
+        preview_window(22, 2, rect, WindowState::Normal),
+    ]);
+    app.screens.push(crate::model::Screen {
+        monitor: 2,
+        rect: Rect {
+            left: 1600,
+            top: 0,
+            right: 3200,
+            bottom: 1000,
+        },
+        primary: false,
+        work_rect: None,
+        dpi: 96,
+    });
+    let _ = app.capture_previews();
+    let previous_target = app.previews.requests[&11].generation;
+    let other = app.previews.requests[&22].generation;
+    assert!(app.previews.accept(11, previous_target, captured_preview()));
+    assert!(app.previews.accept(22, other, captured_preview()));
+
+    let work = app.sync_window(
+        11,
+        Some(crate::model::WindowPlacement {
+            rect: shifted,
+            monitor: 2,
+            state: WindowState::Normal,
+            topmost: false,
+        }),
+    );
+    assert!(work.units() > 0);
+    assert!(!app.previews.frames.contains_key(&11));
+    let moved = &app.previews.requests[&11];
+    assert_ne!(moved.generation, previous_target);
+    assert_eq!(
+        moved.window,
+        PreviewSource::Frame {
+            pid: 1,
+            size: (720, 480),
+            state: WindowState::Normal,
+            screen: 1,
+        }
+    );
+    let moved_generation = moved.generation;
+    assert_eq!(app.previews.requests[&22].generation, other);
+    assert!(!app.previews.accept(11, previous_target, captured_preview()));
+    assert!(app
+        .previews
+        .accept(11, moved_generation, captured_preview()));
+
+    let maximized = Rect {
+        left: 1600,
+        top: 0,
+        right: 3200,
+        bottom: 1000,
+    };
+    let work = app.sync_window(
+        11,
+        Some(crate::model::WindowPlacement {
+            rect: maximized,
+            monitor: 2,
+            state: WindowState::Maximized,
+            topmost: false,
+        }),
+    );
+    assert_eq!(work.units(), 0);
+    assert!(!app.previews.frames.contains_key(&11));
+    assert!(!app.previews.requests.contains_key(&11));
+    assert_eq!(app.previews.settling.len(), 1);
+    assert_eq!(app.previews.requests[&22].generation, other);
+}

@@ -786,3 +786,248 @@ fn desktop_glass_keeps_compatible_frames_during_drag_and_refresh() {
     destroy_fixture(other);
     destroy_fixture(hwnd);
 }
+
+fn preview_width_of(handle: &iced::widget::image::Handle) -> u32 {
+    match handle {
+        iced::widget::image::Handle::Rgba { width, .. } => *width,
+        _ => panic!("expected an RGBA preview"),
+    }
+}
+
+#[test]
+#[ignore = "requires a private Windows desktop with disposable fixtures"]
+fn desktop_layout_toolbar_maximize_restore_refreshes_only_the_target() {
+    use crate::app::commands::Command;
+    use std::time::{Duration, Instant};
+
+    let _settings = crate::app::menu_tests::IsolatedSettings::new();
+    let (mut app, [target, other]) = desktop_list::<2>();
+    app.view
+        .group
+        .update(toggle_group::Event::Toggle(ViewMode::Layout));
+    app.layout_viewport = Size::new(840., 600.);
+    app.display_scale = 1.0;
+    app.selected = Some(target);
+    let original = win32::window_placement(target).unwrap();
+    let work = app.capture_previews();
+    finish(&mut app, work);
+    assert!(app.previews.frames[&target].captured);
+    let old_width = preview_width_of(&app.previews.frames[&target].layout);
+    let old_frame = app.previews.frames[&target].clone();
+    let old_generation = app.previews.requests[&target].generation;
+    let sibling = app.previews.requests[&other].generation;
+    let target_info = app
+        .windows
+        .iter()
+        .find(|win| win.hwnd == target)
+        .unwrap()
+        .target();
+    PRINTS.set(0);
+
+    let work = app.update(Message::Run(
+        target_info,
+        Command::Action(WindowAction::Maximize),
+    ));
+    finish(&mut app, work);
+    assert_eq!(
+        app.windows
+            .iter()
+            .find(|win| win.hwnd == target)
+            .unwrap()
+            .state,
+        WindowState::Maximized
+    );
+    assert!(!app.previews.frames.contains_key(&target));
+    assert_eq!(PRINTS.get(), 0, "printed during maximize animation");
+    assert_eq!(app.previews.requests[&other].generation, sibling);
+    let _ = app.update(Message::PreviewReady(target, old_generation, old_frame));
+    assert!(!app.previews.frames.contains_key(&target));
+    std::thread::sleep(Duration::from_millis(400));
+
+    let work = app.update(Message::CheckPreviews(
+        Instant::now() + Duration::from_secs(2),
+    ));
+    assert!(work.units() > 0);
+    finish(&mut app, work);
+    assert_eq!(
+        PRINTS.get(),
+        1,
+        "only the target should capture after settle"
+    );
+    let frame = &app.previews.frames[&target];
+    assert!(frame.captured);
+    let maximized_width = preview_width_of(&frame.layout);
+    assert_ne!(maximized_width, old_width);
+    let maximized_rect = app
+        .windows
+        .iter()
+        .find(|win| win.hwnd == target)
+        .unwrap()
+        .rect;
+    assert!(maximized_rect.width() > original.rect.width());
+    assert_eq!(app.previews.requests[&other].generation, sibling);
+
+    PRINTS.set(0);
+    let work = app.update(Message::Run(
+        target_info,
+        Command::Action(WindowAction::Restore),
+    ));
+    finish(&mut app, work);
+    assert_eq!(
+        app.windows
+            .iter()
+            .find(|win| win.hwnd == target)
+            .unwrap()
+            .state,
+        WindowState::Normal
+    );
+    assert!(!app.previews.frames.contains_key(&target));
+    assert_eq!(PRINTS.get(), 0, "printed during restore animation");
+    std::thread::sleep(Duration::from_millis(400));
+    let work = app.update(Message::CheckPreviews(
+        Instant::now() + Duration::from_secs(2),
+    ));
+    assert!(work.units() > 0);
+    finish(&mut app, work);
+    assert_eq!(PRINTS.get(), 1);
+    let frame = &app.previews.frames[&target];
+    assert!(frame.captured);
+    assert_ne!(preview_width_of(&frame.layout), maximized_width);
+    assert_eq!(
+        app.windows
+            .iter()
+            .find(|win| win.hwnd == target)
+            .unwrap()
+            .rect,
+        original.rect
+    );
+    assert_eq!(app.previews.requests[&other].generation, sibling);
+
+    PRINTS.set(0);
+    let generation = app.previews.requests[&target].generation;
+    let work = app.update(Message::Run(
+        target_info,
+        Command::Action(WindowAction::ToggleTopmost),
+    ));
+    finish(&mut app, work);
+    assert_eq!(PRINTS.get(), 0);
+    assert_eq!(app.previews.requests[&target].generation, generation);
+    assert!(app.previews.frames[&target].captured);
+    let work = app.update(Message::Run(
+        target_info,
+        Command::Action(WindowAction::ToggleTopmost),
+    ));
+    finish(&mut app, work);
+
+    destroy_fixture(other);
+    destroy_fixture(target);
+}
+
+#[test]
+#[ignore = "requires a private Windows desktop with disposable fixtures"]
+fn desktop_layout_toolbar_hidden_minimize_and_failed_capture_fallbacks() {
+    use crate::app::commands::Command;
+    use std::time::{Duration, Instant};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    };
+
+    let _settings = crate::app::menu_tests::IsolatedSettings::new();
+    let (mut app, [target]) = desktop_list();
+    app.view
+        .group
+        .update(toggle_group::Event::Toggle(ViewMode::Layout));
+    app.layout_viewport = Size::new(840., 600.);
+    app.display_scale = 1.0;
+    app.selected = Some(target);
+    let target_info = app.windows[0].target();
+    let work = app.capture_previews();
+    finish(&mut app, work);
+    assert!(app.previews.frames[&target].captured);
+
+    app.privacy_mode = PrivacyMode::Hidden;
+    let work = app.capture_previews();
+    finish(&mut app, work);
+    assert_eq!(app.previews.frames[&target].source, Source::Icon);
+    PRINTS.set(0);
+    let work = app.update(Message::Run(
+        target_info,
+        Command::Action(WindowAction::Maximize),
+    ));
+    finish(&mut app, work);
+    assert_eq!(PRINTS.get(), 0);
+    assert_eq!(app.previews.frames[&target].source, Source::Icon);
+    assert_eq!(
+        app.update(Message::CheckPreviews(
+            Instant::now() + Duration::from_secs(2)
+        ))
+        .units(),
+        0
+    );
+
+    app.privacy_mode = PrivacyMode::Normal;
+    let work = app.update(Message::Run(
+        target_info,
+        Command::Action(WindowAction::Restore),
+    ));
+    finish(&mut app, work);
+    let work = app.capture_previews();
+    finish(&mut app, work);
+    assert!(app.previews.frames[&target].captured);
+    assert_eq!(app.previews.frames[&target].source, Source::Normal);
+
+    PRINTS.set(0);
+    let work = app.update(Message::Run(
+        target_info,
+        Command::Action(WindowAction::Minimize),
+    ));
+    finish(&mut app, work);
+    assert!(!app.previews.frames[&target].captured);
+    assert_eq!(app.previews.frames[&target].source, Source::Icon);
+    assert_eq!(PRINTS.get(), 0);
+    assert_eq!(app.previews.requests[&target].source, Source::Icon);
+    let work = app.update(Message::CheckPreviews(
+        Instant::now() + Duration::from_secs(2),
+    ));
+    finish(&mut app, work);
+    assert_eq!(app.previews.requests[&target].source, Source::Icon);
+    assert_eq!(PRINTS.get(), 0);
+
+    let work = app.update(Message::Run(
+        target_info,
+        Command::Action(WindowAction::Restore),
+    ));
+    finish(&mut app, work);
+    assert!(!app.previews.frames.contains_key(&target));
+    assert_eq!(PRINTS.get(), 0);
+    std::thread::sleep(Duration::from_millis(400));
+    let work = app.update(Message::CheckPreviews(
+        Instant::now() + Duration::from_secs(2),
+    ));
+    assert!(work.units() > 0);
+    finish(&mut app, work);
+    assert_eq!(PRINTS.get(), 1);
+    assert!(app.previews.frames[&target].captured);
+    assert_eq!(app.previews.frames[&target].source, Source::Normal);
+
+    unsafe { SetWindowDisplayAffinity(HWND(target as _), WDA_EXCLUDEFROMCAPTURE).unwrap() };
+    PRINTS.set(0);
+    let work = app.update(Message::Run(
+        target_info,
+        Command::Action(WindowAction::Maximize),
+    ));
+    finish(&mut app, work);
+    assert!(!app.previews.frames.contains_key(&target));
+    std::thread::sleep(Duration::from_millis(400));
+    let work = app.update(Message::CheckPreviews(
+        Instant::now() + Duration::from_secs(2),
+    ));
+    assert!(work.units() > 0);
+    finish(&mut app, work);
+    assert_eq!(PRINTS.get(), 0);
+    let frame = &app.previews.frames[&target];
+    assert_eq!(frame.source, Source::Normal);
+    assert!(!frame.captured);
+    unsafe { SetWindowDisplayAffinity(HWND(target as _), WDA_NONE).unwrap() };
+    destroy_fixture(target);
+}
