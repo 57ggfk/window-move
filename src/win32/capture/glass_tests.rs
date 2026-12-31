@@ -6,7 +6,7 @@ const HEIGHT: i32 = 500;
 
 // Render disposable high-contrast glyphs directly into the same type of DIB
 // PrintWindow supplies. The fourth byte is deliberately left at zero.
-fn fixture(text: bool) -> Surface {
+fn fixture(ink: Option<u32>) -> Surface {
     #[link(name = "gdi32")]
     extern "system" {
         fn CreateFontW(
@@ -25,6 +25,7 @@ fn fixture(text: bool) -> Surface {
             family: u32,
             face: *const u16,
         ) -> *mut c_void;
+        fn SetTextColor(dc: usize, color: u32) -> u32;
         fn TextOutW(dc: usize, x: i32, y: i32, text: *const u16, len: i32) -> i32;
     }
     let surface = Surface::new(WIDTH, HEIGHT).unwrap();
@@ -40,14 +41,18 @@ fn fixture(text: bool) -> Surface {
             [32, 100, 230, 0]
         } else if y > 355 {
             [132, 172, 10, 0]
-        } else if text && (312..332).contains(&y) && x % 2 == 0 {
+        } else if ink.is_some() && (312..332).contains(&y) && x % 2 == 0 {
             [0; 4]
         } else {
             [255, 255, 255, 0]
         };
         pixel.copy_from_slice(&color);
     }
-    if text {
+    if let Some(color) = ink {
+        assert_ne!(
+            unsafe { SetTextColor(surface.dc as usize, color) },
+            u32::MAX
+        );
         let face: Vec<_> = "Microsoft YaHei\0".encode_utf16().collect();
         for (y, height, line) in [
             (88, 98, "季度 K7M 39"),
@@ -80,8 +85,18 @@ fn fixture(text: bool) -> Surface {
 
 #[test]
 fn glass_obscures_bilingual_titles_digits_and_rules_at_display_sizes() {
-    let render = |text| {
-        let (w, h, bytes) = fixture(text)
+    check_glass(0, "glass");
+}
+
+#[test]
+fn glass_obscures_colored_lettering_at_display_sizes() {
+    // Saturated green on white exercises the tighter color blur.
+    check_glass(0x00cc00, "glass-green");
+}
+
+fn check_glass(color: u32, name: &str) {
+    let render = |ink| {
+        let (w, h, bytes) = fixture(ink)
             .glass(Rect {
                 right: WIDTH,
                 bottom: HEIGHT,
@@ -90,8 +105,8 @@ fn glass_obscures_bilingual_titles_digits_and_rules_at_display_sizes() {
             .unwrap();
         RgbaImage::from_raw(w, h, bytes).unwrap()
     };
-    let glass = render(true);
-    let background = render(false);
+    let glass = render(Some(color));
+    let background = render(None);
     for (width, height) in [(74, 46), (109, 68), (320, 200), (640, 400)] {
         let resize = |frame: &RgbaImage| {
             imageops::resize(frame, width, height, imageops::FilterType::Triangle)
@@ -102,12 +117,16 @@ fn glass_obscures_bilingual_titles_digits_and_rules_at_display_sizes() {
         let mut residual = 0;
         for y in height / 5..height * 2 / 3 {
             for x in width * 3 / 10..width * 9 / 10 {
-                let delta = |x, y| i16::from(blank[(x, y)][1]) - i16::from(shown[(x, y)][1]);
-                let d = delta(x, y);
-                residual = residual.max(d.abs());
-                largest_step = largest_step
-                    .max((d - delta(x + 1, y)).abs())
-                    .max((d - delta(x, y + 1)).abs());
+                for channel in 0..3 {
+                    let delta = |x, y| {
+                        i16::from(blank[(x, y)][channel]) - i16::from(shown[(x, y)][channel])
+                    };
+                    let d = delta(x, y);
+                    residual = residual.max(d.abs());
+                    largest_step = largest_step
+                        .max((d - delta(x + 1, y)).abs())
+                        .max((d - delta(x, y + 1)).abs());
+                }
             }
         }
         let left = shown[(width / 12, height / 2)];
@@ -115,7 +134,18 @@ fn glass_obscures_bilingual_titles_digits_and_rules_at_display_sizes() {
         let separation = i16::from(left[0]) - i16::from(bottom[0]);
         let red = |y| shown[(width * 7 / 8, y)][2];
         let contrast = i16::from(red(height / 3)) - i16::from(red(height / 30));
-        eprintln!("{width}x{height}: separation={separation} header={contrast} step={largest_step} residual={residual}");
+        // Measure the 20–80% transition from orange (R=230) to green (R=10).
+        // Use the bottom row to isolate the edge from lettering above it.
+        let crossing = |threshold| {
+            (width / 2..width)
+                .find(|&x| shown[(x, height - 1)][2] <= threshold)
+                .unwrap()
+        };
+        let start = crossing(186);
+        let end = crossing(54);
+        assert!(start > width / 2 && end < width * 3 / 4);
+        let transition = end - start;
+        eprintln!("{width}x{height}: separation={separation} header={contrast} transition={transition} step={largest_step} residual={residual}");
         if let Some(path) = std::env::var_os("WM_UI_SHOTS") {
             let path = std::path::PathBuf::from(path);
             std::fs::create_dir_all(&path).unwrap();
@@ -123,9 +153,13 @@ fn glass_obscures_bilingual_titles_digits_and_rules_at_display_sizes() {
             for pixel in rgb.pixels_mut() {
                 pixel.0.swap(0, 2);
             }
-            rgb.save(path.join(format!("glass-{width}.png"))).unwrap();
+            rgb.save(path.join(format!("{name}-{width}.png"))).unwrap();
         }
-        assert!(separation >= 175 && contrast >= 110);
+        assert!(separation >= 185 && contrast >= 130);
+        assert!(
+            transition <= (width * 7).div_ceil(100),
+            "{transition} at {width}px"
+        );
         // Bound the steepest one-pixel change due to the lettering alone.
         assert!(
             largest_step
