@@ -364,6 +364,12 @@ impl Preview {
     }
 }
 
+struct CoveredPreviews {
+    _manager: win32::PreviewOcclusion,
+    ready_at: Instant,
+    jobs: HashMap<usize, Task<Message>>,
+}
+
 #[derive(Default)]
 pub(super) struct PreviewCache {
     pub(super) frames: HashMap<usize, Preview>,
@@ -374,13 +380,46 @@ pub(super) struct PreviewCache {
     pub(super) generation: u64,
     pub(super) revision: u64,
     settling: HashMap<WindowTarget, Instant>,
+    covered: Option<CoveredPreviews>,
     pub(super) recheck: Arc<AtomicBool>,
     source: Source,
 }
 
 impl PreviewCache {
+    // Share one repaint interval across the batch. The original tasks keep
+    // their weak tickets, so replacement or cancellation still wins.
+    fn wait_for_repaint(&mut self, manager: usize) -> Option<&mut CoveredPreviews> {
+        if self.covered.is_none() {
+            self.covered = Some(CoveredPreviews {
+                _manager: win32::PreviewOcclusion::begin(manager)?,
+                ready_at: Instant::now() + QUIET_PERIOD,
+                jobs: HashMap::new(),
+            });
+        }
+        self.recheck.store(true, Ordering::Relaxed);
+        self.covered.as_mut()
+    }
+
+    // Allow one watcher tick for the dispatched jobs to start printing, then
+    // restore the style even if a target has stopped answering PrintWindow.
+    fn take_repainted(&mut self, now: Instant) -> Task<Message> {
+        let Some(pending) = &mut self.covered else {
+            return Task::none();
+        };
+        if pending.jobs.is_empty() {
+            self.covered = None;
+            return Task::none();
+        }
+        self.recheck.store(true, Ordering::Relaxed);
+        if now < pending.ready_at {
+            return Task::none();
+        }
+        Task::batch(pending.jobs.drain().map(|(_, job)| job))
+    }
+
     pub(super) fn clear(&mut self) {
         self.recheck.store(false, Ordering::Relaxed);
+        self.covered = None;
         self.settling.clear();
         self.frames.clear();
         self.grids.clear();
@@ -389,6 +428,9 @@ impl PreviewCache {
     }
 
     pub(super) fn remove(&mut self, hwnd: usize) {
+        if let Some(pending) = &mut self.covered {
+            pending.jobs.remove(&hwnd);
+        }
         self.settling.retain(|target, _| target.hwnd != hwnd);
         if self.frames.remove(&hwnd).is_some() {
             self.revision += 1;
@@ -613,10 +655,13 @@ impl App {
                 }
             }
         }
+        let ready = self.previews.take_repainted(now);
         Task::batch(
-            refresh
-                .into_iter()
-                .map(|(hwnd, mode)| self.request_previews_with(Some(hwnd), mode)),
+            std::iter::once(ready).chain(
+                refresh
+                    .into_iter()
+                    .map(|(hwnd, mode)| self.request_previews_with(Some(hwnd), mode)),
+            ),
         )
     }
 
@@ -648,6 +693,7 @@ impl App {
         }
         let default_source = self.preview_source();
         if self.previews.source != default_source {
+            self.previews.covered = None;
             // Compact rows and minimized windows share the very same icon request,
             // so a switch to or from Icon can reuse matching frames in place.
             let reuse = self.previews.source == Source::Icon || default_source == Source::Icon;
@@ -815,29 +861,38 @@ impl App {
             let win = win.clone();
             let rules = self.ignore_rules.clone();
             let blur = self.glass_blur;
-            tasks.push(
-                Task::future(async move {
-                    let active = || {
-                        ticket.strong_count() > 0
-                            && if source == Source::Icon || kind == RequestKind::IconOnly {
-                                win32::is_managed(&win, &rules)
-                            } else {
-                                win32::is_current(win.target())
-                            }
-                    };
-                    if !active() {
-                        return None;
-                    }
-                    let frame = match kind {
-                        RequestKind::Frame => {
-                            Preview::capture(&win, &rules, source, width, icon_width, blur, &active)
+            let covered = kind == RequestKind::Frame
+                && matches!(source, Source::Normal | Source::Glass)
+                && win32::overlaps_chromium(self.manager_hwnd, &win)
+                && win32::may_capture(&win, &rules);
+            let task = Task::future(async move {
+                let active = || {
+                    ticket.strong_count() > 0
+                        && if source == Source::Icon || kind == RequestKind::IconOnly {
+                            win32::is_managed(&win, &rules)
+                        } else {
+                            win32::is_current(win.target())
                         }
-                        RequestKind::IconOnly => (Preview::icon_only(&win, source, width), None),
-                    };
-                    active().then_some(Message::PreviewReady(hwnd, generation, frame.0, frame.1))
-                })
-                .and_then(Task::done),
-            );
+                };
+                if !active() {
+                    return None;
+                }
+                let frame = match kind {
+                    RequestKind::Frame => {
+                        Preview::capture(&win, &rules, source, width, icon_width, blur, &active)
+                    }
+                    RequestKind::IconOnly => (Preview::icon_only(&win, source, width), None),
+                };
+                active().then_some(Message::PreviewReady(hwnd, generation, frame.0, frame.1))
+            })
+            .and_then(Task::done);
+            if covered {
+                if let Some(pending) = self.previews.wait_for_repaint(self.manager_hwnd) {
+                    pending.jobs.insert(hwnd, task);
+                    continue;
+                }
+            }
+            tasks.push(task);
         }
         Task::batch(tasks)
     }
