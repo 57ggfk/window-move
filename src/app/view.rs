@@ -407,18 +407,20 @@ impl App {
             .into()
     }
 
+    pub(super) fn arrange_heading(&self, preview: &crate::templates::ArrangePlan) -> String {
+        let key = match preview.mode {
+            ArrangeMode::CurrentScreen => "arrange_preview_current",
+            ArrangeMode::Selected => "arrange_preview_selected",
+        };
+        self.tr(key)
+            .replace("{template}", self.tr(preview.template.label_key()))
+    }
+
     fn arrange_preview_panel(
         &self,
-        preview: &super::arrange::ArrangePreview,
+        preview: &crate::templates::ArrangePlan,
     ) -> Element<'_, Message> {
-        let heading = match preview.mode {
-            ArrangeMode::CurrentScreen => self
-                .tr("arrange_preview_current")
-                .replace("{template}", self.tr(preview.template.label_key())),
-            ArrangeMode::Selected => self
-                .tr("arrange_preview_selected")
-                .replace("{template}", self.tr(preview.template.label_key())),
-        };
+        let heading = self.arrange_heading(preview);
         let mut panel = column![
             text(heading).size(14),
             text(
@@ -486,7 +488,6 @@ impl App {
                     ArrangeSkipReason::Offscreen => "arrange_skip_offscreen",
                     ArrangeSkipReason::InvalidBounds => "arrange_skip_invalid",
                     ArrangeSkipReason::Missing => "arrange_skip_missing",
-                    ArrangeSkipReason::NoRoom => "arrange_skip_no_room",
                 };
                 panel = panel.push(
                     text(format!(

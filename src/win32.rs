@@ -55,8 +55,8 @@ pub(crate) use theme::system_uses_dark;
 pub(crate) use tray::{set_language as set_tray_language, subscription as tray_subscription};
 pub(crate) use update_feed::fetch_latest_tag;
 pub(crate) use windows::{
-    enumerate_windows, enumerate_windows_excluding, is_current, is_managed, window_placement,
-    window_z_order,
+    enumerate_windows, enumerate_windows_excluding, is_current, is_managed, is_resizable,
+    window_placement, window_z_order,
 };
 
 // Native windows can receive messages before iced starts polling. Keep the

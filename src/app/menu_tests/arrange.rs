@@ -23,6 +23,80 @@ fn select_all(app: &mut App, handles: &[usize]) {
 }
 
 #[test]
+fn arrange_keyboard_previews_right_click_scope_and_rejects_stale_actions() {
+    use iced::keyboard::key::Named;
+    for (mode, template) in [
+        (ArrangeMode::CurrentScreen, LayoutTemplate::TileHorizontal),
+        (ArrangeMode::Selected, LayoutTemplate::TileVertical),
+    ] {
+        let mut app = sample();
+        let rect = app.windows[0].rect;
+        add_window(&mut app, 33, 0, rect);
+        if mode == ArrangeMode::Selected {
+            select_all(&mut app, &[11, 22]);
+        }
+        let before = app.windows.clone();
+        press_row(&mut app, 0, Button::Right);
+        let menu = app.menu.state.menu();
+        let label = if mode == ArrangeMode::Selected {
+            "排列已选窗口"
+        } else {
+            "排列当前屏幕"
+        };
+        assert_eq!(menu.item(MenuItem::ArrangeMenu).unwrap().label, label);
+        for item in menu::ARRANGE_TEMPLATES {
+            assert_eq!(
+                menu.item(MenuItem::Arrange(item)).unwrap().label,
+                app.tr(item.label_key())
+            );
+        }
+        let stale = Message::Menu(
+            app.menu.generation,
+            context_menu::Event::Menu(dropdown_menu::Event::Activate(MenuItem::Arrange(template))),
+        );
+        key(&mut app, Named::End);
+        key(&mut app, Named::ArrowUp);
+        key(&mut app, Named::ArrowUp);
+        assert_eq!(
+            app.menu.state.menu().highlighted(),
+            Some(MenuItem::ArrangeMenu)
+        );
+        key(&mut app, Named::ArrowRight);
+        key(&mut app, Named::End);
+        if template == LayoutTemplate::TileHorizontal {
+            key(&mut app, Named::ArrowUp);
+        }
+        let tree = app.accessibility_tree();
+        let id = format!("window-move:menu:{}", template.label_key());
+        assert!(tree.nodes[tree.find(&id).unwrap()].focused);
+        key(&mut app, Named::Enter);
+        assert!(!app.menu.state.is_open());
+        let plan = app.arrange_preview.as_ref().unwrap();
+        assert_eq!((plan.mode, plan.template), (mode, template));
+        assert_eq!(
+            plan.participants.len(),
+            if mode == ArrangeMode::Selected { 2 } else { 3 }
+        );
+        assert_eq!(app.windows, before);
+        let _ = app.handle_shortcut(shortcuts::Shortcut::Escape, true);
+        let _ = app.update(stale);
+        assert!(app.arrange_preview.is_none());
+    }
+}
+
+#[test]
+fn arrange_preview_rejects_a_replaced_monitor_with_identical_bounds() {
+    let mut app = sample();
+    app.select_window(11, false);
+    let _ = app.update(Message::ArrangeCurrentPreview(LayoutTemplate::TileVertical));
+    assert!(app.arrange_preview.is_some());
+    app.screens[0].monitor = 55;
+    let _ = app.update(Message::ConfirmArrange);
+    assert_eq!(app.status, app.tr("arrange_preview_changed"));
+    assert!(app.last_move.is_none());
+}
+
+#[test]
 fn arrange_current_screen_previews_participants_and_skipped_reasons() {
     let mut app = sample();
     let rect = app.windows[0].rect;
@@ -81,7 +155,7 @@ fn arrange_selected_windows_preview_can_switch_target_screen() {
     assert!(preview
         .rects
         .iter()
-        .all(|rect| rect.left >= 960 && rect.right <= 1920));
+        .all(|rect| (960..1920).contains(&rect.left)));
 
     let _ = app.update(Message::ArrangeScreen(0));
     let preview = app.arrange_preview.as_ref().expect("preview");
@@ -90,11 +164,11 @@ fn arrange_selected_windows_preview_can_switch_target_screen() {
     assert!(preview
         .rects
         .iter()
-        .all(|rect| rect.left >= 0 && rect.right <= 960));
+        .all(|rect| (0..960).contains(&rect.left)));
 }
 
 #[test]
-fn arrange_preview_reports_windows_that_do_not_fit() {
+fn arrange_preview_keeps_every_participant_when_space_is_limited() {
     let mut app = sample();
     let rect = app.windows[0].rect;
     for hwnd in [33, 44, 55, 66] {
@@ -103,12 +177,8 @@ fn arrange_preview_reports_windows_that_do_not_fit() {
     let _ = app.update(Message::ListPress(11));
     let _ = app.update(Message::ArrangeCurrentPreview(LayoutTemplate::Stack));
     let preview = app.arrange_preview.as_ref().expect("preview");
-    assert_eq!(preview.participants.len(), 3);
-    assert_eq!(preview.skipped.len(), 3);
-    assert!(preview
-        .skipped
-        .iter()
-        .all(|item| item.reason == ArrangeSkipReason::NoRoom));
+    assert_eq!(preview.participants.len(), 6);
+    assert!(preview.skipped.is_empty());
 }
 
 #[test]
@@ -195,6 +265,60 @@ fn desktop_confirm_rejects_a_changed_placement_before_the_watch_event() {
     let _ = app.update(Message::ConfirmArrange);
     assert_eq!(handles.map(win32::window_placement), before);
     assert!(app.last_move.is_none());
+    for hwnd in handles {
+        destroy_fixture(hwnd);
+    }
+}
+
+#[test]
+#[ignore = "requires a private Windows desktop with disposable fixtures"]
+fn desktop_arrange_mixed_styles_confirm_and_undo_all_five_modes() {
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetWindowLongW(hwnd: usize, index: i32, value: i32) -> i32;
+    }
+    let (mut app, handles) = desktop_list::<3>();
+    let fixed = handles[1];
+    let original = handles.map(|hwnd| win32::window_placement(hwnd).unwrap());
+    select_all(&mut app, &handles);
+    let _ = app.update(Message::ArrangeSelectedPreview(
+        LayoutTemplate::TileHorizontal,
+    ));
+    assert!(win32::is_resizable(fixed));
+    // Drop WS_THICKFRAME after preview to exercise the live style check.
+    assert_ne!(unsafe { SetWindowLongW(fixed, -16, 0x10cb0000) }, 0);
+    assert!(!win32::is_resizable(fixed));
+    let _ = app.update(Message::ConfirmArrange);
+    assert_eq!(app.status, app.tr("arrange_preview_changed"));
+    assert!(app.last_move.is_none());
+    for template in menu::ARRANGE_TEMPLATES {
+        select_all(&mut app, &handles);
+        let _ = app.update(Message::ArrangeSelectedPreview(template));
+        let preview = app.arrange_preview.clone().unwrap();
+        let _ = app.update(Message::ConfirmArrange);
+        assert_eq!(app.status, app.tr("arrange_done").replace("{count}", "3"));
+        let moved = handles.map(|hwnd| win32::window_placement(hwnd).unwrap());
+        for (win, expected) in preview.participants.iter().zip(&preview.rects) {
+            assert_eq!(win32::window_placement(win.hwnd).unwrap().rect, *expected);
+        }
+        for (index, win) in moved.iter().enumerate() {
+            let before = original[index].rect;
+            if index == 1 || template == LayoutTemplate::Cascade {
+                assert_eq!(
+                    (win.rect.width(), win.rect.height()),
+                    (before.width(), before.height())
+                );
+            } else {
+                assert_eq!(win.rect.width(), moved[0].rect.width());
+                assert_eq!(win.rect.height(), moved[0].rect.height());
+            }
+        }
+        let _ = app.handle_shortcut(shortcuts::Shortcut::UndoMove, true);
+        assert_eq!(
+            handles.map(|hwnd| win32::window_placement(hwnd).unwrap()),
+            original
+        );
+    }
     for hwnd in handles {
         destroy_fixture(hwnd);
     }

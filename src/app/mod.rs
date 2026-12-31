@@ -216,7 +216,7 @@ struct App {
     template_menu: menu::TemplateMenu,
     selected: Option<usize>,
     multi_select: multi_select::BatchState,
-    arrange_preview: Option<arrange::ArrangePreview>,
+    arrange_preview: Option<crate::templates::ArrangePlan>,
     control_pressed: bool,
     shift_pressed: bool,
     drag: Option<Drag>,

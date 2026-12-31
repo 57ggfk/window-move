@@ -1,91 +1,60 @@
 use super::multi_select::batch_failure_status;
 use super::{App, Message};
-use crate::model::{Rect, WindowInfo};
-use crate::templates::{
-    plan_arrangement, ArrangeError, ArrangeMode, ArrangePlan, ArrangeSkipped, LayoutTemplate,
-};
-use crate::win32::BatchMove;
+use crate::templates::{plan_arrangement, ArrangeError, ArrangeMode, ArrangePlan, LayoutTemplate};
+use crate::win32::{self, BatchMove};
 use iced::Task;
 
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct ArrangePreview {
-    pub(super) mode: ArrangeMode,
-    pub(super) template: LayoutTemplate,
-    pub(super) screen: usize,
-    pub(super) participants: Vec<WindowInfo>,
-    pub(super) skipped: Vec<ArrangeSkipped>,
-    pub(super) rects: Vec<Rect>,
-}
-
 impl App {
-    pub(super) fn preview_arrange_current(&mut self, template: LayoutTemplate) {
-        self.menu.cancel();
-        self.template_menu.cancel();
-        self.multi_select.preview = None;
-        let target = self
-            .selected
-            .or_else(|| self.selected_handles().first().copied());
+    fn arrangement_plan(
+        &self,
+        mode: ArrangeMode,
+        template: LayoutTemplate,
+        screen: Option<usize>,
+    ) -> Result<ArrangePlan, ArrangeError> {
         let selected = self.selected_handles();
-        match plan_arrangement(
+        let target = self.selected.or_else(|| selected.first().copied());
+        plan_arrangement(
             &self.windows,
             &self.screens,
-            ArrangeMode::CurrentScreen,
+            mode,
             template,
             target,
             &selected,
-            None,
-        ) {
-            Ok(plan) => self.set_arrange_preview(plan),
-            Err(error) => {
-                self.arrange_preview = None;
-                self.status = arrange_error(self, &error);
-            }
-        }
+            screen,
+            win32::is_resizable,
+        )
+    }
+
+    pub(super) fn preview_arrange_current(&mut self, template: LayoutTemplate) {
+        self.preview_arrangement(ArrangeMode::CurrentScreen, template, None);
     }
 
     pub(super) fn preview_arrange_selected(&mut self, template: LayoutTemplate) {
-        self.menu.cancel();
-        self.template_menu.cancel();
-        self.multi_select.preview = None;
-        let selected = self.selected_handles();
-        let target = self.selected.or_else(|| selected.first().copied());
-        match plan_arrangement(
-            &self.windows,
-            &self.screens,
-            ArrangeMode::Selected,
-            template,
-            target,
-            &selected,
-            None,
-        ) {
-            Ok(plan) => self.set_arrange_preview(plan),
-            Err(error) => {
-                self.arrange_preview = None;
-                self.status = arrange_error(self, &error);
+        self.preview_arrangement(ArrangeMode::Selected, template, None);
+    }
+
+    pub(super) fn set_arrange_screen(&mut self, screen: usize) {
+        if let Some(preview) = &self.arrange_preview {
+            if preview.mode == ArrangeMode::Selected {
+                self.preview_arrangement(preview.mode, preview.template, Some(screen));
             }
         }
     }
 
-    pub(super) fn set_arrange_screen(&mut self, screen: usize) {
-        let Some(preview) = self.arrange_preview.as_ref() else {
-            return;
-        };
-        if preview.mode != ArrangeMode::Selected {
-            return;
-        }
-        let template = preview.template;
-        let selected = self.selected_handles();
-        let target = self.selected.or_else(|| selected.first().copied());
-        match plan_arrangement(
-            &self.windows,
-            &self.screens,
-            ArrangeMode::Selected,
-            template,
-            target,
-            &selected,
-            Some(screen),
-        ) {
-            Ok(plan) => self.set_arrange_preview(plan),
+    fn preview_arrangement(
+        &mut self,
+        mode: ArrangeMode,
+        template: LayoutTemplate,
+        screen: Option<usize>,
+    ) {
+        self.menu.cancel();
+        self.template_menu.cancel();
+        self.multi_select.preview = None;
+        match self.arrangement_plan(mode, template, screen) {
+            Ok(plan) => {
+                self.arrange_preview = Some(plan);
+                self.status = self.tr("arrange_preview_ready").into();
+            }
             Err(error) => {
                 self.arrange_preview = None;
                 self.status = arrange_error(self, &error);
@@ -100,37 +69,16 @@ impl App {
     }
 
     pub(super) fn confirm_arrange(&mut self) -> Task<Message> {
-        let Some(preview) = self.arrange_preview.clone() else {
+        let Some(preview) = self.arrange_preview.take() else {
             return Task::none();
         };
-        let selected = self.selected_handles();
-        let target = self.selected.or_else(|| selected.first().copied());
         let target_screen = (preview.mode == ArrangeMode::Selected).then_some(preview.screen);
-        let fresh = match plan_arrangement(
-            &self.windows,
-            &self.screens,
-            preview.mode,
-            preview.template,
-            target,
-            &selected,
-            target_screen,
-        ) {
-            Ok(plan) => plan,
-            Err(_) => {
-                self.arrange_preview = None;
+        let fresh = match self.arrangement_plan(preview.mode, preview.template, target_screen) {
+            Ok(plan) if plan == preview => plan,
+            _ => {
                 self.status = self.tr("arrange_preview_changed").into();
                 return Task::none();
             }
-        };
-        if !same_plan(&preview, &fresh) {
-            self.arrange_preview = None;
-            self.status = self.tr("arrange_preview_changed").into();
-            return Task::none();
-        }
-        let Some(screen) = self.screens.get(fresh.screen_index).cloned() else {
-            self.arrange_preview = None;
-            self.status = self.tr("batch_screen_invalid").into();
-            return Task::none();
         };
         let moves: Vec<BatchMove> = fresh
             .participants
@@ -140,12 +88,11 @@ impl App {
                 target: win.target(),
                 rect: *rect,
                 template: None,
-                screen: fresh.screen_index,
+                screen: fresh.screen,
                 require_normal: true,
-                expected_monitor: Some(screen.monitor),
+                expected_monitor: Some(fresh.destination.monitor),
             })
             .collect();
-        self.arrange_preview = None;
         match crate::win32::execute_batch(&moves, &self.screens, &self.windows, &self.ignore_rules)
         {
             Ok(execution) => {
@@ -186,28 +133,6 @@ impl App {
             }
         }
     }
-
-    fn set_arrange_preview(&mut self, plan: ArrangePlan) {
-        self.multi_select.preview = None;
-        self.arrange_preview = Some(ArrangePreview {
-            mode: plan.mode,
-            template: plan.template,
-            screen: plan.screen_index,
-            participants: plan.participants,
-            skipped: plan.skipped,
-            rects: plan.rects,
-        });
-        self.status = self.tr("arrange_preview_ready").into();
-    }
-}
-
-fn same_plan(left: &ArrangePreview, right: &ArrangePlan) -> bool {
-    left.mode == right.mode
-        && left.template == right.template
-        && left.screen == right.screen_index
-        && left.participants == right.participants
-        && left.skipped == right.skipped
-        && left.rects == right.rects
 }
 
 fn arrange_error(app: &App, error: &ArrangeError) -> String {

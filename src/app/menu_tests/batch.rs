@@ -377,6 +377,33 @@ fn shortcut_find_accepts_the_first_character_in_the_same_batch_in_both_views() {
 }
 
 #[test]
+fn arrange_toolbar_keyboard_selects_each_direction_and_opens_preview_only() {
+    use crate::templates::LayoutTemplate;
+    let mut app = sample();
+    app.select_window(11, false);
+    let mut view = View::default();
+    let before = app.windows.clone();
+    for template in [LayoutTemplate::TileHorizontal, LayoutTemplate::TileVertical] {
+        let _ = app.update(Message::TemplateMenuToggle);
+        for key in [Named::End, Named::ArrowRight, Named::End] {
+            view.send(&mut app, &[named(key)]);
+        }
+        if template == LayoutTemplate::TileHorizontal {
+            view.send(&mut app, &[named(Named::ArrowUp)]);
+        }
+        let tree = app.accessibility_tree();
+        let id = format!("window-move:menu:{}", template.label_key());
+        assert!(tree.nodes[tree.find(&id).unwrap()].focused);
+        view.send(&mut app, &[named(Named::Enter)]);
+        assert_eq!(app.arrange_preview.as_ref().unwrap().template, template);
+        assert!(app.last_move.is_none());
+        assert_eq!(app.windows, before);
+        view.send(&mut app, &[named(Named::Escape)]);
+        assert!(app.arrange_preview.is_none());
+    }
+}
+
+#[test]
 fn shortcut_batch_selection_blocks_single_window_commands_until_navigation() {
     let mut app = sample();
     app.select_window(11, false);

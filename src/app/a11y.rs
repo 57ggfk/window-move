@@ -1,3 +1,4 @@
+use super::menu::{MenuItem, TemplateMenuItem, ARRANGE_TEMPLATES};
 use super::{App, ViewMode};
 use crate::model::WindowInfo;
 use crate::templates::LayoutTemplate;
@@ -15,6 +16,7 @@ pub(crate) enum A11yRole {
     Button,
     CheckBox,
     Menu,
+    MenuItem,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -92,6 +94,7 @@ impl A11yTree {
                 A11yRole::Edit
                     | A11yRole::ComboBox
                     | A11yRole::ListItem
+                    | A11yRole::MenuItem
                     | A11yRole::Button
                     | A11yRole::CheckBox
                     | A11yRole::RadioButton
@@ -160,6 +163,31 @@ impl App {
             );
             tree.nodes[index].selected = self.hidden_selected.contains(&entry.id());
             tree.nodes[index].focused = self.hidden_focus == Focus::Row(entry.id());
+        }
+    }
+
+    fn arrangement_menu_accessibility(&self, tree: &mut A11yTree, menu: usize) {
+        let context = self.menu.state.menu();
+        let toolbar = &self.template_menu.state;
+        let current = context
+            .highlighted_at(0)
+            .and_then(|index| context.entries().get(index))
+            .and_then(|entry| entry.as_item());
+        let context_open =
+            context.depth() > 1 && current.is_some_and(|item| item.id == MenuItem::ArrangeMenu);
+        if !context_open && toolbar.depth() <= 1 {
+            return;
+        }
+        for (index, template) in ARRANGE_TEMPLATES.into_iter().enumerate() {
+            let node = tree.push(
+                Some(menu),
+                format!("window-move:menu:{}", template.label_key()),
+                self.tr(template.label_key()),
+                A11yRole::MenuItem,
+            );
+            tree.nodes[node].focused = !self.blurred
+                && (context.highlighted() == Some(MenuItem::Arrange(template))
+                    || toolbar.highlighted() == Some(TemplateMenuItem::Arrange(index)));
         }
     }
 
@@ -401,8 +429,40 @@ impl App {
             }
         } else if self.offscreen_panel {
             tree.nodes[side_panel].name = self.tr("offscreen_title").into();
+        } else if let Some(preview) = &self.arrange_preview {
+            tree.nodes[side_panel].name = self.arrange_heading(preview);
+            if preview.mode == crate::templates::ArrangeMode::Selected && self.screens.len() > 1 {
+                for index in 0..self.screens.len() {
+                    let node = tree.push(
+                        Some(side_panel),
+                        format!("window-move:arrange:screen:{}", index + 1),
+                        self.tr("batch_preview_screen")
+                            .replace("{screen}", &(index + 1).to_string()),
+                        A11yRole::Button,
+                    );
+                    tree.nodes[node].selected = index == preview.screen;
+                }
+            }
+            for (id, key) in [("confirm", "batch_confirm"), ("cancel", "batch_cancel")] {
+                tree.push(
+                    Some(side_panel),
+                    format!("window-move:arrange:{id}"),
+                    self.tr(key),
+                    A11yRole::Button,
+                );
+            }
         } else if self.is_batch_selection() {
             tree.nodes[side_panel].name = self.tr("batch_title").into();
+            if self.batch_preview().is_none() {
+                for template in ARRANGE_TEMPLATES {
+                    tree.push(
+                        Some(side_panel),
+                        format!("window-move:action:template:{}", template.label_key()),
+                        self.tr(template.label_key()),
+                        A11yRole::Button,
+                    );
+                }
+            }
         } else if self.template_target().is_some() {
             for (index, _screen) in self.screens.iter().enumerate() {
                 tree.push(
@@ -448,6 +508,7 @@ impl App {
                 A11yRole::Menu,
             );
             tree.nodes[menu].expanded = Some(true);
+            self.arrangement_menu_accessibility(&mut tree, menu);
         }
         tree
     }
@@ -691,6 +752,43 @@ mod tests {
         assert!(tree
             .find("window-move:action:template:template_left_half")
             .is_some());
+    }
+
+    #[test]
+    fn arrange_actions_are_localized_in_both_scopes_and_preview() {
+        for (language, horizontal, vertical) in [
+            (Language::ZhCn, "横向平铺", "纵向平铺"),
+            (Language::ZhTw, "橫向平鋪", "縱向平鋪"),
+            (Language::En, "Tile horizontally", "Tile vertically"),
+        ] {
+            let mut app = app();
+            app.language = language;
+            app.select_window(101, false);
+            for batch in [false, true] {
+                if batch {
+                    app.select_window(202, true);
+                }
+                let tree = app.accessibility_tree();
+                for (template, label) in [
+                    (LayoutTemplate::TileHorizontal, horizontal),
+                    (LayoutTemplate::TileVertical, vertical),
+                ] {
+                    let id = format!("window-move:action:template:{}", template.label_key());
+                    let node = &tree.nodes[tree.find(&id).unwrap()];
+                    assert_eq!(node.name, label);
+                    assert_eq!(node.role, A11yRole::Button);
+                }
+            }
+            app.preview_arrange_selected(LayoutTemplate::TileHorizontal);
+            let tree = app.accessibility_tree();
+            let panel = &tree.nodes[tree.find("window-move:side-panel").unwrap()];
+            assert!(panel.name.contains(horizontal));
+            assert!(tree.find("window-move:arrange:confirm").is_some());
+            assert!(tree.find("window-move:arrange:cancel").is_some());
+            assert!(tree
+                .find("window-move:action:template:template_tile_vertical")
+                .is_none());
+        }
     }
 
     #[test]

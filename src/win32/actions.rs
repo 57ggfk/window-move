@@ -8,6 +8,7 @@ use crate::i18n::errors;
 use crate::model::{Rect, Screen, WindowAction, WindowPlacement, HWND};
 use std::mem;
 
+const SWP_NOSIZE: u32 = 0x0001;
 const SWP_NOZORDER: u32 = 0x0004;
 const SWP_NOACTIVATE: u32 = 0x0010;
 const SW_RESTORE: i32 = 9;
@@ -56,6 +57,25 @@ pub(crate) fn move_window_rect(hwnd: HWND, rect: Rect) -> std::io::Result<Window
         ));
     }
     let _ = restore_and_get_rect(hwnd)?;
+    set_window_rect(hwnd, rect, true)
+}
+
+fn position_flags(resize: bool) -> u32 {
+    let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+    if resize {
+        flags
+    } else {
+        flags | SWP_NOSIZE
+    }
+}
+
+/// Arrangements call this directly after checking the live normal state. A
+/// minimized or maximized window must never be restored by an arrangement.
+pub(super) fn set_window_rect(
+    hwnd: HWND,
+    rect: Rect,
+    resize: bool,
+) -> std::io::Result<WindowPlacement> {
     unsafe {
         if SetWindowPos(
             hwnd,
@@ -64,13 +84,22 @@ pub(crate) fn move_window_rect(hwnd: HWND, rect: Rect) -> std::io::Result<Window
             rect.top,
             rect.width(),
             rect.height(),
-            SWP_NOZORDER | SWP_NOACTIVATE,
+            position_flags(resize),
         ) == 0
         {
             return Err(std::io::Error::last_os_error());
         }
     }
     window_placement(hwnd).ok_or_else(|| std::io::Error::other(errors::READ_MOVED))
+}
+
+#[test]
+fn arrange_position_flags_preserve_z_order_focus_and_move_only_sizes() {
+    assert_eq!(
+        position_flags(false),
+        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+    );
+    assert_eq!(position_flags(true), SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 /// Resolve the target against the actual restored size before positioning the window.
@@ -148,7 +177,6 @@ pub fn manager_focused() -> bool {
 
 /// Apply a window action. Manager self-actions are rejected.
 pub fn apply_window_action(hwnd: HWND, action: WindowAction) -> std::io::Result<()> {
-    const SWP_NOSIZE: u32 = 0x0001;
     const SWP_NOMOVE: u32 = 0x0002;
     unsafe {
         if IsWindow(hwnd) == 0 {

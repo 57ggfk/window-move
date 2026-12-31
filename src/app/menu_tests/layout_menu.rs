@@ -256,6 +256,25 @@ fn layout_scroll_invalidates_queued_menu_action_before_reopen() {
 }
 
 #[test]
+fn arrange_layout_context_menu_previews_the_clicked_screen() {
+    use crate::templates::LayoutTemplate;
+    let mut app = layout();
+    let mut cache = Cache::default();
+    let point = pointer(&app, 1, 30.0, 15.0);
+    send(&mut app, &mut cache, point, &[press(Button::Right)]);
+    let _ = app.update(Message::Menu(
+        app.menu.generation,
+        context_menu::Event::Menu(dropdown_menu::Event::Activate(MenuItem::Arrange(
+            LayoutTemplate::TileVertical,
+        ))),
+    ));
+    let preview = app.arrange_preview.as_ref().unwrap();
+    assert_eq!(preview.template, LayoutTemplate::TileVertical);
+    assert_eq!(preview.participants[0].hwnd, 22);
+    assert!(app.last_move.is_none());
+}
+
+#[test]
 fn a_layout_menu_near_the_bottom_right_can_be_used_with_keys() {
     use iced::keyboard::key::Named;
 
