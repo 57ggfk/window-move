@@ -38,6 +38,72 @@ fn click(app: &mut App, cache: &mut Cache, x: f32, y: f32) -> Vec<Message> {
 }
 
 #[test]
+fn compact_rows_keep_row_height_and_click_targets() {
+    use iced::advanced::widget::{operation::Outcome, Id, Operation};
+
+    struct RowBounds {
+        target: Id,
+        value: Option<iced::Rectangle>,
+    }
+    impl<T: Send + 'static> Operation<T> for RowBounds {
+        fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn Operation<T>)) {
+            visit(self);
+        }
+
+        fn container(&mut self, id: Option<&Id>, bounds: iced::Rectangle) {
+            if id == Some(&self.target) {
+                self.value = Some(bounds);
+            }
+        }
+
+        fn finish(&self) -> Outcome<T> {
+            Outcome::None
+        }
+    }
+
+    let mut app = scenario();
+    app.windows.truncate(1);
+    app.selected = None;
+    let mut heights = Vec::new();
+    for mode in [
+        ThumbnailMode::Large,
+        ThumbnailMode::Small,
+        ThumbnailMode::Compact,
+    ] {
+        app.thumb = mode;
+        let bounds = {
+            let mut renderer = iced::Renderer::new(iced::Font::DEFAULT, iced::Pixels(16.));
+            let mut ui: UserInterface<Message, iced::Theme, iced::Renderer> = UserInterface::build(
+                app.view(),
+                Size::new(1080., 760.),
+                Cache::default(),
+                &mut renderer,
+            );
+            let mut bounds = RowBounds {
+                target: shortcuts::row_id(11),
+                value: None,
+            };
+            ui.operate(&renderer, &mut bounds);
+            bounds
+                .value
+                .unwrap_or_else(|| panic!("{mode:?}: missing row"))
+        };
+        heights.push(bounds.height);
+        if mode == ThumbnailMode::Compact {
+            let mut cache = Cache::default();
+            click(
+                &mut app,
+                &mut cache,
+                bounds.x + bounds.width / 2.0,
+                bounds.y + bounds.height / 2.0,
+            );
+            assert_eq!(app.selected, Some(11));
+        }
+    }
+    assert_eq!(heights, [84.0, 70.0, 70.0]);
+}
+
+#[test]
 #[ignore = "requires a private Windows desktop with disposable fixtures"]
 fn desktop_find_select_move_template_undo_and_pin() {
     let (mut app, [other, hwnd]) = desktop_list();

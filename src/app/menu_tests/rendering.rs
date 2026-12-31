@@ -4,6 +4,7 @@ use crate::templates::LayoutTemplate;
 use iced::advanced::renderer::{Headless, Style};
 use iced_runtime::{user_interface::Cache, UserInterface};
 
+mod compact_icons;
 mod drag_panel;
 mod foreground_border;
 mod layout_bounds;

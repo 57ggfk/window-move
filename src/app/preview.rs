@@ -8,8 +8,8 @@ use iced::widget::image;
 use iced::Task;
 pub(super) use placeholder::pushpin;
 pub(super) use placeholder::{
-    draw_hidden_placeholder, draw_window_placeholder, fallback_icon, over, IconPlacement,
-    PlaceholderCanvas,
+    draw_hidden_placeholder, draw_window_placeholder, fallback_icon, over, placeholder_colors,
+    IconCanvas, IconPlacement, PlaceholderCanvas,
 };
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};

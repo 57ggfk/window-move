@@ -1,6 +1,6 @@
 use super::preview::{
-    fitted_size, hidden_preview_title, list_icon_placement, list_pin_edge, pushpin, Picture,
-    PlaceholderCanvas,
+    fitted_size, hidden_preview_title, list_icon_placement, list_pin_edge, pushpin, IconCanvas,
+    Picture, PlaceholderCanvas,
 };
 use super::view::truncate_title;
 use super::{shortcuts, App, Message, ThumbnailMode};
@@ -106,43 +106,57 @@ impl App {
         let bounds = Size::new(thumb_size.0 as f32, thumb_size.1 as f32);
         let source = self.preview_source().for_window(win);
         let frame = self.previews.frames.get(&hwnd);
-        let picture = source.picture(frame, super::ViewMode::List);
-        let (content, fitted): (Element<'a, Message>, Size) = match picture {
-            Picture::Image(handle) => {
-                let fitted = fitted_size(handle, bounds);
-                let tint = self.palette().screen_bg;
-                let image = image(handle)
-                    .width(fitted.width)
-                    .height(fitted.height)
-                    .content_fit(iced::ContentFit::Contain);
+        let (content, fitted): (Element<'a, Message>, Size) =
+            if self.thumb == ThumbnailMode::Compact {
                 (
-                    container(image)
-                        .style(move |_| container::Style {
-                            background: (source == super::preview::Source::Glass)
-                                .then_some(tint.into()),
-                            ..Default::default()
-                        })
-                        .center_x(bounds.width)
-                        .center_y(bounds.height)
-                        .into(),
-                    fitted,
+                    canvas(IconCanvas {
+                        icon: source.icon(frame).cloned(),
+                        placement: list_icon_placement(self.thumb),
+                        display_scale: self.display_scale,
+                    })
+                    .width(bounds.width)
+                    .height(bounds.height)
+                    .into(),
+                    bounds,
                 )
-            }
-            Picture::Placeholder { icon } => (
-                canvas(PlaceholderCanvas {
-                    palette: self.palette(),
-                    icon: icon.cloned(),
-                    placement: list_icon_placement(self.thumb),
-                    display_scale: self.display_scale,
-                    title: (source == super::preview::Source::Hidden)
-                        .then(|| hidden_preview_title(win, self.language)),
-                })
-                .width(bounds.width)
-                .height(bounds.height)
-                .into(),
-                bounds,
-            ),
-        };
+            } else {
+                match source.picture(frame, super::ViewMode::List) {
+                    Picture::Image(handle) => {
+                        let fitted = fitted_size(handle, bounds);
+                        let tint = self.palette().screen_bg;
+                        let image = image(handle)
+                            .width(fitted.width)
+                            .height(fitted.height)
+                            .content_fit(iced::ContentFit::Contain);
+                        (
+                            container(image)
+                                .style(move |_| container::Style {
+                                    background: (source == super::preview::Source::Glass)
+                                        .then_some(tint.into()),
+                                    ..Default::default()
+                                })
+                                .center_x(bounds.width)
+                                .center_y(bounds.height)
+                                .into(),
+                            fitted,
+                        )
+                    }
+                    Picture::Placeholder { icon } => (
+                        canvas(PlaceholderCanvas {
+                            palette: self.palette(),
+                            icon: icon.cloned(),
+                            placement: list_icon_placement(self.thumb),
+                            display_scale: self.display_scale,
+                            title: (source == super::preview::Source::Hidden)
+                                .then(|| hidden_preview_title(win, self.language)),
+                        })
+                        .width(bounds.width)
+                        .height(bounds.height)
+                        .into(),
+                        bounds,
+                    ),
+                }
+            };
         let mut thumbnail = iced::widget::stack![content]
             .width(bounds.width)
             .height(bounds.height);

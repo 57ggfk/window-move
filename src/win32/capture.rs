@@ -156,23 +156,26 @@ impl Surface {
             (scaled / u64::from(edge)).max(1) as u32
         };
         // Keep at least 32 source pixels per long-edge cell on small windows.
-        let grid = (edge / 32).clamp(1, 20);
+        let grid = (edge / 32).clamp(1, 25);
         let mut cells = imageops::thumbnail(&*source, fit(width, grid), fit(height, grid));
         for pixel in cells.pixels_mut() {
             pixel[3] = 255;
         }
-        let blurred = imageops::blur(&cells, 1.20);
-        let (w, h) = (fit(width, 256), fit(height, 256));
-        let mut glass = imageops::resize(&blurred, w, h, imageops::FilterType::Triangle);
-        // The themed card supplies the light or dark tint. Keep a subtle
-        // texture on otherwise flat areas, independent of the source.
-        for (x, y, pixel) in glass.enumerate_pixels_mut() {
-            let grain = ((37 * x + 61 * y + 19 * x * y) % 7) as i16 - 3;
+        // Keep color boundaries tighter than the neutral component shared by
+        // all three channels. Both blurs work only on the reduced grid.
+        let mut color = imageops::blur(&cells, 0.85);
+        let soft = imageops::blur(&cells, 1.10);
+        let sum = |p: &Rgba<u8>| i16::from(p[0]) + i16::from(p[1]) + i16::from(p[2]);
+        for (pixel, smooth) in color.pixels_mut().zip(soft.pixels()) {
+            // Replace the mean with the softer one to obscure text contrast.
+            let offset = (sum(smooth) - sum(pixel)) / 3;
             for channel in &mut pixel.0[..3] {
-                *channel = (i16::from(*channel) + grain).clamp(0, 255) as u8;
+                *channel = (i16::from(*channel) + offset).clamp(0, 255) as u8;
             }
             pixel[3] = 194;
         }
+        let (w, h) = (fit(width, 256), fit(height, 256));
+        let glass = imageops::resize(&color, w, h, imageops::FilterType::Triangle);
         Some((w, h, glass.into_raw()))
     }
 }
