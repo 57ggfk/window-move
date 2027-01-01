@@ -20,6 +20,7 @@
 
 - 微软 [CascadeWindows](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-cascadewindows) 和 [TileWindows](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-tilewindows) 都明确最大化窗口先还原，适用客户端自 Windows 2000。前者支持 MDITILE_ZORDER，两者都跳过指定集合中的顶层置顶窗和工具窗。MDITILE_SKIPDISABLED 指禁用窗口，与缺少调节边框是不同属性。
 - [XP 任务栏实操](https://www.dbq.edu/media/CampusLife/OfficeOfTechnology/FAQ/WindowsXP-Cascading.pdf)展示层叠与横向、纵向平铺，平铺可用最小化排除窗口。[Shell.TileHorizontally](https://learn.microsoft.com/en-us/windows/win32/shell/shell-tilehorizontally) 说明 Shell 接口对应任务栏操作。[Win7 快速指南第 2 页](https://it.ucsf.edu/sites/it.ucsf.edu/files/windows_7_quick_reference_guide_0.pdf#page=2)描述等大小层叠、堆叠尽量宽、并排尽量高及撤销；[当时的实操记录](https://superuser.com/questions/268800/windows-7-aero-snap-two-windows-horizontally/316021)用最小化排除其他窗口。后者属于使用经验。根据本项目反馈，层叠优先保留大小。
+- Wine 的 [`CascadeWindows`](https://github.com/wine-mirror/wine/blob/master/dlls/user32/win.c#L1639-L1704) 把带 `WS_THICKFRAME` 的窗口设为工作区宽高的 3/4，ReactOS 的 [`CascadeWindows`](https://github.com/reactos/reactos/blob/master/win32ss/user/user32/windows/mdi.c#L2080-L2217) 把可调窗口限制在工作区宽高的 4/7–5/7；两者在窗口到达右/下边界时都会把偏移绕回左上。这些实现线索说明原生层叠并非“只移动并允许右/下溢出”，本项目不照搬该行为。
 - 公开资料不足以确认两版 Explorer 在所有补丁下调用的参数、最大化预筛选、无缩放边框窗口的每个例外和具体格数。未运行 XP/Win7。本次按补充要求沿用默认跳过，勾选后采用 Win32 的还原语义。固定窗按应用能力保护。
 
 ## 模式与尺寸矩阵
@@ -36,7 +37,7 @@
 
 ## 2027-01-01 跟进：层叠只移动、允许溢出
 
-用户明确要求：层叠只错开左上角，大窗口自然向右下溢出屏幕，不为了把整扇窗塞进屏幕而缩小窗口；只有偏移累积后最前窗左上角会跑出工作区时才需要处理。这与经典 Windows 层叠只错开左上角的行为一致。
+用户明确要求：层叠只错开左上角，大窗口自然向右下溢出屏幕，不为了把整扇窗塞进屏幕而缩小窗口；只有偏移累积后最前窗左上角会跑出工作区时才需要处理。本项目据此采用更简单的「只移动 + 允许右/下溢出」策略，不照搬 Windows 原生层叠；原生行为与 Wine/ReactOS 的实现线索见「XP 和 Windows 7 的证据与选择」一节。
 
 核心规则：
 
