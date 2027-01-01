@@ -174,6 +174,7 @@ extern "system" {
         flags: u32,
     ) -> usize;
     pub(super) fn SendMessageW(hwnd: HWND, message: u32, wparam: usize, lparam: isize) -> isize;
+    pub(super) fn SetLastError(error: u32) -> i32;
     pub(super) fn SendMessageTimeoutW(
         hwnd: HWND,
         message: u32,

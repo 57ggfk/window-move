@@ -671,3 +671,160 @@ fn desktop_arrange_cascade_keeps_oversized_resizable_and_fixed_windows() {
     destroy_fixture(resizable);
     destroy_fixture(fixed);
 }
+
+/// `SendMessageTimeoutW` returns the message's `LRESULT`, and `DefWindowProc`
+/// answers `WM_GETMINMAXINFO` with zero. Treating that as "no size available"
+/// degrades ordinary resizable windows to a fixed size whose `min` overflows
+/// the grid tracks, so the four grid arrangements wrongly become unconfirmable.
+/// A real Notepad window returns that zero, so it drives the reproduction here.
+#[test]
+#[ignore = "requires a private Windows desktop with disposable fixtures"]
+fn desktop_arrange_grid_modes_confirm_for_ordinary_resizable_windows() {
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetWindowPos(
+            hwnd: usize,
+            after: usize,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> i32;
+    }
+    let _profile = IsolatedSettings::new();
+    const SWP_NOZORDER: u32 = 0x0004;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    let (mut app, [first, second, third]) = desktop_list::<3>();
+    let screen = app
+        .screens
+        .iter()
+        .find(|screen| screen.primary)
+        .unwrap()
+        .clone();
+    let area = crate::templates::work_area(&screen);
+    let dir = std::env::temp_dir().join(format!("wm-grid-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let document = dir.join("grid.txt");
+    std::fs::write(&document, "grid fixture\n").unwrap();
+    let mut child = std::process::Command::new(r"C:\Windows\System32\notepad.exe")
+        .arg(&document)
+        .spawn()
+        .expect("spawn notepad");
+    let mut notepad = 0;
+    for _ in 0..150 {
+        let found = win32::enumerate_windows(0, &app.screens)
+            .into_iter()
+            .find(|win| win.program.eq_ignore_ascii_case("notepad.exe"));
+        if let Some(win) = found {
+            notepad = win.hwnd;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_ne!(
+        notepad, 0,
+        "expected a real Notepad window on the private desktop"
+    );
+    let handles: Vec<usize> = [notepad, first, second, third].into_iter().collect();
+    for (index, hwnd) in handles.iter().enumerate() {
+        assert!(win32::is_resizable(*hwnd));
+        assert_ne!(
+            unsafe {
+                SetWindowPos(
+                    *hwnd,
+                    0,
+                    20 + index as i32 * 40,
+                    20,
+                    900,
+                    600,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                )
+            },
+            0
+        );
+    }
+    let fresh = || {
+        let screens = enumerate_screens().unwrap();
+        let mut listed = win32::enumerate_windows(0, &screens);
+        listed.retain(|win| handles.contains(&win.hwnd));
+        listed.sort_by_key(|win| handles.iter().position(|hwnd| *hwnd == win.hwnd));
+        listed
+    };
+    let before = fresh();
+    assert_eq!(before.len(), 4);
+    for win in &before {
+        let reported = win32::arrange_size(win, &screen).expect("tracking size");
+        assert!(
+            reported.resizable,
+            "real Notepad must stay adjustable, got {reported:?}"
+        );
+        assert_ne!(
+            reported.min,
+            (reported.normal.width(), reported.normal.height())
+        );
+        assert_ne!(
+            (reported.min.0, reported.min.1),
+            (area.width(), area.height())
+        );
+    }
+    app.windows = before.clone();
+    app.sync_z_order();
+    select_all(&mut app, &handles);
+    // Cascade keeps its move-only rule and never reads the tracking `min`.
+    app.preview_arrange_selected(LayoutTemplate::Cascade);
+    let cascade = app.arrange_preview.clone().expect("cascade preview");
+    assert_eq!(cascade.blocked, None);
+    assert_eq!(cascade.participants.len(), handles.len());
+    for (win, rect) in cascade.participants.iter().zip(&cascade.rects) {
+        assert_eq!(
+            (rect.width(), rect.height()),
+            (
+                win32::window_placement(win.hwnd).unwrap().rect.width(),
+                win32::window_placement(win.hwnd).unwrap().rect.height()
+            )
+        );
+        assert!(area.contains(rect.left, rect.top));
+    }
+    select_all(&mut app, &handles);
+    for template in [
+        LayoutTemplate::Tile,
+        LayoutTemplate::TileHorizontal,
+        LayoutTemplate::TileVertical,
+    ] {
+        app.preview_arrange_selected(template);
+        let preview = app.arrange_preview.clone().expect("preview");
+        assert_eq!(
+            preview.blocked, None,
+            "{template:?} must stay executable for ordinary windows"
+        );
+        assert_eq!(preview.participants.len(), handles.len());
+        let tree = app.accessibility_tree();
+        assert!(
+            tree.nodes[tree.find("window-move:arrange:confirm").unwrap()].enabled,
+            "{template:?} confirm must stay enabled"
+        );
+    }
+    app.windows = fresh();
+    app.sync_z_order();
+    select_all(&mut app, &handles);
+    app.preview_arrange_selected(LayoutTemplate::Stack);
+    let stack = app.arrange_preview.clone().expect("stack preview");
+    assert_eq!(stack.blocked, None, "Stack must stay executable");
+    let tree = app.accessibility_tree();
+    assert!(tree.nodes[tree.find("window-move:arrange:confirm").unwrap()].enabled);
+    let _ = app.update(Message::ConfirmArrange);
+    let done = app.tr("arrange_done").replace("{count}", "4");
+    let changed = app.tr("arrange_preview_changed");
+    assert!(
+        app.status == done || app.status == changed,
+        "Stack confirm ended with unexpected status: {:?}",
+        app.status
+    );
+    let _ = child.kill();
+    let _ = child.wait();
+    std::fs::remove_dir_all(&dir).ok();
+    for hwnd in [first, second, third] {
+        destroy_fixture(hwnd);
+    }
+}
