@@ -613,7 +613,7 @@ mod tests {
     }
 
     #[test]
-    fn arrange_cascade_fits_large_windows_but_preserves_small_ones() {
+    fn arrange_cascade_preserves_large_windows_and_allows_overflow() {
         let mut screen = fixture_screen(-1200, -60, 1200, 800);
         screen.dpi = 144;
         screen.work_rect = Some(Rect {
@@ -637,9 +637,94 @@ mod tests {
             },
         ];
         let planned = plan_arrange(LayoutTemplate::Cascade, &screen, &originals).unwrap();
+        let area = work_area(&screen);
+        assert_eq!(
+            area,
+            Rect {
+                left: -1132,
+                top: -12,
+                right: -8,
+                bottom: 732,
+            }
+        );
         assert_eq!((planned[0].width(), planned[0].height()), (120, 75));
         assert_eq!((planned[0].left, planned[0].top), (-1084, 36));
-        assert_eq!(planned[1], work_area(&screen));
+        assert_eq!((planned[1].width(), planned[1].height()), (1700, 940));
+        assert_eq!((planned[1].left, planned[1].top), (area.left, area.top));
+        assert!(planned[1].right > area.right && planned[1].bottom > area.bottom);
+        for rect in &planned {
+            assert!(area.contains(rect.left, rect.top), "{rect:?}");
+        }
+    }
+
+    #[test]
+    fn arrange_cascade_compresses_step_so_every_top_left_stays_in_work_area() {
+        let screen = fixture_screen(0, 0, 400, 300);
+        let area = work_area(&screen);
+        let originals = [Rect {
+            left: 0,
+            top: 0,
+            right: 500,
+            bottom: 400,
+        }; 12];
+        let planned = plan_arrange(LayoutTemplate::Cascade, &screen, &originals).unwrap();
+        assert_eq!((planned[11].left, planned[11].top), (area.left, area.top));
+        let step = planned[0].left - planned[1].left;
+        assert_eq!(step, 25);
+        assert_eq!(
+            (planned[0].left, planned[0].top),
+            (area.left + 11 * step, area.top + 11 * step)
+        );
+        for (index, rect) in planned.iter().enumerate() {
+            let depth = 11 - index as i32;
+            assert_eq!(rect.left, area.left + depth * step);
+            assert_eq!(rect.top, area.top + depth * step);
+            assert!(area.contains(rect.left, rect.top), "{rect:?}");
+            assert_eq!((rect.width(), rect.height()), (500, 400));
+        }
+        assert!(planned[0].right > area.right && planned[0].bottom > area.bottom);
+    }
+
+    #[test]
+    fn arrange_cascade_clamps_extreme_counts_to_the_inner_corner() {
+        let screen = fixture_screen(0, 0, 100, 100);
+        let area = work_area(&screen);
+        let originals = [Rect {
+            left: 0,
+            top: 0,
+            right: 200,
+            bottom: 120,
+        }; 100];
+        let planned = plan_arrange(LayoutTemplate::Cascade, &screen, &originals).unwrap();
+        assert_eq!(planned.len(), 100);
+        assert_eq!((planned[99].left, planned[99].top), (area.left, area.top));
+        let corner = (area.right - 1, area.bottom - 1);
+        assert_eq!((planned[0].left, planned[0].top), corner);
+        assert_eq!((planned[16].left, planned[16].top), corner);
+        assert_eq!(
+            (planned[17].left, planned[17].top),
+            (corner.0 - 1, corner.1 - 1)
+        );
+        assert!(planned[..17]
+            .iter()
+            .all(|rect| (rect.left, rect.top) == corner));
+        for rect in &planned {
+            assert!(area.contains(rect.left, rect.top), "{rect:?}");
+            assert_eq!((rect.width(), rect.height()), (200, 120));
+        }
+    }
+
+    #[test]
+    fn arrange_cascade_only_rejects_an_invalid_work_area() {
+        let screen = fixture_screen(0, 0, 0, 100);
+        assert_eq!(
+            plan_arrange(
+                LayoutTemplate::Cascade,
+                &screen,
+                &[Rect::default(), Rect::default()]
+            ),
+            Err(TemplatesError::ScreenTooSmall)
+        );
     }
 
     #[test]
@@ -755,13 +840,17 @@ mod tests {
                 vec![plan_single(template, screen, current).unwrap()]
             };
             for rect in rects {
-                assert!(
-                    rect.left >= area.left
-                        && rect.top >= area.top
-                        && rect.right <= area.right
-                        && rect.bottom <= area.bottom,
-                    "{template:?} {rect:?}"
-                );
+                if template == LayoutTemplate::Cascade {
+                    assert!(area.contains(rect.left, rect.top), "{template:?} {rect:?}");
+                } else {
+                    assert!(
+                        rect.left >= area.left
+                            && rect.top >= area.top
+                            && rect.right <= area.right
+                            && rect.bottom <= area.bottom,
+                        "{template:?} {rect:?}"
+                    );
+                }
             }
         }
     }
@@ -1063,11 +1152,18 @@ mod tests {
             }
         }
         sizes[0] = ArrangeSize::fixed(screen.rect);
-        for template in [LayoutTemplate::Tile, LayoutTemplate::Cascade] {
-            assert_eq!(
-                arrange_rects(template, &screen, &sizes),
-                Err(TemplatesError::ScreenTooSmall)
-            );
+        assert_eq!(
+            arrange_rects(LayoutTemplate::Tile, &screen, &sizes),
+            Err(TemplatesError::ScreenTooSmall)
+        );
+        let cascade = arrange_rects(LayoutTemplate::Cascade, &screen, &sizes).unwrap();
+        assert_eq!(
+            (cascade[0].width(), cascade[0].height()),
+            (screen.rect.width(), screen.rect.height())
+        );
+        assert_eq!((cascade[2].width(), cascade[2].height()), (310, 190));
+        for rect in &cascade {
+            assert!(area.contains(rect.left, rect.top), "{rect:?}");
         }
     }
 

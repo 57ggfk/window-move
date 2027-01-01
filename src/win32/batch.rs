@@ -32,11 +32,14 @@ impl BatchMove {
             return false;
         };
         let area = work_area(target);
-        !moved.topmost
-            && moved.monitor == target.monitor
-            && area.contains(self.rect.left, self.rect.top)
-            && self.rect.right <= area.right
-            && self.rect.bottom <= area.bottom
+        let inside = if self.template == Some(LayoutTemplate::Cascade) {
+            area.contains(self.rect.left, self.rect.top)
+        } else {
+            area.contains(self.rect.left, self.rect.top)
+                && self.rect.right <= area.right
+                && self.rect.bottom <= area.bottom
+        };
+        !moved.topmost && moved.monitor == target.monitor && inside
     }
 
     fn apply_arrangement(
@@ -272,4 +275,61 @@ fn arrange_readback_requires_exact_bounds_inside_the_target_work_area() {
         },
         &screens
     ));
+}
+
+#[test]
+fn arrange_readback_allows_cascade_overflow_with_top_left_inside_work_area() {
+    let screens = [1, 2].map(|monitor| Screen {
+        monitor,
+        primary: monitor == 1,
+        work_rect: None,
+        dpi: 96,
+        rect: Rect {
+            left: (monitor as i32 - 2) * 800,
+            top: 0,
+            right: (monitor as i32 - 1) * 800,
+            bottom: 600,
+        },
+    });
+    let overflow = Rect {
+        left: -720,
+        top: 8,
+        right: 980,
+        bottom: 948,
+    };
+    let item_for = |rect: Rect, template: LayoutTemplate| BatchMove {
+        target: WindowTarget { hwnd: 1, pid: 1 },
+        rect,
+        template: Some(template),
+        screen: 0,
+        arrangement: Some(ArrangeSize::flexible(Rect {
+            left: 0,
+            top: 0,
+            right: 1700,
+            bottom: 940,
+        })),
+    };
+    let item = item_for(overflow, LayoutTemplate::Cascade);
+    let moved = WindowPlacement {
+        rect: overflow,
+        monitor: 1,
+        state: WindowState::Normal,
+        topmost: false,
+    };
+    assert!(item.matches_result(moved, &screens));
+    assert!(!item_for(overflow, LayoutTemplate::Stack).matches_result(moved, &screens));
+    let inside = Rect {
+        left: -9,
+        top: 591,
+        ..overflow
+    };
+    let inside_moved = WindowPlacement {
+        rect: inside,
+        ..moved
+    };
+    assert!(item_for(inside, LayoutTemplate::Cascade).matches_result(inside_moved, &screens));
+    for rect in [Rect { left: -8, ..inside }, Rect { top: 592, ..inside }] {
+        assert!(!item_for(rect, LayoutTemplate::Cascade)
+            .matches_result(WindowPlacement { rect, ..moved }, &screens));
+    }
 }
