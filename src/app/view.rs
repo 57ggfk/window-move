@@ -464,6 +464,14 @@ impl App {
             );
         }
         panel = panel.push(container(choices).id("arrange-options"));
+        let area = crate::templates::work_area(&preview.destination);
+        if preview
+            .rects
+            .iter()
+            .any(|rect| rect.right > area.right || rect.bottom > area.bottom)
+        {
+            panel = panel.push(text(self.tr("arrange_overflow_hint")).size(11));
+        }
         panel = panel.push(
             text(
                 self.tr("arrange_participants")

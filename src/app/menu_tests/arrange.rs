@@ -191,6 +191,36 @@ fn arrange_preview_keeps_every_participant_when_space_is_limited() {
 }
 
 #[test]
+fn arrange_cascade_preview_allows_windows_larger_than_the_work_area() {
+    let mut app = sample();
+    let rect = Rect {
+        left: 0,
+        top: 0,
+        right: 960,
+        bottom: 640,
+    };
+    for win in &mut app.windows {
+        win.rect = rect;
+    }
+    let _ = app.update(Message::ListPress(11));
+    let _ = app.update(Message::ArrangeCurrentPreview(LayoutTemplate::Cascade));
+    let preview = app.arrange_preview.as_ref().expect("preview");
+    let area = crate::templates::work_area(&app.screens[0]);
+    assert_eq!(preview.blocked, None);
+    assert_eq!(preview.rects.len(), 2);
+    for rect in &preview.rects {
+        assert!(area.contains(rect.left, rect.top), "{rect:?}");
+        assert_eq!((rect.width(), rect.height()), (960, 640));
+    }
+    assert!(preview
+        .rects
+        .iter()
+        .any(|rect| rect.right > area.right || rect.bottom > area.bottom));
+    let tree = app.accessibility_tree();
+    assert!(tree.nodes[tree.find("window-move:arrange:confirm").unwrap()].enabled);
+}
+
+#[test]
 fn arrange_preview_cancels_on_escape_and_rejects_changed_state() {
     use shortcuts::Shortcut;
     let mut app = sample();
@@ -537,4 +567,107 @@ fn desktop_arrange_cascade_preserves_z_and_undo_restores_maximized_placement() {
     for hwnd in handles {
         destroy_fixture(hwnd);
     }
+}
+
+#[test]
+#[ignore = "requires a private Windows desktop with disposable fixtures"]
+fn desktop_arrange_cascade_keeps_oversized_resizable_and_fixed_windows() {
+    let _profile = IsolatedSettings::new();
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetWindowPos(
+            hwnd: usize,
+            after: usize,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> i32;
+        fn SetWindowLongW(hwnd: usize, index: i32, value: i32) -> i32;
+    }
+    const SWP_NOZORDER: u32 = 0x0004;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    let (mut app, [resizable, fixed]) = desktop_list::<2>();
+    let screen = app
+        .screens
+        .iter()
+        .find(|screen| screen.primary)
+        .unwrap()
+        .clone();
+    let area = crate::templates::work_area(&screen);
+    let width = area.width() + 60;
+    let height = area.height() + 60;
+    assert_ne!(unsafe { SetWindowLongW(fixed, -16, 0x10cb0000) }, 0);
+    assert!(!win32::is_resizable(fixed));
+    assert!(win32::is_resizable(resizable));
+    assert_ne!(
+        unsafe { SetWindowPos(fixed, 1, 220, 120, width, height, SWP_NOACTIVATE) },
+        0
+    );
+    assert_ne!(
+        unsafe {
+            SetWindowPos(
+                resizable,
+                0,
+                300,
+                160,
+                width,
+                height,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+        },
+        0
+    );
+    let fresh = || {
+        let screens = enumerate_screens().unwrap();
+        let mut windows = enumerate_windows(0, &screens);
+        windows.retain(|win| win.hwnd == resizable || win.hwnd == fixed);
+        windows.sort_by_key(|win| if win.hwnd == resizable { 0 } else { 1 });
+        windows
+    };
+    let before = fresh();
+    assert_eq!(before.len(), 2);
+    let sizes: Vec<_> = before
+        .iter()
+        .map(|win| (win.rect.width(), win.rect.height()))
+        .collect();
+    for (window_width, window_height) in &sizes {
+        assert!(*window_width > area.width() && *window_height > area.height());
+    }
+    app.windows = before.clone();
+    app.sync_z_order();
+    select_all(&mut app, &[resizable, fixed]);
+    app.preview_arrange_selected(LayoutTemplate::Cascade);
+    let preview = app.arrange_preview.clone().expect("preview");
+    assert_eq!(preview.blocked, None);
+    assert_eq!(preview.participants.len(), 2);
+    assert_eq!(preview.participants[0].hwnd, resizable);
+    assert_eq!(preview.participants[1].hwnd, fixed);
+    for ((win, planned), size) in preview.participants.iter().zip(&preview.rects).zip(&sizes) {
+        assert_eq!(
+            (planned.width(), planned.height()),
+            *size,
+            "hwnd {}",
+            win.hwnd
+        );
+        assert!(area.contains(planned.left, planned.top));
+        assert!(planned.right > area.right && planned.bottom > area.bottom);
+    }
+    let order = win32::window_z_order(&app.windows).unwrap();
+    let _ = app.update(Message::ConfirmArrange);
+    assert_eq!(app.status, app.tr("arrange_done").replace("{count}", "2"));
+    for ((win, planned), size) in preview.participants.iter().zip(&preview.rects).zip(&sizes) {
+        let actual = win32::window_placement(win.hwnd).unwrap();
+        assert_eq!(actual.state, WindowState::Normal);
+        assert_eq!(actual.rect, *planned);
+        assert_eq!((actual.rect.width(), actual.rect.height()), *size);
+        assert!(area.contains(actual.rect.left, actual.rect.top));
+        assert!(actual.rect.right > area.right && actual.rect.bottom > area.bottom);
+    }
+    assert_eq!(win32::window_z_order(&app.windows).unwrap(), order);
+    let _ = app.update(Message::UndoMove);
+    assert_eq!(fresh(), before);
+    destroy_fixture(resizable);
+    destroy_fixture(fixed);
 }
