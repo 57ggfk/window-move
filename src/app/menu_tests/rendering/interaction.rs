@@ -166,7 +166,12 @@ fn desktop_find_select_move_template_undo_and_pin() {
         .unwrap();
     assert_eq!(
         placed.rect,
-        crate::templates::plan_single(LayoutTemplate::LeftHalf, screen, before).unwrap(),
+        crate::templates::plan_single(
+            LayoutTemplate::LeftHalf,
+            screen,
+            crate::templates::ArrangeSize::flexible(before.rect)
+        )
+        .unwrap(),
         "{applied:?} {}",
         app.status
     );

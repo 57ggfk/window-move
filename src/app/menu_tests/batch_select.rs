@@ -24,6 +24,81 @@ fn select_two(app: &mut App) {
 }
 
 #[test]
+fn single_template_route_never_restores_a_window_without_confirmation() {
+    use crate::templates::{single_template_route, TemplateRoute, TemplateSkipReason};
+    let partitions = [
+        LayoutTemplate::LeftHalf,
+        LayoutTemplate::RightHalf,
+        LayoutTemplate::QuadrantTopLeft,
+        LayoutTemplate::QuadrantTopRight,
+        LayoutTemplate::QuadrantBottomLeft,
+        LayoutTemplate::QuadrantBottomRight,
+    ];
+    for template in partitions {
+        assert_eq!(
+            single_template_route(WindowState::Normal, template),
+            TemplateRoute::Apply
+        );
+        assert_eq!(
+            single_template_route(WindowState::Maximized, template),
+            TemplateRoute::Preview
+        );
+        assert_eq!(
+            single_template_route(WindowState::Minimized, template),
+            TemplateRoute::Skip(TemplateSkipReason::Minimized)
+        );
+    }
+    assert_eq!(
+        single_template_route(WindowState::Normal, LayoutTemplate::Center),
+        TemplateRoute::Apply
+    );
+    assert_eq!(
+        single_template_route(WindowState::Maximized, LayoutTemplate::Center),
+        TemplateRoute::Skip(TemplateSkipReason::Maximized)
+    );
+    assert_eq!(
+        single_template_route(WindowState::Minimized, LayoutTemplate::Center),
+        TemplateRoute::Skip(TemplateSkipReason::Minimized)
+    );
+    for template in [LayoutTemplate::Cascade, LayoutTemplate::TileVertical] {
+        for state in [
+            WindowState::Normal,
+            WindowState::Maximized,
+            WindowState::Minimized,
+        ] {
+            assert!(matches!(
+                single_template_route(state, template),
+                TemplateRoute::Skip(_)
+            ));
+        }
+    }
+}
+
+#[test]
+fn a_single_template_preview_reports_an_unusable_restore_rectangle() {
+    let mut app = three();
+    let _ = app.update(Message::ListPress(11));
+    app.windows[0].state = WindowState::Maximized;
+    let before = app.windows.clone();
+    // A synthetic handle has no restore rectangle, so nothing can be planned.
+    app.preview_single_template(11, LayoutTemplate::LeftHalf);
+    let preview = app.batch_preview().expect("preview with skip reason");
+    assert!(preview.windows.is_empty());
+    assert_eq!(preview.skipped.len(), 1);
+    assert_eq!(
+        preview.skipped[0].reason,
+        crate::templates::TemplateSkipReason::InvalidBounds
+    );
+    assert_eq!(app.status, app.tr("template_preview_empty"));
+    assert!(app.last_move.is_none());
+    assert_eq!(app.windows, before);
+    let _ = app.update(Message::ConfirmBatch);
+    assert!(app.batch_preview().is_some());
+    assert!(app.last_move.is_none());
+    assert_eq!(app.windows, before);
+}
+
+#[test]
 fn plain_click_selects_one_and_ctrl_click_toggles_the_set() {
     let mut app = three();
     let _ = app.update(Message::ListPress(11));
@@ -182,14 +257,65 @@ fn batch_move_reports_unusable_windows_before_creating_a_preview() {
 }
 
 #[test]
-fn batch_template_uses_each_selected_screen_and_excludes_arrangements() {
+fn batch_template_aligns_fixed_windows_and_reports_skipped_windows() {
     let mut app = three();
+    for win in &mut app.windows {
+        win.rect = Rect {
+            left: 40,
+            top: 40,
+            right: 340,
+            bottom: 240,
+        };
+    }
+    app.windows[2].state = WindowState::Minimized;
     select_two(&mut app);
-    let _ = app.update(Message::BatchTemplatePreview(LayoutTemplate::LeftHalf));
-    let preview = app.batch_preview().expect("preview");
-    assert_eq!(preview.kind, BatchKind::Template(LayoutTemplate::LeftHalf));
-    let rects: Vec<Rect> = preview.windows.iter().map(|win| win.rect).collect();
-    assert_eq!(rects[0], rects[1], "every window gets the same slot");
+    let area = crate::templates::work_area(&app.screens[0]);
+    // A synthetic handle has no sizing frame, so it keeps its size and aligns.
+    for (template, right, bottom, half) in [
+        (LayoutTemplate::LeftHalf, false, false, true),
+        (LayoutTemplate::RightHalf, true, false, true),
+        (LayoutTemplate::QuadrantTopLeft, false, false, false),
+        (LayoutTemplate::QuadrantTopRight, true, false, false),
+        (LayoutTemplate::QuadrantBottomLeft, false, true, false),
+        (LayoutTemplate::QuadrantBottomRight, true, true, false),
+    ] {
+        let _ = app.update(Message::BatchTemplatePreview(template));
+        let preview = app.batch_preview().expect("preview");
+        assert_eq!(preview.kind, BatchKind::Template(template));
+        assert_eq!(preview.windows.len(), 2);
+        assert!(preview.skipped.is_empty());
+        let rects: Vec<Rect> = preview.windows.iter().map(|win| win.rect).collect();
+        assert_eq!(rects[0], rects[1], "same screen, same slot");
+        let rect = rects[0];
+        assert_eq!((rect.width(), rect.height()), (300, 200));
+        assert_eq!(rect.left, if right { area.right - 300 } else { area.left });
+        if half {
+            assert_eq!(rect.top, area.top + (area.height() - 200) / 2);
+        } else {
+            assert_eq!(rect.top, if bottom { area.bottom - 200 } else { area.top });
+        }
+        let _ = app.update(Message::CancelBatch);
+    }
+
+    let _ = app.update(Message::BatchTemplatePreview(LayoutTemplate::Center));
+    let preview = app.batch_preview().expect("center preview");
+    let rect = preview.windows[0].rect;
+    assert_eq!((rect.width(), rect.height()), (300, 200));
+    assert_eq!(rect.left + rect.right, area.left + area.right);
+    assert_eq!(rect.top + rect.bottom, area.top + area.bottom);
+    let _ = app.update(Message::CancelBatch);
+
+    // A minimized window is skipped with a reason instead of blocking the batch.
+    app.select_window(33, true);
+    let _ = app.update(Message::BatchTemplatePreview(LayoutTemplate::RightHalf));
+    let preview = app.batch_preview().expect("preview with a skip");
+    assert_eq!(preview.windows.len(), 2);
+    assert_eq!(preview.skipped.len(), 1);
+    assert_eq!(preview.skipped[0].hwnd, 33);
+    assert_eq!(
+        preview.skipped[0].reason,
+        crate::templates::TemplateSkipReason::Minimized
+    );
     let _ = app.update(Message::CancelBatch);
     let _ = app.update(Message::BatchTemplatePreview(LayoutTemplate::Cascade));
     assert!(app.batch_preview().is_none());
@@ -278,6 +404,32 @@ fn restore_asks_the_user_to_resolve_duplicate_titles_and_skips_missing_ones() {
     assert_eq!(preview.windows[1].target.hwnd, candidates[1]);
     assert!(preview.windows[1].rect == template.rect);
     let _ = app.update(Message::CancelBatch);
+}
+
+#[test]
+fn batch_template_preview_keeps_every_skip_reason_and_disables_confirmation() {
+    let mut app = three();
+    for win in &mut app.windows[..2] {
+        win.state = WindowState::Minimized;
+    }
+    select_two(&mut app);
+    let _ = app.update(Message::BatchTemplatePreview(LayoutTemplate::LeftHalf));
+    let preview = app.batch_preview().expect("all-skipped preview");
+    assert!(preview.windows.is_empty());
+    assert_eq!(preview.skipped.len(), 2);
+    assert!(preview
+        .skipped
+        .iter()
+        .all(|item| item.reason == crate::templates::TemplateSkipReason::Minimized));
+    assert_eq!(app.status, app.tr("template_preview_empty"));
+    let _ = app.update(Message::ConfirmBatch);
+    assert!(app.batch_preview().is_some());
+    assert!(app.last_move.is_none());
+    assert!(app
+        .windows
+        .iter()
+        .take(2)
+        .all(|win| win.state == WindowState::Minimized));
 }
 #[test]
 fn restore_with_no_matching_window_creates_no_preview() {
@@ -376,6 +528,7 @@ fn every_new_batch_key_has_three_translations() {
         "batch_preview_template",
         "batch_preview_restore",
         "batch_preview_screen",
+        "batch_preview_rect",
         "batch_preview_hint",
         "layout_restore_missing_item",
         "layout_restore_ambiguous_item",

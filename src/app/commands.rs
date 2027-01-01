@@ -1,7 +1,7 @@
 use super::{App, Message};
 use crate::i18n::errors;
 use crate::model::{is_offscreen, Screen, ScreenTarget, WindowAction, WindowState, WindowTarget};
-use crate::templates::{LayoutTemplate, UndoBatch};
+use crate::templates::{single_template_route, LayoutTemplate, TemplateRoute, UndoBatch};
 use crate::win32;
 use iced::Task;
 
@@ -201,25 +201,59 @@ impl App {
     }
 
     fn apply_template(&mut self, target: WindowTarget, template: LayoutTemplate) -> Task<Message> {
-        match win32::apply_template(template, target) {
-            Ok((batch, _)) => {
-                self.last_move = Some(batch.clone());
+        if template.is_arrangement() {
+            self.status = self.failure(
+                "template_failed",
+                &std::io::Error::other(errors::NOT_ENOUGH),
+            );
+            return Task::none();
+        }
+        // The model can lag behind an external maximize or minimize.
+        let live = win32::window_placement(target.hwnd).filter(|_| win32::is_current(target));
+        if let Some(placement) = live {
+            let _ = self.sync_window(target.hwnd, Some(placement));
+        }
+        let Some(state) = self
+            .windows
+            .iter()
+            .find(|win| win.target() == target)
+            .map(|win| win.state)
+        else {
+            self.status = self.tr("target_stale").into();
+            return Task::none();
+        };
+        // A maximized or minimized window is never changed without a preview.
+        match single_template_route(state, template) {
+            TemplateRoute::Skip(reason) => {
                 self.status = self
-                    .tr("template_applied")
-                    .replace("{template}", self.tr(template.label_key()));
-                let mut task = Task::none();
-                for (win_target, _) in &batch.entries {
-                    let placement = win32::window_placement(win_target.hwnd)
-                        .filter(|_| win32::is_current(*win_target));
-                    task = Task::batch([task, self.sync_window(win_target.hwnd, placement)]);
-                }
-                self.sync_z_order();
-                task
-            }
-            Err(error) => {
-                self.status = self.failure("template_failed", &error);
+                    .tr("template_skipped")
+                    .replace("{reason}", self.tr(reason.label_key()));
                 Task::none()
             }
+            TemplateRoute::Preview => {
+                self.preview_single_template(target.hwnd, template);
+                Task::none()
+            }
+            TemplateRoute::Apply => match win32::apply_template(template, target) {
+                Ok((batch, _)) => {
+                    self.last_move = Some(batch.clone());
+                    self.status = self
+                        .tr("template_applied")
+                        .replace("{template}", self.tr(template.label_key()));
+                    let mut task = Task::none();
+                    for (win_target, _) in &batch.entries {
+                        let placement = win32::window_placement(win_target.hwnd)
+                            .filter(|_| win32::is_current(*win_target));
+                        task = Task::batch([task, self.sync_window(win_target.hwnd, placement)]);
+                    }
+                    self.sync_z_order();
+                    task
+                }
+                Err(error) => {
+                    self.status = self.failure("template_failed", &error);
+                    Task::none()
+                }
+            },
         }
     }
 

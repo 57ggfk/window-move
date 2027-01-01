@@ -1,9 +1,7 @@
 //! Pure layout-template geometry and deterministic window selection.
 #![forbid(unsafe_code)]
 
-use crate::model::{
-    is_offscreen, Rect, Screen, WindowInfo, WindowPlacement, WindowState, WindowTarget,
-};
+use crate::model::{is_offscreen, Rect, Screen, WindowInfo, WindowState, WindowTarget};
 
 pub const MIN_TEMPLATE_SIZE: i32 = 160;
 const WORK_AREA_INSET: i32 = 8;
@@ -68,8 +66,86 @@ impl LayoutTemplate {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TemplatesError {
     ScreenTooSmall,
-    WindowNotNormal,
+    InvalidBounds,
     TooFewWindows,
+}
+
+/// Why one window is left out of a single-window template plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TemplateSkipReason {
+    Minimized,
+    /// Centering never restores a maximized window; the user restores it first.
+    Maximized,
+    InvalidBounds,
+    ScreenTooSmall,
+    ScreenChanged,
+    Missing,
+}
+
+impl TemplateSkipReason {
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::Minimized => "template_skip_minimized",
+            Self::Maximized => "template_skip_maximized",
+            Self::InvalidBounds => "template_skip_invalid",
+            Self::ScreenTooSmall => "template_skip_small",
+            Self::ScreenChanged => "template_skip_screen",
+            Self::Missing => "template_skip_missing",
+        }
+    }
+}
+
+/// What one single-window template does with a window in a given state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TemplateRoute {
+    /// A normal window is placed immediately.
+    Apply,
+    /// A maximized window is only placed after an explicit confirmation.
+    Preview,
+    /// The window is left alone and the reason is shown.
+    Skip(TemplateSkipReason),
+}
+
+/// Route one window by state. A minimized window is never touched, and
+/// centering never restores a maximized window on its own.
+pub fn single_template_route(state: WindowState, template: LayoutTemplate) -> TemplateRoute {
+    if template.is_arrangement() {
+        return TemplateRoute::Skip(TemplateSkipReason::Missing);
+    }
+    match state {
+        WindowState::Normal => TemplateRoute::Apply,
+        WindowState::Minimized => TemplateRoute::Skip(TemplateSkipReason::Minimized),
+        WindowState::Maximized if template == LayoutTemplate::Center => {
+            TemplateRoute::Skip(TemplateSkipReason::Maximized)
+        }
+        WindowState::Maximized => TemplateRoute::Preview,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TemplateSkipped {
+    pub hwnd: usize,
+    pub title: String,
+    pub reason: TemplateSkipReason,
+}
+
+/// One window that a single-window template will place.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TemplateItem {
+    pub window: WindowInfo,
+    pub screen: usize,
+    pub rect: Rect,
+    pub size: ArrangeSize,
+    /// The window is maximized and will be restored before it is placed.
+    pub restores_maximized: bool,
+}
+
+/// The per-window outcome of applying one single-window template.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TemplatePlan {
+    pub template: LayoutTemplate,
+    pub items: Vec<TemplateItem>,
+    pub skipped: Vec<TemplateSkipped>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -350,101 +426,155 @@ pub fn plan_arrangement(
     })
 }
 
-/// Plan a single-window template on `screen`, preserving the window's size
-/// except when centering an oversized window.
+/// A partition specifies its full extent. Limits can make the result
+/// larger or smaller than the slot, so align it to the requested outer edges.
 pub fn plan_single(
     template: LayoutTemplate,
     screen: &Screen,
-    current: WindowPlacement,
+    size: ArrangeSize,
 ) -> Result<Rect, TemplatesError> {
+    use LayoutTemplate::*;
     if template.is_arrangement() {
         return Err(TemplatesError::TooFewWindows);
     }
-    if current.state != WindowState::Normal
-        || current.rect.width() <= 1
-        || current.rect.height() <= 1
-    {
-        return Err(TemplatesError::WindowNotNormal);
+    if !size.normal.valid_restore_bounds() {
+        return Err(TemplatesError::InvalidBounds);
     }
     let area = work_area(screen);
     if !usable(area) {
         return Err(TemplatesError::ScreenTooSmall);
     }
-    let half_w = area.width() / 2;
-    let half_h = area.height() / 2;
-    let (slot_left, slot_top, slot_w, slot_h) = match template {
-        LayoutTemplate::LeftHalf => (area.left, area.top, half_w, area.height()),
-        LayoutTemplate::RightHalf => (
-            area.left + half_w,
-            area.top,
-            area.right - (area.left + half_w),
-            area.height(),
-        ),
-        LayoutTemplate::QuadrantTopLeft => (area.left, area.top, half_w, half_h),
-        LayoutTemplate::QuadrantTopRight => (
-            area.left + half_w,
-            area.top,
-            area.right - (area.left + half_w),
-            half_h,
-        ),
-        LayoutTemplate::QuadrantBottomLeft => (
-            area.left,
-            area.top + half_h,
-            half_w,
-            area.bottom - (area.top + half_h),
-        ),
-        LayoutTemplate::QuadrantBottomRight => (
-            area.left + half_w,
-            area.top + half_h,
-            area.right - (area.left + half_w),
-            area.bottom - (area.top + half_h),
-        ),
-        LayoutTemplate::Center => (area.left, area.top, area.width(), area.height()),
-        _ => unreachable!(),
+
+    let center = template == Center;
+    let right = matches!(template, RightHalf | QuadrantTopRight | QuadrantBottomRight);
+    let bottom = matches!(template, QuadrantBottomLeft | QuadrantBottomRight);
+    let half = matches!(template, LeftHalf | RightHalf);
+    let split = |length: i32, second: bool| {
+        if second {
+            length - length / 2
+        } else {
+            length / 2
+        }
     };
-    let (width, height) = if template == LayoutTemplate::Center {
-        (
-            current.rect.width().min(slot_w),
-            current.rect.height().min(slot_h),
-        )
-    } else {
-        (
-            current
-                .rect
-                .width()
-                .min(slot_w)
-                .max(MIN_TEMPLATE_SIZE.min(slot_w)),
-            current
-                .rect
-                .height()
-                .min(slot_h)
-                .max(MIN_TEMPLATE_SIZE.min(slot_h)),
-        )
+    let fit = |length: i32, requested: i32, normal: i32, min: i32, max: i32| {
+        // Centering only moves the window: it keeps its size whenever the
+        // work area can hold it, and shrinks it only when it cannot.
+        if center && normal <= length {
+            return Ok(normal);
+        }
+        // A partition asks for its full extent. Limits may make the result
+        // smaller or larger, so the window keeps its size and crosses the
+        // midline instead of leaving the work area.
+        let upper = max.min(length);
+        if min < 1 || min > upper {
+            return Err(TemplatesError::ScreenTooSmall);
+        }
+        Ok(requested.clamp(min, upper))
     };
-    let left = if template == LayoutTemplate::Center {
-        slot_left + (slot_w - width) / 2
-    } else if template == LayoutTemplate::RightHalf
-        || template == LayoutTemplate::QuadrantTopRight
-        || template == LayoutTemplate::QuadrantBottomRight
-    {
-        slot_left + slot_w - width
+    let w = area.width();
+    let h = area.height();
+    let width = fit(
+        w,
+        if center { w } else { split(w, right) },
+        size.normal.width(),
+        size.min.0,
+        size.max.0,
+    )?;
+    let height = fit(
+        h,
+        if center || half { h } else { split(h, bottom) },
+        size.normal.height(),
+        size.min.1,
+        size.max.1,
+    )?;
+    let left = if center {
+        area.left + (w - width) / 2
+    } else if right {
+        area.right - width
     } else {
-        slot_left
+        area.left
     };
-    let top = if template == LayoutTemplate::Center {
-        slot_top + (slot_h - height) / 2
-    } else if template == LayoutTemplate::QuadrantBottomLeft
-        || template == LayoutTemplate::QuadrantBottomRight
-    {
-        slot_top + slot_h - height
+    let top = if center || half {
+        area.top + (h - height) / 2
+    } else if bottom {
+        area.bottom - height
     } else {
-        slot_top + (slot_h - height) / 2
+        area.top
     };
     Ok(Rect {
         left,
         top,
         right: left + width,
         bottom: top + height,
+    })
+}
+
+/// Plan one single-window template for every handle, each on its own screen.
+/// Minimized windows are always skipped. A maximized window is restored and
+/// placed for a partition, and skipped for centering.
+pub fn plan_templates(
+    windows: &[WindowInfo],
+    handles: &[usize],
+    screens: &[Screen],
+    template: LayoutTemplate,
+    size_for: impl Fn(&WindowInfo, &Screen) -> Option<ArrangeSize>,
+) -> Result<TemplatePlan, TemplatesError> {
+    if template.is_arrangement() {
+        return Err(TemplatesError::TooFewWindows);
+    }
+    let mut items = Vec::with_capacity(handles.len());
+    let mut skipped = Vec::new();
+    for &hwnd in handles {
+        let Some(win) = windows.iter().find(|win| win.hwnd == hwnd) else {
+            skipped.push(TemplateSkipped {
+                hwnd,
+                title: format!("#{hwnd}"),
+                reason: TemplateSkipReason::Missing,
+            });
+            continue;
+        };
+        let skip = |reason| TemplateSkipped {
+            hwnd,
+            title: win.title.clone(),
+            reason,
+        };
+        let Some(screen) = screens.get(win.screen) else {
+            skipped.push(skip(TemplateSkipReason::ScreenChanged));
+            continue;
+        };
+        match win.state {
+            WindowState::Minimized => {
+                skipped.push(skip(TemplateSkipReason::Minimized));
+                continue;
+            }
+            WindowState::Maximized if template == LayoutTemplate::Center => {
+                skipped.push(skip(TemplateSkipReason::Maximized));
+                continue;
+            }
+            _ => {}
+        }
+        let Some(size) = size_for(win, screen) else {
+            skipped.push(skip(TemplateSkipReason::InvalidBounds));
+            continue;
+        };
+        match plan_single(template, screen, size) {
+            Ok(rect) => items.push(TemplateItem {
+                window: win.clone(),
+                screen: win.screen,
+                rect,
+                size,
+                restores_maximized: win.state == WindowState::Maximized,
+            }),
+            Err(TemplatesError::InvalidBounds) => {
+                skipped.push(skip(TemplateSkipReason::InvalidBounds))
+            }
+            Err(_) => skipped.push(skip(TemplateSkipReason::ScreenTooSmall)),
+        }
+    }
+    Ok(TemplatePlan {
+        template,
+        items,
+        skipped,
     })
 }
 
@@ -468,6 +598,7 @@ impl UndoBatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::WindowPlacement;
 
     fn plan_arrange(
         template: LayoutTemplate,
@@ -525,11 +656,23 @@ mod tests {
             state: WindowState::Normal,
             topmost: false,
         };
-        let left = plan_single(LayoutTemplate::LeftHalf, &screen, current).unwrap();
-        let right = plan_single(LayoutTemplate::RightHalf, &screen, current).unwrap();
-        assert_eq!(left.width(), current.rect.width());
-        assert_eq!(left.height(), current.rect.height());
-        assert_eq!(right.width(), current.rect.width());
+        let left = plan_single(
+            LayoutTemplate::LeftHalf,
+            &screen,
+            ArrangeSize::flexible(current.rect),
+        )
+        .unwrap();
+        let right = plan_single(
+            LayoutTemplate::RightHalf,
+            &screen,
+            ArrangeSize::flexible(current.rect),
+        )
+        .unwrap();
+        assert_eq!(left.width(), area.width() / 2);
+        assert_eq!(left.height(), area.height());
+        assert_eq!(right.width(), area.width() - area.width() / 2);
+        assert_eq!(left.right, right.left);
+        assert_eq!(right.height(), area.height());
         assert_eq!(left.left, area.left);
         assert_eq!(
             right.right,
@@ -540,11 +683,35 @@ mod tests {
         assert_eq!(left.top + left.height() / 2, area.top + area.height() / 2);
         assert_eq!(right.top + right.height() / 2, area.top + area.height() / 2);
 
-        let q1 = plan_single(LayoutTemplate::QuadrantTopLeft, &screen, current).unwrap();
-        let q2 = plan_single(LayoutTemplate::QuadrantTopRight, &screen, current).unwrap();
-        let q3 = plan_single(LayoutTemplate::QuadrantBottomLeft, &screen, current).unwrap();
-        let q4 = plan_single(LayoutTemplate::QuadrantBottomRight, &screen, current).unwrap();
-        assert!(q1.right <= area.left + area.width() / 2);
+        let q1 = plan_single(
+            LayoutTemplate::QuadrantTopLeft,
+            &screen,
+            ArrangeSize::flexible(current.rect),
+        )
+        .unwrap();
+        let q2 = plan_single(
+            LayoutTemplate::QuadrantTopRight,
+            &screen,
+            ArrangeSize::flexible(current.rect),
+        )
+        .unwrap();
+        let q3 = plan_single(
+            LayoutTemplate::QuadrantBottomLeft,
+            &screen,
+            ArrangeSize::flexible(current.rect),
+        )
+        .unwrap();
+        let q4 = plan_single(
+            LayoutTemplate::QuadrantBottomRight,
+            &screen,
+            ArrangeSize::flexible(current.rect),
+        )
+        .unwrap();
+        assert_eq!(q1.right, q2.left);
+        assert_eq!(q1.bottom, q3.top);
+        assert_eq!(q3.right, q4.left);
+        assert_eq!(q2.bottom, q4.top);
+        assert_eq!(q1.right, area.left + area.width() / 2);
         assert!(q2.left >= area.left + area.width() / 2);
         assert!(q1.bottom <= area.top + area.height() / 2);
         assert!(q3.top >= area.top + area.height() / 2);
@@ -562,11 +729,250 @@ mod tests {
             assert!(rect.width() >= MIN_TEMPLATE_SIZE && rect.height() >= MIN_TEMPLATE_SIZE);
         }
 
-        let center = plan_single(LayoutTemplate::Center, &screen, current).unwrap();
+        let center = plan_single(
+            LayoutTemplate::Center,
+            &screen,
+            ArrangeSize::flexible(current.rect),
+        )
+        .unwrap();
         assert_eq!(center.width(), current.rect.width());
         assert_eq!(center.height(), current.rect.height());
         assert_eq!(center.left + center.right, area.left + area.right);
         assert_eq!(center.top + center.bottom, area.top + area.bottom);
+    }
+
+    #[test]
+    fn template_fill_aligns_odd_slots_and_constrained_windows() {
+        use LayoutTemplate::*;
+        let screen = fixture_screen(-1201, -901, 1201, 901);
+        let area = work_area(&screen);
+        let normal = Rect {
+            left: -500,
+            top: -300,
+            right: -200,
+            bottom: -100,
+        };
+        let flexible = ArrangeSize::flexible(normal);
+        let fixed = ArrangeSize::fixed(normal);
+        let center_x = area.left + area.width() / 2;
+        let center_y = area.top + area.height() / 2;
+        for (template, right, bottom) in [
+            (QuadrantTopLeft, false, false),
+            (QuadrantTopRight, true, false),
+            (QuadrantBottomLeft, false, true),
+            (QuadrantBottomRight, true, true),
+        ] {
+            let partition = plan_single(template, &screen, flexible).unwrap();
+            assert_eq!(
+                partition,
+                Rect {
+                    left: if right { center_x } else { area.left },
+                    top: if bottom { center_y } else { area.top },
+                    right: if right { area.right } else { center_x },
+                    bottom: if bottom { area.bottom } else { center_y },
+                }
+            );
+            let placed = plan_single(template, &screen, fixed).unwrap();
+            assert_eq!((placed.width(), placed.height()), (300, 200));
+            assert_eq!(
+                placed.left,
+                if right { area.right - 300 } else { area.left }
+            );
+            assert_eq!(
+                placed.top,
+                if bottom { area.bottom - 200 } else { area.top }
+            );
+        }
+        for template in [LeftHalf, RightHalf] {
+            let placed = plan_single(template, &screen, fixed).unwrap();
+            assert_eq!(placed.top, area.top + (area.height() - 200) / 2);
+            assert_eq!(
+                placed.left,
+                if template == LeftHalf {
+                    area.left
+                } else {
+                    area.right - 300
+                }
+            );
+        }
+        let limited = ArrangeSize {
+            min: (800, 100),
+            max: (1000, 310),
+            ..flexible
+        };
+        let placed = plan_single(QuadrantBottomRight, &screen, limited).unwrap();
+        assert_eq!(
+            placed,
+            Rect {
+                left: area.right - 800,
+                top: area.bottom - 310,
+                ..area
+            }
+        );
+        let centered = plan_single(Center, &screen, limited).unwrap();
+        assert_eq!((centered.width(), centered.height()), (300, 200));
+        for template in [Center, LeftHalf, QuadrantBottomRight] {
+            assert_eq!(
+                plan_single(template, &screen, ArrangeSize::fixed(screen.rect)),
+                Err(TemplatesError::ScreenTooSmall)
+            );
+        }
+    }
+
+    #[test]
+    fn template_plan_reports_every_skip_reason_and_restores_maximized() {
+        use LayoutTemplate::*;
+        let mut screens = [
+            fixture_screen(0, 0, 1920, 1080),
+            fixture_screen(-1600, 0, 1600, 900),
+        ];
+        screens[1].monitor = 2;
+        screens[1].primary = false;
+        screens[1].dpi = 144;
+        let rect = Rect {
+            left: 40,
+            top: 40,
+            right: 340,
+            bottom: 240,
+        };
+        let mut windows = vec![
+            win(1, 0, rect),
+            win(2, 1, rect),
+            win(3, 0, rect),
+            win(4, 0, rect),
+            win(5, 0, rect),
+        ];
+        windows[2].state = WindowState::Maximized;
+        windows[3].state = WindowState::Minimized;
+        windows[4].screen = 7;
+        let flexible = |win: &WindowInfo, _: &Screen| Some(ArrangeSize::flexible(win.rect));
+
+        let plan = plan_templates(&windows, &[1, 2, 3, 4, 5, 6], &screens, LeftHalf, flexible)
+            .expect("plan");
+        let reasons: Vec<(usize, TemplateSkipReason)> = plan
+            .skipped
+            .iter()
+            .map(|item| (item.hwnd, item.reason))
+            .collect();
+        assert_eq!(
+            reasons,
+            [
+                (4, TemplateSkipReason::Minimized),
+                (5, TemplateSkipReason::ScreenChanged),
+                (6, TemplateSkipReason::Missing),
+            ]
+        );
+        let placed: Vec<(usize, usize, bool)> = plan
+            .items
+            .iter()
+            .map(|item| (item.window.hwnd, item.screen, item.restores_maximized))
+            .collect();
+        assert_eq!(placed, [(1, 0, false), (2, 1, false), (3, 0, true)]);
+        // Every window uses the work area of its own screen.
+        for item in &plan.items {
+            let area = work_area(&screens[item.screen]);
+            assert_eq!(item.rect.width(), area.width() / 2);
+            assert_eq!(item.rect.height(), area.height());
+            assert_eq!(item.rect.left, area.left);
+        }
+        assert_eq!(plan.items[0].rect.left, 8);
+        assert_eq!(plan.items[1].rect.left, -1592);
+
+        // Centering keeps a maximized window out of the plan.
+        let centered = plan_templates(&windows, &[1, 3], &screens, Center, flexible).expect("plan");
+        assert_eq!(centered.items.len(), 1);
+        assert_eq!(centered.skipped.len(), 1);
+        assert_eq!(centered.skipped[0].reason, TemplateSkipReason::Maximized);
+        assert!(!centered.items[0].restores_maximized);
+
+        // Invalid restore bounds and a work area that cannot hold the window
+        // are reported instead of silently moving it.
+        let invalid = |_: &WindowInfo, _: &Screen| None;
+        let plan = plan_templates(&windows, &[1], &screens, LeftHalf, invalid).expect("plan");
+        assert_eq!(plan.items.len(), 0);
+        assert_eq!(plan.skipped[0].reason, TemplateSkipReason::InvalidBounds);
+        let tiny = [fixture_screen(0, 0, 100, 100)];
+        let plan = plan_templates(&windows[..1], &[1], &tiny, LeftHalf, flexible).expect("plan");
+        assert_eq!(plan.skipped[0].reason, TemplateSkipReason::ScreenTooSmall);
+        assert_eq!(
+            plan_templates(&windows, &[1], &screens, Cascade, flexible),
+            Err(TemplatesError::TooFewWindows)
+        );
+    }
+
+    #[test]
+    fn template_fill_keeps_a_constrained_window_inside_the_work_area() {
+        use LayoutTemplate::*;
+        // A side taskbar leaves a narrow, negative-origin work area.
+        let mut screen = fixture_screen(-1600, -200, 1600, 900);
+        screen.work_rect = Some(Rect {
+            left: -1540,
+            top: -200,
+            right: -60,
+            bottom: 700,
+        });
+        screen.dpi = 144;
+        let area = work_area(&screen);
+        let normal = Rect {
+            left: -1500,
+            top: -100,
+            right: -1100,
+            bottom: 100,
+        };
+        for (template, right, bottom) in [
+            (LeftHalf, false, false),
+            (RightHalf, true, false),
+            (QuadrantTopLeft, false, false),
+            (QuadrantTopRight, true, false),
+            (QuadrantBottomLeft, false, true),
+            (QuadrantBottomRight, true, true),
+        ] {
+            // A minimum larger than the partition may cross the midline, but
+            // the whole window stays inside the work area.
+            let large = ArrangeSize {
+                min: (area.width() - 40, 200),
+                ..ArrangeSize::flexible(normal)
+            };
+            let placed = plan_single(template, &screen, large).unwrap();
+            assert_eq!(placed.width(), area.width() - 40);
+            let partition_height = if matches!(template, LeftHalf | RightHalf) {
+                area.height()
+            } else if bottom {
+                area.height() - area.height() / 2
+            } else {
+                area.height() / 2
+            };
+            assert_eq!(placed.height(), partition_height.max(200));
+            assert!(placed.left >= area.left && placed.right <= area.right);
+            assert!(placed.top >= area.top && placed.bottom <= area.bottom);
+            assert_eq!(
+                placed.left,
+                if right {
+                    area.right - (area.width() - 40)
+                } else {
+                    area.left
+                }
+            );
+            // A maximum smaller than the partition keeps the outer edge.
+            let small = ArrangeSize {
+                max: (300, 180),
+                ..ArrangeSize::flexible(normal)
+            };
+            let placed = plan_single(template, &screen, small).unwrap();
+            assert_eq!((placed.width(), placed.height()), (300, 180));
+            assert_eq!(
+                placed.left,
+                if right { area.right - 300 } else { area.left }
+            );
+            let top = if matches!(template, LeftHalf | RightHalf) {
+                area.top + (area.height() - 180) / 2
+            } else if bottom {
+                area.bottom - 180
+            } else {
+                area.top
+            };
+            assert_eq!(placed.top, top);
+        }
     }
 
     #[test]
@@ -585,29 +991,37 @@ mod tests {
             topmost: false,
         };
         let small_screen = fixture_screen(0, 0, 100, 100);
-        let center = plan_single(LayoutTemplate::Center, &screen, huge_placement).unwrap();
+        let center = plan_single(
+            LayoutTemplate::Center,
+            &screen,
+            ArrangeSize::flexible(huge_placement.rect),
+        )
+        .unwrap();
         let area = work_area(&screen);
         assert_eq!(center.width(), area.width());
         assert_eq!(center.height(), area.height());
         assert_eq!(
-            plan_single(LayoutTemplate::Cascade, &screen, huge_placement),
+            plan_single(
+                LayoutTemplate::Cascade,
+                &screen,
+                ArrangeSize::flexible(huge_placement.rect)
+            ),
             Err(TemplatesError::TooFewWindows)
         );
         assert_eq!(
             plan_single(
                 LayoutTemplate::LeftHalf,
                 &screen,
-                WindowPlacement {
-                    rect: Rect::default(),
-                    monitor: screen.monitor,
-                    state: WindowState::Normal,
-                    topmost: false,
-                }
+                ArrangeSize::flexible(Rect::default())
             ),
-            Err(TemplatesError::WindowNotNormal)
+            Err(TemplatesError::InvalidBounds)
         );
         assert_eq!(
-            plan_single(LayoutTemplate::LeftHalf, &small_screen, huge_placement),
+            plan_single(
+                LayoutTemplate::LeftHalf,
+                &small_screen,
+                ArrangeSize::flexible(huge_placement.rect)
+            ),
             Err(TemplatesError::ScreenTooSmall)
         );
     }
@@ -837,7 +1251,7 @@ mod tests {
             let rects = if template.is_arrangement() {
                 plan_arrange(template, screen, &[current.rect; 3]).unwrap()
             } else {
-                vec![plan_single(template, screen, current).unwrap()]
+                vec![plan_single(template, screen, ArrangeSize::flexible(current.rect)).unwrap()]
             };
             for rect in rects {
                 if template == LayoutTemplate::Cascade {
@@ -869,7 +1283,8 @@ mod tests {
             .into_iter()
             .filter(|t| !t.is_arrangement())
         {
-            let planned = plan_single(template, &screen, window).unwrap();
+            let planned =
+                plan_single(template, &screen, ArrangeSize::flexible(window.rect)).unwrap();
             if template == LayoutTemplate::Center {
                 assert_eq!(planned, area);
             } else {
@@ -887,12 +1302,6 @@ mod tests {
                     }
                 );
             }
-            for state in [WindowState::Minimized, WindowState::Maximized] {
-                assert_eq!(
-                    plan_single(template, &screen, WindowPlacement { state, ..window }),
-                    Err(TemplatesError::WindowNotNormal)
-                );
-            }
         }
         window.rect = Rect {
             left: 0,
@@ -900,7 +1309,12 @@ mod tests {
             right: 100,
             bottom: 60,
         };
-        let center = plan_single(LayoutTemplate::Center, &screen, window).unwrap();
+        let center = plan_single(
+            LayoutTemplate::Center,
+            &screen,
+            ArrangeSize::flexible(window.rect),
+        )
+        .unwrap();
         assert_eq!((center.width(), center.height()), (100, 60));
     }
 

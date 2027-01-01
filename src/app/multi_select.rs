@@ -1,10 +1,10 @@
 use super::{shortcuts, App, Message};
 use crate::batch::{
-    plan_batch_moves, plan_batch_templates, BatchFailure, BatchPlanError, BatchPlanResult,
-    LayoutSnapshot, MultiSelect, PlannedWindow, RangeSelection, RestoreItem,
+    plan_batch_moves, plan_batch_templates, planned_template_window, BatchFailure, BatchPlanError,
+    BatchPlanResult, LayoutSnapshot, MultiSelect, PlannedWindow, RangeSelection, RestoreItem,
 };
-use crate::templates::LayoutTemplate;
-use crate::win32::BatchMove;
+use crate::templates::{LayoutTemplate, TemplatePlan, TemplateSkipped};
+use crate::win32::{self, BatchMove};
 
 /// Multi-selection plus the one pending batch preview.
 #[derive(Clone, Debug, Default)]
@@ -24,13 +24,15 @@ pub(super) enum BatchKind {
     Restore,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct BatchPreview {
     pub(super) kind: BatchKind,
     pub(super) screen: usize,
     pub(super) windows: Vec<PlannedWindow>,
     /// Saved windows that could not be matched or need the user's choice.
     pub(super) unresolved: Vec<RestoreItem>,
+    /// Selected windows a single-window template will not touch.
+    pub(super) skipped: Vec<TemplateSkipped>,
 }
 
 impl App {
@@ -204,13 +206,59 @@ impl App {
     pub(super) fn preview_batch_template(&mut self, template: LayoutTemplate) {
         self.menu.cancel();
         self.cancel_arrange();
+        if self.multi_select.selected.count() < 2 {
+            self.multi_select.preview = None;
+            self.status = batch_plan_error(self, &BatchPlanError::TooFewWindows);
+            return;
+        }
         let result = plan_batch_templates(
             &self.windows,
             &self.selected_handles(),
             &self.screens,
             template,
+            win32::arrange_size,
         );
-        self.set_batch_preview(result, BatchKind::Template(template), 0);
+        self.set_template_preview(result);
+    }
+
+    /// A maximized window is only placed after an explicit confirmation.
+    pub(super) fn preview_single_template(&mut self, hwnd: usize, template: LayoutTemplate) {
+        self.menu.cancel();
+        self.cancel_arrange();
+        let result = plan_batch_templates(
+            &self.windows,
+            &[hwnd],
+            &self.screens,
+            template,
+            win32::arrange_size,
+        );
+        self.set_template_preview(result);
+    }
+
+    fn set_template_preview(&mut self, result: Result<TemplatePlan, BatchPlanError>) {
+        match result {
+            Ok(plan) => {
+                let empty = plan.items.is_empty();
+                self.multi_select.preview = Some(BatchPreview {
+                    kind: BatchKind::Template(plan.template),
+                    screen: 0,
+                    windows: plan.items.iter().map(planned_template_window).collect(),
+                    unresolved: Vec::new(),
+                    skipped: plan.skipped,
+                });
+                self.status = self
+                    .tr(if empty {
+                        "template_preview_empty"
+                    } else {
+                        "batch_preview_ready"
+                    })
+                    .into();
+            }
+            Err(error) => {
+                self.multi_select.preview = None;
+                self.status = batch_plan_error(self, &error);
+            }
+        }
     }
 
     fn set_batch_preview(&mut self, result: BatchPlanResult, kind: BatchKind, screen: usize) {
@@ -225,6 +273,7 @@ impl App {
                     screen,
                     windows,
                     unresolved: Vec::new(),
+                    skipped: Vec::new(),
                 });
                 self.status = self.tr("batch_preview_ready").into();
             }
@@ -275,6 +324,8 @@ impl App {
                         title: item.saved.title.clone(),
                         screen: item.saved.screen,
                         rect: item.saved.rect,
+                        arrangement: None,
+                        restores_maximized: false,
                     })
                 }
                 None => unresolved.push(item),
@@ -291,6 +342,7 @@ impl App {
             screen: 0,
             windows,
             unresolved,
+            skipped: Vec::new(),
         });
     }
 
@@ -318,6 +370,8 @@ impl App {
             title: item.saved.title.clone(),
             screen: item.saved.screen,
             rect: item.saved.rect,
+            arrangement: None,
+            restores_maximized: false,
         });
     }
 
@@ -327,6 +381,9 @@ impl App {
         let Some(preview) = self.multi_select.preview.clone() else {
             return iced::Task::none();
         };
+        if preview.windows.is_empty() {
+            return iced::Task::none();
+        }
         let moves: Vec<BatchMove> = preview
             .windows
             .iter()
@@ -338,7 +395,10 @@ impl App {
                     _ => None,
                 },
                 screen: item.screen,
-                arrangement: None,
+                arrangement: match preview.kind {
+                    BatchKind::Template(_) => item.arrangement,
+                    _ => None,
+                },
             })
             .collect();
         self.multi_select.preview = None;

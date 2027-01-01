@@ -60,6 +60,12 @@ pub(crate) const RESTORE_FIRST: Diagnostic = Diagnostic {
     tw: "請先還原視窗再套用範本",
     en: "Restore the window before applying a template",
 };
+pub(crate) const INVALID_BOUNDS: Diagnostic = Diagnostic {
+    original: Language::ZhCn,
+    cn: "窗口没有可用的还原位置，已跳过",
+    tw: "視窗沒有可用的還原位置，已略過",
+    en: "The window has no usable restore position and was skipped",
+};
 pub(crate) const NOT_ENOUGH: Diagnostic = Diagnostic {
     original: Language::ZhCn,
     cn: "当前屏幕没有足够的可排列普通窗口",
