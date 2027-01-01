@@ -55,39 +55,33 @@ fn overlapping_tracks(
     Ok(tracks)
 }
 
-/// The front window is offset furthest. All windows behind it expose
-/// at least one strip, even when they originally filled the work area.
+/// The front window is offset furthest and the back window sits at the
+/// top-left of the work area. Only top-left corners are constrained: window
+/// sizes are preserved and may extend past the right and bottom edges.
 fn cascade(area: Rect, dpi: u32, sizes: &[ArrangeSize]) -> Result<Vec<Rect>, TemplatesError> {
-    let mut step = (32 * dpi.max(96) / 96) as i32;
-    for (depth, size) in sizes.iter().rev().enumerate().skip(1) {
-        let room = (area.width() - size.min.0).min(area.height() - size.min.1);
-        step = step.min(room / depth as i32);
-    }
-    if step < 1 {
+    let avail_w = area.width() - 1;
+    let avail_h = area.height() - 1;
+    if avail_w < 0 || avail_h < 0 {
         return Err(TemplatesError::ScreenTooSmall);
     }
+    let gaps = (sizes.len() - 1) as i32;
+    let default_step = (32 * dpi.max(96) / 96) as i32;
+    let step = default_step.min(avail_w / gaps).min(avail_h / gaps).max(1);
+    let max_left = area.right - 1;
+    let max_top = area.bottom - 1;
     Ok(sizes
         .iter()
         .enumerate()
         .map(|(index, size)| {
-            let offset = (sizes.len() - 1 - index) as i32 * step;
-            let left = area.left + offset;
-            let top = area.top + offset;
-            let width = size
-                .normal
-                .width()
-                .clamp(size.min.0, size.max.0)
-                .min(area.right - left);
-            let height = size
-                .normal
-                .height()
-                .clamp(size.min.1, size.max.1)
-                .min(area.bottom - top);
+            let depth = (sizes.len() - 1 - index) as i32;
+            let offset = depth.saturating_mul(step);
+            let left = area.left.saturating_add(offset).min(max_left);
+            let top = area.top.saturating_add(offset).min(max_top);
             Rect {
                 left,
                 top,
-                right: left + width,
-                bottom: top + height,
+                right: left + size.normal.width(),
+                bottom: top + size.normal.height(),
             }
         })
         .collect())
@@ -103,6 +97,9 @@ pub(super) fn arrange_rects(
         return Err(TemplatesError::TooFewWindows);
     }
     let area = work_area(screen);
+    if template == LayoutTemplate::Cascade {
+        return cascade(area, screen.dpi, sizes);
+    }
     if sizes.iter().any(|s| {
         s.min.0 < 1
             || s.min.1 < 1
@@ -114,7 +111,6 @@ pub(super) fn arrange_rects(
     let short = count.isqrt();
     let long = count.div_ceil(short);
     let (columns, rows) = match template {
-        LayoutTemplate::Cascade => return cascade(area, screen.dpi, sizes),
         LayoutTemplate::Stack => (short, long),
         LayoutTemplate::Tile => (long, short),
         LayoutTemplate::TileHorizontal => (1, count),
