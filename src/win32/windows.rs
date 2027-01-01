@@ -235,6 +235,10 @@ pub(crate) fn arrange_size(
         y: i32::MAX,
     };
     let mut result = 0;
+    // Clear a stale error so the post-call check reflects this call only.
+    unsafe {
+        super::ffi::SetLastError(0);
+    }
     let read = unsafe {
         super::ffi::SendMessageTimeoutW(
             win.hwnd,
@@ -246,7 +250,17 @@ pub(crate) fn arrange_size(
             &mut result,
         )
     };
-    if read == 0 {
+    // WM_GETMINMAXINFO has no return value, so DefWindowProc answers 0. The
+    // timeout is only signalled by the last OS error, not by the LRESULT.
+    let last_error = std::io::Error::last_os_error().raw_os_error();
+    const ERROR_MESSAGE_REFUSED: i32 = 1457;
+    const ERROR_TIMEOUT: i32 = 1460;
+    if read == 0
+        && matches!(
+            last_error,
+            Some(ERROR_MESSAGE_REFUSED) | Some(ERROR_TIMEOUT)
+        )
+    {
         return Some(ArrangeSize::fixed(normal));
     }
     limits.min = (points[3].x.max(1), points[3].y.max(1));
