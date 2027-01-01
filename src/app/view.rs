@@ -186,6 +186,10 @@ impl App {
         if let Some(preview) = self.arrange_preview.as_ref() {
             return self.arrange_preview_panel(preview);
         }
+        // A single maximized window waits for confirmation in the same panel.
+        if self.batch_preview().is_some() {
+            return self.batch_preview_panel(self.batch_preview().expect("preview checked above"));
+        }
         if self.is_batch_selection() {
             return self.batch_panel();
         }
@@ -338,15 +342,47 @@ impl App {
         for win in &preview.windows {
             let title = truncate_title(&win.title, 26);
             let label = if matches!(preview.kind, BatchKind::Template(_)) {
-                format!(
+                let mut line = format!(
                     "{} · {title}",
                     self.tr("batch_preview_screen")
                         .replace("{screen}", &(win.screen + 1).to_string())
-                )
+                );
+                line.push_str(&format!(
+                    "\n{}",
+                    self.tr("batch_preview_rect")
+                        .replace("{left}", &win.rect.left.to_string())
+                        .replace("{top}", &win.rect.top.to_string())
+                        .replace("{width}", &win.rect.width().to_string())
+                        .replace("{height}", &win.rect.height().to_string())
+                ));
+                if win.restores_maximized {
+                    line.push_str(&format!("\n{}", self.tr("template_will_restore")));
+                }
+                line
             } else {
                 format!("• {title}")
             };
-            panel = panel.push(text(label).size(12));
+            panel = panel.push(text(label).size(12).wrapping(text::Wrapping::WordOrGlyph));
+        }
+        if !preview.skipped.is_empty() {
+            panel = panel.push(
+                text(
+                    self.tr("arrange_skipped")
+                        .replace("{count}", &preview.skipped.len().to_string()),
+                )
+                .size(12),
+            );
+            for item in &preview.skipped {
+                panel = panel.push(
+                    text(format!(
+                        "{} · {}",
+                        truncate_title(&item.title, 22),
+                        self.tr(item.reason.label_key())
+                    ))
+                    .size(11)
+                    .wrapping(text::Wrapping::WordOrGlyph),
+                );
+            }
         }
         for item in &preview.unresolved {
             let mut line = column![text(format!(
@@ -379,9 +415,10 @@ impl App {
             .unresolved
             .iter()
             .any(|item| !item.ambiguous.is_empty());
+        let confirm_enabled = !preview.windows.is_empty() && !unresolved_blocks;
         let confirm = button(self.tr("batch_confirm"))
             .size(Size::Sm)
-            .on_press_maybe((!unresolved_blocks).then_some(Message::ConfirmBatch));
+            .on_press_maybe(confirm_enabled.then_some(Message::ConfirmBatch));
         let cancel = button(self.tr("batch_cancel"))
             .variant(Variant::Outline)
             .size(Size::Sm)

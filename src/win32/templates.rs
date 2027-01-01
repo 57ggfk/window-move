@@ -1,14 +1,14 @@
-use super::actions::move_window_rect;
-use super::{capture_position, enumerate_screens, is_current, window_placement};
+use super::actions::set_window_rect;
+use super::{arrange_size, capture_position, enumerate_screens, is_current, window_placement};
 use crate::i18n::errors;
-use crate::model::{WindowState, WindowTarget};
+use crate::model::{WindowInfo, WindowState, WindowTarget};
 use crate::templates::{plan_single, LayoutTemplate, TemplatesError, UndoBatch};
 use std::io;
 
 fn template_error(error: TemplatesError) -> io::Error {
     io::Error::other(match error {
         TemplatesError::ScreenTooSmall => errors::SMALL_SCREEN,
-        TemplatesError::WindowNotNormal => errors::RESTORE_FIRST,
+        TemplatesError::InvalidBounds => errors::INVALID_BOUNDS,
         TemplatesError::TooFewWindows => errors::NOT_ENOUGH,
     })
 }
@@ -16,6 +16,9 @@ fn template_error(error: TemplatesError) -> io::Error {
 /// Apply a template to real windows after re-verifying identity and screen state.
 /// All target windows are checked before the first `SetWindowPos`; a failed
 /// precheck leaves every window untouched.
+///
+/// Only a normal window is placed here. A maximized or minimized window goes
+/// through the preview, which restores it only after an explicit confirmation.
 pub(crate) fn apply_template(
     template: LayoutTemplate,
     target: WindowTarget,
@@ -35,30 +38,43 @@ pub(crate) fn apply_template(
     if current.state != WindowState::Normal {
         return Err(io::Error::other(errors::RESTORE_FIRST));
     }
-    let planned = plan_single(template, screen, current).map_err(template_error)?;
-    let targets = vec![(target, current)];
-    let planned = vec![planned];
-
-    let mut before = Vec::with_capacity(targets.len());
-    for &(win_target, placement) in &targets {
-        let position = capture_position(win_target, &screens)?;
-        if position.changed(placement) {
-            return Err(io::Error::other(errors::POSITION_CHANGED));
-        }
-        before.push((win_target, position));
+    let win = WindowInfo {
+        hwnd: target.hwnd,
+        pid: target.pid,
+        title: String::new(),
+        program: String::new(),
+        screen: screen_index,
+        rect: current.rect,
+        state: current.state,
+        topmost: current.topmost,
+    };
+    let size =
+        arrange_size(&win, screen).ok_or_else(|| io::Error::other(errors::INVALID_BOUNDS))?;
+    let planned = plan_single(template, screen, size).map_err(template_error)?;
+    let before = capture_position(target, &screens)?;
+    if before.placement() != current {
+        return Err(io::Error::other(errors::POSITION_CHANGED));
     }
-
-    for ((win_target, _), rect) in targets.iter().zip(planned.iter()) {
-        if !is_current(*win_target) {
-            return Err(io::Error::other(errors::ARRANGE_STOPPED));
-        }
-        let after = move_window_rect(win_target.hwnd, *rect)?;
-        if after.monitor != screen.monitor
-            || after.rect != *rect
-            || after.state != WindowState::Normal
-        {
-            return Err(io::Error::other(errors::POSITION_FAILED));
-        }
+    if !is_current(target) {
+        return Err(io::Error::other(errors::ARRANGE_STOPPED));
     }
-    Ok((UndoBatch { entries: before }, screen_index))
+    let resize =
+        planned.width() != current.rect.width() || planned.height() != current.rect.height();
+    if resize && !super::windows::is_resizable(target.hwnd) {
+        return Err(io::Error::other(errors::ARRANGE_CHANGED));
+    }
+    let after = set_window_rect(target.hwnd, planned, resize)?;
+    if after.monitor != screen.monitor
+        || after.rect != planned
+        || after.state != WindowState::Normal
+        || !is_current(target)
+    {
+        return Err(io::Error::other(errors::POSITION_FAILED));
+    }
+    Ok((
+        UndoBatch {
+            entries: vec![(target, before)],
+        },
+        screen_index,
+    ))
 }

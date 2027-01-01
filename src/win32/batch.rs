@@ -21,6 +21,13 @@ impl BatchMove {
         self.rect.width() != before.width() || self.rect.height() != before.height()
     }
 
+    /// A single-window template only moves and resizes one window, so it may
+    /// also place an always-on-top window. Quick arrangement never does.
+    fn is_partition(&self) -> bool {
+        self.template
+            .is_some_and(|template| !template.is_arrangement())
+    }
+
     fn matches_result(&self, moved: WindowPlacement, screens: &[Screen]) -> bool {
         if moved.rect != self.rect || moved.state != WindowState::Normal {
             return false;
@@ -32,7 +39,7 @@ impl BatchMove {
             return false;
         };
         let area = work_area(target);
-        !moved.topmost
+        (self.is_partition() || !moved.topmost)
             && moved.monitor == target.monitor
             && area.contains(self.rect.left, self.rect.top)
             && self.rect.right <= area.right
@@ -44,7 +51,7 @@ impl BatchMove {
         before: super::WindowPosition,
         screen: &Screen,
     ) -> io::Result<WindowPlacement> {
-        let restored = before.restore_for_arrange()?;
+        let restored = before.restore_for_arrange(self.is_partition())?;
         let resize = self.changes_size(restored.rect);
         if resize && !super::windows::is_resizable(self.target.hwnd) {
             return Err(io::Error::other(errors::ARRANGE_CHANGED));
@@ -109,29 +116,34 @@ pub(crate) fn execute_batch(
         let mut before = capture_position(item.target, &screens)?;
         let placement = before.placement();
         if let Some(size) = item.arrangement {
+            let Some(target) = screens.get(item.screen) else {
+                return Err(io::Error::other(errors::ARRANGE_CHANGED));
+            };
             before.preserve_z_order = placement.state != WindowState::Normal;
+            let template_changed = item.template.is_some_and(|template| {
+                !template.is_arrangement()
+                    && crate::templates::plan_single(template, target, size) != Ok(item.rect)
+            });
             if placement.state != window.state
-                || placement.topmost
+                || (placement.topmost && !item.is_partition())
                 || placement.rect != window.rect
+                || window.screen != item.screen
                 || before.normal_rect() != size.normal
+                || super::arrange_size(window, target) != Some(size)
+                || template_changed
                 || (item.changes_size(size.normal)
                     && !super::windows::is_resizable(item.target.hwnd))
                 || screens.get(window.screen).map(|screen| screen.monitor)
                     != Some(placement.monitor)
-                || screens.get(item.screen).is_none()
             {
                 return Err(io::Error::other(errors::ARRANGE_CHANGED));
             }
         } else if placement.state != WindowState::Normal {
             return Err(io::Error::other(errors::PREVIEW_CHANGED));
-        } else if let Some(template) = item.template {
-            let screen = screens.iter().find(|s| s.monitor == placement.monitor);
-            let planned = screen
-                .filter(|screen| Some(*screen) == preview_screens.get(item.screen))
-                .and_then(|screen| crate::templates::plan_single(template, screen, placement).ok());
-            if planned != Some(item.rect) {
-                return Err(io::Error::other(errors::PREVIEW_CHANGED));
-            }
+        } else if item.template.is_some() {
+            // A single-window template always carries the size plan it was
+            // computed with, so the arrangement branch above re-verifies it.
+            return Err(io::Error::other(errors::PREVIEW_CHANGED));
         }
         entries.push((item.target, before));
     }

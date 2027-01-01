@@ -28,7 +28,7 @@ impl WindowPosition {
         }
     }
 
-    pub(super) fn restore_for_arrange(self) -> io::Result<WindowPlacement> {
+    pub(super) fn restore_for_arrange(self, allow_topmost: bool) -> io::Result<WindowPlacement> {
         if self.placement.state == WindowState::Normal {
             return Ok(self.placement);
         }
@@ -38,7 +38,9 @@ impl WindowPosition {
         self.apply_placement(&native)?;
         window_placement(self.target.hwnd)
             .filter(|now| {
-                now.state == WindowState::Normal && !now.topmost && is_current(self.target)
+                now.state == WindowState::Normal
+                    && (allow_topmost || !now.topmost)
+                    && is_current(self.target)
             })
             .ok_or_else(|| io::Error::other(errors::RESTORE_FAILED))
     }

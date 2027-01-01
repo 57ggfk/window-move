@@ -1,7 +1,8 @@
 //! Pure multi-selection state and batch move/restore planning.
 #![forbid(unsafe_code)]
 
-use crate::model::{Rect, Screen, WindowInfo, WindowPlacement, WindowState, WindowTarget};
+use crate::model::{Rect, Screen, WindowInfo, WindowState, WindowTarget};
+use crate::templates::{ArrangeSize, TemplatePlan};
 use std::collections::BTreeSet;
 
 pub mod range;
@@ -81,6 +82,10 @@ pub struct PlannedWindow {
     pub title: String,
     pub screen: usize,
     pub rect: Rect,
+    /// The sizing limits a single-window template was planned with.
+    pub arrangement: Option<ArrangeSize>,
+    /// The window is maximized and will be restored before it is placed.
+    pub restores_maximized: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -133,6 +138,8 @@ pub fn plan_batch_moves(
                 title: win.title.clone(),
                 screen: screen_index,
                 rect: centered(win.rect, &screen.rect),
+                arrangement: None,
+                restores_maximized: false,
             })
             .collect(),
         Err(error) => return BatchPlanResult::Failed(error),
@@ -142,43 +149,25 @@ pub fn plan_batch_moves(
 
 /// Apply a single-window template to each selected window on its own display.
 /// Arrangement templates are excluded: they pick their own window set.
+/// Skipped windows are reported instead of blocking the whole preview.
 pub fn plan_batch_templates(
     windows: &[WindowInfo],
     handles: &[usize],
     screens: &[Screen],
     template: crate::templates::LayoutTemplate,
-) -> BatchPlanResult {
+    size_for: impl Fn(&WindowInfo, &Screen) -> Option<ArrangeSize>,
+) -> Result<TemplatePlan, BatchPlanError> {
     if template.is_arrangement() {
-        return BatchPlanResult::Failed(BatchPlanError::TooFewWindows);
+        return Err(BatchPlanError::TooFewWindows);
     }
-    let planned = match selected_windows(windows, handles) {
-        Ok(selected) => {
-            let mut planned = Vec::with_capacity(selected.len());
-            for win in selected {
-                let Some(screen) = screens.get(win.screen) else {
-                    return BatchPlanResult::Failed(BatchPlanError::InvalidScreen);
-                };
-                let placement = WindowPlacement {
-                    rect: win.rect,
-                    monitor: screen.monitor,
-                    state: WindowState::Normal,
-                    topmost: win.topmost,
-                };
-                let Ok(rect) = crate::templates::plan_single(template, screen, placement) else {
-                    return BatchPlanResult::Failed(BatchPlanError::MissingWindows(vec![win.hwnd]));
-                };
-                planned.push(PlannedWindow {
-                    target: win.target(),
-                    title: win.title.clone(),
-                    screen: win.screen,
-                    rect,
-                });
-            }
-            planned
-        }
-        Err(error) => return BatchPlanResult::Failed(error),
-    };
-    BatchPlanResult::Planned(planned)
+    if handles.is_empty() {
+        return Err(BatchPlanError::TooFewWindows);
+    }
+    if handles.len() > MAX_BATCH_WINDOWS {
+        return Err(BatchPlanError::TooManyWindows);
+    }
+    crate::templates::plan_templates(windows, handles, screens, template, size_for)
+        .map_err(|_| BatchPlanError::TooFewWindows)
 }
 
 pub(crate) fn centered(current: Rect, screen: &Rect) -> Rect {
@@ -189,6 +178,18 @@ pub(crate) fn centered(current: Rect, screen: &Rect) -> Rect {
         top,
         right: left + current.width(),
         bottom: top + current.height(),
+    }
+}
+
+/// Convert one planned template item into the shared batch preview record.
+pub fn planned_template_window(item: &crate::templates::TemplateItem) -> PlannedWindow {
+    PlannedWindow {
+        target: item.window.target(),
+        title: item.window.title.clone(),
+        screen: item.screen,
+        rect: item.rect,
+        arrangement: Some(item.size),
+        restores_maximized: item.restores_maximized,
     }
 }
 
@@ -434,22 +435,89 @@ mod tests {
     }
 
     #[test]
-    fn batch_template_applies_the_same_slot_to_each_window() {
-        use crate::templates::LayoutTemplate;
+    fn batch_template_fills_each_window_on_its_own_screen() {
+        use crate::templates::{LayoutTemplate, TemplateSkipReason};
         let screens = [screen(0)];
-        let windows = [window(1, 0), window(2, 0)];
-        let planned =
-            match plan_batch_templates(&windows, &[2, 1], &screens, LayoutTemplate::RightHalf) {
-                BatchPlanResult::Planned(planned) => planned,
-                other => panic!("unexpected plan: {other:?}"),
-            };
-        assert_eq!(planned[0].target.hwnd, 2);
-        assert_eq!(planned[0].rect, planned[1].rect);
-        assert_eq!(planned[0].rect.right, screens[0].rect.right - 8);
+        let mut windows = [window(1, 0), window(2, 0)];
+        windows[1].state = WindowState::Minimized;
+        let flexible = |win: &WindowInfo, _: &Screen| Some(ArrangeSize::flexible(win.rect));
+        let plan = plan_batch_templates(
+            &windows,
+            &[2, 1],
+            &screens,
+            LayoutTemplate::RightHalf,
+            flexible,
+        )
+        .expect("plan");
+        assert_eq!(plan.items.len(), 1);
+        assert_eq!(plan.items[0].window.hwnd, 1);
+        let area = crate::templates::work_area(&screens[0]);
+        assert_eq!(plan.items[0].rect.width(), area.width() - area.width() / 2);
+        assert_eq!(plan.items[0].rect.height(), area.height());
+        assert_eq!(plan.items[0].rect.right, area.right);
+        assert_eq!(plan.skipped.len(), 1);
+        assert_eq!(plan.skipped[0].hwnd, 2);
+        assert_eq!(plan.skipped[0].reason, TemplateSkipReason::Minimized);
         assert_eq!(
-            plan_batch_templates(&windows, &[1, 2], &screens, LayoutTemplate::Cascade),
-            BatchPlanResult::Failed(BatchPlanError::TooFewWindows)
+            plan_batch_templates(
+                &windows,
+                &[1, 2],
+                &screens,
+                LayoutTemplate::Cascade,
+                flexible
+            ),
+            Err(BatchPlanError::TooFewWindows)
         );
+        assert_eq!(
+            plan_batch_templates(&windows, &[1], &screens, LayoutTemplate::LeftHalf, flexible)
+                .expect("single handle")
+                .items
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn batch_template_uses_each_window_screen_and_restores_maximized() {
+        use crate::templates::{LayoutTemplate, TemplateSkipReason};
+        let screens = [screen(0), screen(1)];
+        let mut windows = [window(1, 0), window(2, 1)];
+        windows[1].state = WindowState::Maximized;
+        let flexible = |win: &WindowInfo, _: &Screen| Some(ArrangeSize::flexible(win.rect));
+        let plan = plan_batch_templates(
+            &windows,
+            &[1, 2],
+            &screens,
+            LayoutTemplate::LeftHalf,
+            flexible,
+        )
+        .expect("plan");
+        assert_eq!(plan.items.len(), 2);
+        assert_eq!(plan.items[0].screen, 0);
+        assert_eq!(plan.items[1].screen, 1);
+        assert!(!plan.items[0].restores_maximized);
+        assert!(plan.items[1].restores_maximized);
+        assert!(plan.items[1].rect.right <= screens[1].rect.left + 960);
+        let centered = plan_batch_templates(
+            &windows,
+            &[1, 2],
+            &screens,
+            LayoutTemplate::Center,
+            flexible,
+        )
+        .expect("center plan");
+        assert_eq!(centered.items.len(), 1);
+        assert_eq!(centered.skipped[0].hwnd, 2);
+        assert_eq!(centered.skipped[0].reason, TemplateSkipReason::Maximized);
+        let missing = plan_batch_templates(
+            &windows,
+            &[1, 9],
+            &screens,
+            LayoutTemplate::Center,
+            flexible,
+        )
+        .expect("missing handle plan");
+        assert_eq!(missing.skipped[0].reason, TemplateSkipReason::Missing);
     }
 
     #[test]

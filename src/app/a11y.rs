@@ -530,7 +530,11 @@ impl App {
             tree.nodes[side_panel].name = self.tr("batch_title").into();
             if self.batch_preview().is_none() {
                 self.layout_action_accessibility(&mut tree, side_panel);
+            } else {
+                self.batch_preview_accessibility(&mut tree, side_panel);
             }
+        } else if self.batch_preview().is_some() {
+            self.batch_preview_accessibility(&mut tree, side_panel);
         } else if self.action_window().is_some() {
             for (index, _screen) in self.screens.iter().enumerate() {
                 tree.push(
@@ -572,6 +576,70 @@ impl App {
             self.layout_menu_accessibility(&mut tree, menu);
         }
         tree
+    }
+
+    fn batch_preview_accessibility(&self, tree: &mut A11yTree, side_panel: usize) {
+        let Some(preview) = self.batch_preview() else {
+            return;
+        };
+        if let super::multi_select::BatchKind::Template(template) = preview.kind {
+            tree.nodes[side_panel].name = self
+                .tr("batch_preview_template")
+                .replace("{template}", self.tr(template.label_key()));
+        }
+        for item in &preview.windows {
+            let mut name = format!(
+                "{} · {}",
+                self.tr("batch_preview_screen")
+                    .replace("{screen}", &(item.screen + 1).to_string()),
+                item.title
+            );
+            name.push_str(&format!(
+                " · {}",
+                self.tr("batch_preview_rect")
+                    .replace("{left}", &item.rect.left.to_string())
+                    .replace("{top}", &item.rect.top.to_string())
+                    .replace("{width}", &item.rect.width().to_string())
+                    .replace("{height}", &item.rect.height().to_string())
+            ));
+            if item.restores_maximized {
+                name.push_str(&format!(" · {}", self.tr("template_will_restore")));
+            }
+            tree.push(
+                Some(side_panel),
+                format!("window-move:batch:window:{}", item.target.hwnd),
+                name,
+                A11yRole::ListItem,
+            );
+        }
+        if !preview.skipped.is_empty() {
+            tree.push(
+                Some(side_panel),
+                "window-move:batch:skipped",
+                self.tr("arrange_skipped")
+                    .replace("{count}", &preview.skipped.len().to_string()),
+                A11yRole::Group,
+            );
+            for item in &preview.skipped {
+                tree.push(
+                    Some(side_panel),
+                    format!("window-move:batch:skipped:{}", item.hwnd),
+                    format!("{} · {}", item.title, self.tr(item.reason.label_key())),
+                    A11yRole::ListItem,
+                );
+            }
+        }
+        for (id, key) in [("confirm", "batch_confirm"), ("cancel", "batch_cancel")] {
+            let index = tree.push(
+                Some(side_panel),
+                format!("window-move:batch:{id}"),
+                self.tr(key),
+                A11yRole::Button,
+            );
+            let enabled = id == "cancel" || !preview.windows.is_empty();
+            tree.nodes[index].enabled = enabled;
+            tree.nodes[index].focusable = enabled;
+        }
     }
 }
 
@@ -915,5 +983,103 @@ mod tests {
         assert!(tree.find("window-move:window:202").is_some());
         assert!(tree.find("window-move:window:101").is_none());
         let _ = Size::new(1.0, 1.0);
+    }
+
+    #[test]
+    fn template_preview_exposes_rectangles_restore_notes_and_skips() {
+        use super::super::multi_select::{BatchKind, BatchPreview};
+        use crate::batch::PlannedWindow;
+        use crate::templates::{TemplateSkipReason, TemplateSkipped};
+        for (language, restore, minimized) in [
+            (Language::ZhCn, "将还原最大化并放置", "已最小化"),
+            (Language::ZhTw, "將還原最大化並放置", "已最小化"),
+            (
+                Language::En,
+                "Will restore the maximized window and place it",
+                "Minimized",
+            ),
+        ] {
+            let mut app = app();
+            app.language = language;
+            let rect = Rect {
+                left: 8,
+                top: 8,
+                right: 480,
+                bottom: 308,
+            };
+            let item = |hwnd: usize, screen: usize, restores_maximized: bool| PlannedWindow {
+                target: WindowInfo {
+                    hwnd,
+                    pid: 1,
+                    screen,
+                    title: format!("Window {hwnd}"),
+                    program: "notepad.exe".into(),
+                    state: WindowState::Normal,
+                    topmost: false,
+                    rect,
+                }
+                .target(),
+                title: format!("Window {hwnd}"),
+                screen,
+                rect,
+                arrangement: None,
+                restores_maximized,
+            };
+            app.multi_select.preview = Some(BatchPreview {
+                kind: BatchKind::Template(LayoutTemplate::LeftHalf),
+                screen: 0,
+                windows: vec![item(101, 0, false), item(202, 1, true)],
+                unresolved: Vec::new(),
+                skipped: vec![TemplateSkipped {
+                    hwnd: 303,
+                    title: "Window 303".into(),
+                    reason: TemplateSkipReason::Minimized,
+                }],
+            });
+            let tree = app.accessibility_tree();
+            let panel = &tree.nodes[tree.find("window-move:side-panel").unwrap()];
+            assert!(panel.name.contains(&app.tr("template_left_half")));
+            let placed = &tree.nodes[tree.find("window-move:batch:window:101").unwrap()];
+            assert_eq!(placed.role, A11yRole::ListItem);
+            assert!(placed.name.contains("Window 101"));
+            assert!(placed
+                .name
+                .contains(&app.tr("batch_preview_screen").replace("{screen}", "1")));
+            assert!(placed.name.contains(
+                &app.tr("batch_preview_rect")
+                    .replace("{left}", "8")
+                    .replace("{top}", "8")
+                    .replace("{width}", "472")
+                    .replace("{height}", "300")
+            ));
+            assert!(!placed.name.contains(restore));
+            let restored = &tree.nodes[tree.find("window-move:batch:window:202").unwrap()];
+            assert!(restored.name.contains(restore));
+            let skipped = &tree.nodes[tree.find("window-move:batch:skipped:303").unwrap()];
+            assert!(skipped.name.contains("Window 303") && skipped.name.contains(minimized));
+            let group = &tree.nodes[tree.find("window-move:batch:skipped").unwrap()];
+            assert!(group.name.contains("1"));
+            let confirm = &tree.nodes[tree.find("window-move:batch:confirm").unwrap()];
+            assert!(confirm.enabled && confirm.focusable);
+            assert!(tree.find("window-move:batch:cancel").is_some());
+        }
+        let mut app = app();
+        app.language = Language::En;
+        app.multi_select.preview = Some(BatchPreview {
+            kind: BatchKind::Template(LayoutTemplate::LeftHalf),
+            screen: 0,
+            windows: Vec::new(),
+            unresolved: Vec::new(),
+            skipped: vec![TemplateSkipped {
+                hwnd: 303,
+                title: "Window 303".into(),
+                reason: TemplateSkipReason::Minimized,
+            }],
+        });
+        let tree = app.accessibility_tree();
+        let confirm = &tree.nodes[tree.find("window-move:batch:confirm").unwrap()];
+        assert!(!confirm.enabled && !confirm.focusable);
+        let cancel = &tree.nodes[tree.find("window-move:batch:cancel").unwrap()];
+        assert!(cancel.enabled && cancel.focusable);
     }
 }

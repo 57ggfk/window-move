@@ -1724,6 +1724,14 @@ fn settings_scroll_to_the_last_control_in_both_views() {
 #[test]
 fn batch_templates_use_each_windows_own_screen() {
     let mut app = scenario();
+    for win in &mut app.windows {
+        win.rect = Rect {
+            left: win.rect.left + 40,
+            top: win.rect.top + 40,
+            right: win.rect.left + 340,
+            bottom: win.rect.top + 240,
+        };
+    }
     app.select_window(11, false);
     app.select_window(22, true);
     for template in menu::SINGLE_TEMPLATES {
@@ -1735,6 +1743,7 @@ fn batch_templates_use_each_windows_own_screen() {
         let preview = app.batch_preview().unwrap();
         assert_eq!(preview.kind, multi_select::BatchKind::Template(template));
         assert_eq!(preview.windows.len(), 2);
+        assert!(preview.skipped.is_empty());
         for (planned, win) in preview.windows.iter().zip(&app.windows) {
             assert_eq!(planned.screen, win.screen);
             let area = crate::templates::work_area(&app.screens[win.screen]);
@@ -1744,7 +1753,48 @@ fn batch_templates_use_each_windows_own_screen() {
                     && planned.rect.right <= area.right
                     && planned.rect.bottom <= area.bottom
             );
+            // A synthetic handle has no sizing frame, so it only moves.
+            assert_eq!((planned.rect.width(), planned.rect.height()), (300, 200));
+            let right = matches!(
+                template,
+                LayoutTemplate::RightHalf
+                    | LayoutTemplate::QuadrantTopRight
+                    | LayoutTemplate::QuadrantBottomRight
+            );
+            let bottom = matches!(
+                template,
+                LayoutTemplate::QuadrantBottomLeft | LayoutTemplate::QuadrantBottomRight
+            );
+            let half = matches!(
+                template,
+                LayoutTemplate::LeftHalf | LayoutTemplate::RightHalf
+            );
+            if template == LayoutTemplate::Center {
+                assert_eq!(
+                    planned.rect.left + planned.rect.right,
+                    area.left + area.right
+                );
+                assert_eq!(
+                    planned.rect.top + planned.rect.bottom,
+                    area.top + area.bottom
+                );
+            } else {
+                assert_eq!(
+                    planned.rect.left,
+                    if right { area.right - 300 } else { area.left }
+                );
+                let top = if half {
+                    area.top + (area.height() - 200) / 2
+                } else if bottom {
+                    area.bottom - 200
+                } else {
+                    area.top
+                };
+                assert_eq!(planned.rect.top, top);
+            }
+            assert!(!planned.restores_maximized);
         }
+        let _ = app.update(Message::CancelBatch);
     }
 }
 
